@@ -24,9 +24,14 @@ const ONLY = opt("only", null)?.split(",");
 const STAGE = opt("stage", "all");
 const DRY = argv.includes("--dry");
 setConcurrency(+opt("concurrency", 12), +opt("max", 20));
-const MODEL_T = opt("model-t", "gemini-3.8-flash-low");
-const MODEL_L = opt("model-l", "gemini-3.8-flash-low");
-const WIN_T = 60_000, WIN_L = 30_000, MAX_T = 150, MAX_L = 200;
+const MODEL_T = opt("model-t", "codex:gpt-6-luna");
+const MODEL_L = opt("model-l", "codex:gpt-6-luna");
+const WIN_T = 60_000, MAX_T = 150;
+const WIN_L = +opt("win", 60_000), MAX_L = +opt("max-targets", 200);
+// Merged pass (module-level + locals in one view) sends each byte of code
+// once instead of twice; used for modules with neither stage done yet.
+const MERGE = !argv.includes("--no-merge");
+const WIN_N = +opt("win", 60_000), MAX_N = +opt("max-targets", 200);
 
 const NAMES = path.join(WORK, "names");
 const index = readJSON(path.join(WORK, "index.json"));
@@ -42,8 +47,9 @@ const save = (mod) => writeJSON(nfile(mod), names[mod]);
 
 const SCHEMA = {
   type: "object",
-  properties: { names: { type: "array", items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" } }, required: ["id", "name"] } } },
+  properties: { names: { type: "array", items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" } }, required: ["id", "name"], additionalProperties: false } } },
   required: ["names"],
+  additionalProperties: false,
 };
 
 // importers per module, for the "exported, used by N modules" hint
@@ -172,6 +178,7 @@ async function askWindows(mod, stage, windows, info, mk, model) {
   const result = new Map();
   if (DRY) {
     const sizes = windows.map((w) => mk(w, info).length);
+    stats.dryBytes = (stats.dryBytes ?? 0) + sizes.reduce((a, x) => a + x, 0); stats.dryCalls = (stats.dryCalls ?? 0) + windows.length;
     console.log(`  dry ${stage} ${mod}: ${windows.length} windows, ${windows.reduce((a, w) => a + w.ids.length, 0)} targets, prompt KB ${sizes.map((x) => (x / 1024).toFixed(0)).join(",")}`);
     if (windows[0]) fs.writeFileSync(path.join(WORK, `sample-${stage}-${mod.replaceAll("/", "__")}.txt`), mk(windows[0], info));
     return result;
@@ -181,7 +188,8 @@ async function askWindows(mod, stage, windows, info, mk, model) {
       const out = await ask({ prompt: mk(w, info), schema: SCHEMA, model, validate: validator(w.ids), tag: `${stage}:${mod}#${i}` });
       for (const n of out.names) if (w.ids.includes(n.id) && isIdent(n.name) && !/^_\$\d/.test(n.name)) result.set(n.id, n.name);
     } catch (e) {
-      console.error(`  ${stage} ${mod}#${i}: ${e.message.slice(0, 160)} (window left minified)`);
+      result.failed = (result.failed ?? 0) + 1;
+      console.error(`  ${stage} ${mod}#${i}: ${e.message.slice(0, 160)} (will retry on next run)`);
     }
   }));
   return result;
@@ -215,12 +223,68 @@ async function stageT(mod) {
     const wins = buildWindows(model, targets, WIN_T, MAX_T);
     const got = await askWindows(mod, "T", wins, info, promptT, MODEL_T);
     for (const { b, ph } of targets) if (got.has(ph)) names[mod].top[b.orig] = got.get(ph);
+    if (got.failed) { save(mod); throw new Error(`${got.failed} window(s) failed; module stays pending`); }
   }
   // final (collision-resolved) module-level names, computed exactly as apply.js does
   const fresh = new ModuleModel(fs.readFileSync(path.join(SRC, mod), "utf8"), mod);
   names[mod].final = finalTopNames(fresh, names[mod].top);
   if (DRY) return;
   names[mod].done.T = true;
+  save(mod);
+}
+
+function promptN(win, info) {
+  return `You are recovering lost names in minified JavaScript.
+
+${COMMON}
+- For locals, short conventional names are fine where idiomatic: i/j for loop counters, err for caught errors, a/b in sort comparators, $ for a React Compiler memo cache (the array returned by a call like c(12) and indexed $[0], $[1], ...).
+
+Identifiers of the form _$<number> are placeholders whose names were lost: module-level declarations and local variables, parameters and inner functions; TARGETS gives the kind of each. Other identifiers are already-final names (imports from other modules). Name every placeholder listed in TARGETS. Placeholders not in TARGETS are named elsewhere.
+
+TARGETS (${win.ids.length}):
+${win.ids.map((id) => `${id}: ${info.get(id)}`).join("\n")}
+
+CODE:
+\`\`\`js
+${win.code}
+\`\`\``;
+}
+
+async function stageN(mod) {
+  const model = modelWithImports(mod, false);
+  const exp = new Set(Object.values(M[mod].exports));
+  const users = importers[mod]?.size ?? 0;
+  const targets = [];
+  const info = new Map();
+  let n = 0;
+  for (const b of model.binds) {
+    if (!b.top || b.kind === "module" || b.frozen || b.scope === null || names[mod].top[b.orig]) continue;
+    const ph = `_$${n++}`;
+    model.setName(b, ph);
+    targets.push({ b, ph, top: true });
+    info.set(ph, "module-level " + kindOf(b) + (exp.has(b.orig) ? `, exported (module has ${users} importers)` : ""));
+  }
+  for (const b of model.binds) {
+    if (b.top || b.scope === null || b.frozen || names[mod].locals[b.key]) continue;
+    const ph = `_$${n++}`;
+    model.setName(b, ph);
+    targets.push({ b, ph, top: false });
+    info.set(ph, "local " + kindOf(b));
+  }
+  if (targets.length) {
+    const wins = buildWindows(model, targets, WIN_N, MAX_N);
+    const got = await askWindows(mod, "N", wins, info, promptN, MODEL_T);
+    for (const { b, ph, top } of targets) {
+      if (!got.has(ph)) continue;
+      if (top) names[mod].top[b.orig] = got.get(ph);
+      else names[mod].locals[b.key] = got.get(ph);
+    }
+    if (got.failed) { save(mod); throw new Error(`${got.failed} window(s) failed; module stays pending`); }
+  }
+  const fresh = new ModuleModel(fs.readFileSync(path.join(SRC, mod), "utf8"), mod);
+  names[mod].final = finalTopNames(fresh, names[mod].top);
+  if (DRY) return;
+  names[mod].done.T = names[mod].done.L = true;
   save(mod);
 }
 
@@ -241,6 +305,7 @@ async function stageL(mod) {
     const wins = buildWindows(model, targets, WIN_L, MAX_L);
     const got = await askWindows(mod, "L", wins, info, promptL, MODEL_L);
     for (const { b, ph } of targets) if (got.has(ph)) names[mod].locals[b.key] = got.get(ph);
+    if (got.failed) { save(mod); throw new Error(`${got.failed} window(s) failed; module stays pending`); }
   }
   if (DRY) return;
   names[mod].done.L = true;
@@ -319,7 +384,8 @@ if (STAGE === "L") {
         if (runningT.size >= stats.limit * 2) break;
         pendingT.delete(m);
         runningT.add(m);
-        const p = stageT(m).catch((e) => console.error("T", m, e.stack)).finally(() => {
+        const run = MERGE && !names[m].done.L ? stageN : stageT;
+        const p = run(m).catch((e) => console.error("T", m, e.stack)).finally(() => {
           runningT.delete(m); doneT++; tasks.delete(p); startL(m); pump();
           if (!pendingT.size && !runningT.size) resolveAll();
         });
@@ -333,3 +399,4 @@ if (STAGE === "L") {
 while (tasks.size) await Promise.all([...tasks]);
 clearInterval(timer);
 report();
+if (DRY) console.log(`dry: ${stats.dryCalls} calls, ${(stats.dryBytes / 1e6).toFixed(1)} MB of prompts`);

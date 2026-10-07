@@ -55,6 +55,7 @@ for (const file of listModules()) {
       const nu = own.get(exported.name ?? exported.value);
       if (!nu) return;
       if (nu === local.name) ed.push([p.node.start, p.node.end, nu]);
+      else if (exported.start === local.start) ed.push([p.node.start, p.node.end, `${local.name} as ${nu}`]); // shorthand
       else ed.push([exported.start, exported.end, nu]);
     },
     ImportSpecifier(p) {
@@ -63,6 +64,7 @@ for (const file of listModules()) {
       const nu = map?.get(imported.name ?? imported.value);
       if (!nu) return;
       if (nu === local.name) ed.push([p.node.start, p.node.end, nu]);
+      else if (imported.start === local.start) ed.push([p.node.start, p.node.end, `${nu} as ${local.name}`]); // shorthand
       else ed.push([imported.start, imported.end, nu]);
     },
     "CallExpression|ImportExpression"(p) {

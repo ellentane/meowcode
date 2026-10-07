@@ -52,10 +52,43 @@ function runAgy(args, timeoutMs) {
   });
 }
 
+// Codex CLI backend (model "codex:<slug>"): prompt on stdin, answer written
+// by --output-schema / -o. Runs with the user's normal CODEX_HOME (auth tokens
+// rotate, so a private copy would log the user out) but --ignore-user-config,
+// --ephemeral, a read-only sandbox, and the empty jail as working root.
+let codexSeq = 0;
+async function runCodex(slug, prompt, schemaStr, timeoutMs) {
+  const id = `${process.pid}-${codexSeq++}`;
+  const schemaFile = path.join(JAIL, `schema-${id}.json`);
+  const outFile = path.join(JAIL, `out-${id}.json`);
+  fs.writeFileSync(schemaFile, schemaStr);
+  const proc = Bun.spawn(["codex", "exec", "-m", slug, "-c", 'model_reasoning_effort="low"', "--ignore-user-config",
+    "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-C", JAIL, "--output-schema", schemaFile,
+    "--json", "-o", outFile, "-"], { cwd: JAIL, stdin: new Blob([NO_TOOLS_CODEX + prompt]), stdout: "pipe", stderr: "pipe" });
+  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  clearTimeout(timer);
+  let answer = null, usage = null, tools = 0, errMsg = null;
+  try { answer = JSON.parse(fs.readFileSync(outFile, "utf8")); } catch {}
+  for (const line of out.split("\n")) {
+    try {
+      const ev = JSON.parse(line);
+      if (ev.type === "turn.completed") usage = ev.usage;
+      if (ev.type === "item.completed" && ev.item?.type && ev.item.type !== "agent_message" && ev.item.type !== "reasoning") tools++;
+      if (ev.type === "error" || ev.type === "turn.failed") errMsg = JSON.stringify(ev.error ?? ev.message ?? ev).slice(0, 300);
+    } catch {}
+  }
+  fs.rmSync(schemaFile, { force: true });
+  fs.rmSync(outFile, { force: true });
+  return { answer, usage, tools, err: answer ? null : (errMsg ?? (err || out).slice(-300) ?? `exit ${code}`) };
+}
+const NO_TOOLS_CODEX = "Do not run any commands or use any tools: answer directly from the text below, in one response.\n\n";
+
 // ask({ prompt, schema, model, validate? }) -> structured_output
 // `validate(out)` may throw to reject an answer (counts as a retryable failure).
 export async function ask({ prompt, schema, model, validate, tag = "" }) {
-  if (Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
+  const codex = model.startsWith("codex:");
+  if (!codex && Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
   const schemaStr = JSON.stringify(schema);
   const h = crypto.createHash("sha256").update(model + "\0" + schemaStr + "\0" + prompt).digest("hex");
   const cfile = path.join(CACHE, h.slice(0, 2), h + ".json");
@@ -69,14 +102,23 @@ export async function ask({ prompt, schema, model, validate, tag = "" }) {
   const args = ["-p", NO_TOOLS + prompt, "--model", model, "--output-format", "json", "--json-schema", schemaStr,
     "--disable-slash-commands", "--sandbox", "--print-timeout", "420s"];
   let lastErr = "";
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     await acquire();
     const t0 = Date.now();
     let res;
-    try { res = await runAgy(args, 480_000); } finally { release(); }
-    stats.calls++;
     let j = null;
-    try { j = JSON.parse(res.out); } catch {}
+    try {
+      if (codex) {
+        const r = await runCodex(model.slice(6), prompt, schemaStr, 600_000);
+        j = { structured_output: r.answer, error: r.err, status: r.answer ? "SUCCESS" : "ERROR", num_turns: r.tools,
+          usage: r.usage && { input_tokens: r.usage.input_tokens, output_tokens: r.usage.output_tokens } };
+        res = { out: "", err: r.err ?? "" };
+      } else {
+        res = await runAgy(args, 480_000);
+      }
+    } finally { release(); }
+    stats.calls++;
+    if (!codex) { try { j = JSON.parse(res.out); } catch {} }
     const out = j?.structured_output;
     let bad = null;
     if (out && typeof out === "object") {
@@ -97,9 +139,9 @@ export async function ask({ prompt, schema, model, validate, tag = "" }) {
     lastErr = bad;
     stats.retries++;
     okStreak = 0;
-    if (/429|RESOURCE_EXHAUSTED|capacity|quota/i.test(bad)) {
+    if (/429|RESOURCE_EXHAUSTED|capacity|quota|usage limit|rate limit|too many requests/i.test(bad)) {
       stats.limit = Math.max(2, stats.limit - 2);
-      await sleep(5_000 * 2 ** attempt + Math.random() * 3_000);
+      await sleep(Math.min(900_000, 5_000 * 2 ** attempt) + Math.random() * 3_000);
     } else {
       await sleep(2_000 + Math.random() * 2_000);
     }
