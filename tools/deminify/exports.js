@@ -1,0 +1,102 @@
+// Phase 4 apply, step (b): rename each export to its (already final) local
+// name and respell it everywhere it is used: import specifiers, and the
+// member reads / destructuring keys of runtime-loaded namespaces.
+//
+//   bun exports.js            whole tree, one process; edits text in place
+//
+// Exports of modules reached by an opaque runtime load (namespace escapes
+// where we cannot follow it, e.g. `load: () => import(x)` command thunks)
+// keep their names, as do `default` exports. Edits are token splices, so
+// everything else in each file stays byte-identical.
+import fs from "node:fs";
+import path from "node:path";
+import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, WORK, readJSON, writeJSON, assertIndexFresh } from "./lib.js";
+import { namespaceUse } from "./nsuse.js";
+
+const index = readJSON(path.join(WORK, "index.json"));
+assertIndexFresh(index);
+const M = index.modules;
+
+const pinned = new Set();
+for (const m of Object.values(M)) for (const l of m.loads) if (l.opaque && l.from && M[l.from]) pinned.add(l.from);
+
+// module -> Map(oldExportName -> newExportName)
+const renames = {};
+let nRen = 0, nPinned = 0;
+for (const [mod, m] of Object.entries(M)) {
+  const map = new Map();
+  const used = new Set(Object.keys(m.exports));
+  for (const [exp, local] of Object.entries(m.exports)) {
+    if (exp === "default" || !local || exp === local) continue;
+    if (pinned.has(mod)) { nPinned++; continue; }
+    if (used.has(local)) continue; // would clash with another export name
+    used.delete(exp);
+    used.add(local);
+    map.set(exp, local);
+    nRen++;
+  }
+  if (map.size) renames[mod] = map;
+}
+writeJSON(path.join(WORK, "export-renames.json"), Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, Object.fromEntries(v)])));
+
+let files = 0, edits = 0;
+for (const file of listModules()) {
+  const mod = path.relative(SRC, file);
+  const code = fs.readFileSync(file, "utf8");
+  if (!/export|import/.test(code)) continue;
+  const ast = parseFile(code, file);
+  const ed = []; // [start, end, text]
+  const depOf = (spec) => { const r = resolveSpec(spec, file); return r ? path.relative(SRC, r) : null; };
+  const own = renames[mod];
+  traverse(ast, {
+    ExportSpecifier(p) {
+      if (!own || p.parent.source) return;
+      const { local, exported } = p.node;
+      const nu = own.get(exported.name ?? exported.value);
+      if (!nu) return;
+      if (nu === local.name) ed.push([p.node.start, p.node.end, nu]);
+      else ed.push([exported.start, exported.end, nu]);
+    },
+    ImportSpecifier(p) {
+      const map = renames[depOf(p.parent.source.value)];
+      const { imported, local } = p.node;
+      const nu = map?.get(imported.name ?? imported.value);
+      if (!nu) return;
+      if (nu === local.name) ed.push([p.node.start, p.node.end, nu]);
+      else ed.push([imported.start, imported.end, nu]);
+    },
+    "CallExpression|ImportExpression"(p) {
+      const n = p.node;
+      let src = null;
+      if (n.type === "ImportExpression") src = n.source;
+      else if (isImportMetaRequire(n) || n.callee.type === "Import") src = n.arguments[0];
+      if (src?.type !== "StringLiteral") return;
+      const map = renames[depOf(src.value)];
+      if (!map) return;
+      const u = namespaceUse(p);
+      if (u.opaque) throw new Error(`${mod}: opaque load of renamed module ${depOf(src.value)}`);
+      for (const s of u.sites) {
+        const old = s.node.type === "Identifier" ? s.node.name : s.node.value;
+        const nu = map.get(old);
+        if (!nu) continue;
+        if (s.role === "key" && s.prop.shorthand) ed.push([s.prop.key.start, s.prop.key.start, nu + ": "]);
+        else ed.push([s.node.start, s.node.end, nu]);
+      }
+    },
+  });
+  if (!ed.length) continue;
+  // dedupe (a namespace var's reads are reached from each of its load sites)
+  const seen = new Set();
+  const uniq = ed.filter(([a, b]) => { const k = a + ":" + b; if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((x, y) => y[0] - x[0]);
+  for (let i = 1; i < uniq.length; i++) {
+    if (uniq[i][1] > uniq[i - 1][0]) throw new Error(`${mod}: overlapping edits at ${uniq[i][0]}`);
+  }
+  let out = code;
+  for (const [a, b, s] of uniq) out = out.slice(0, a) + s + out.slice(b);
+  parseFile(out, file);
+  fs.writeFileSync(file, out);
+  files++;
+  edits += uniq.length;
+}
+console.log(`exports: ${nRen} exports renamed (${nPinned} kept: opaque loads), ${edits} edits in ${files} files`);

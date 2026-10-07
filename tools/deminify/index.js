@@ -10,106 +10,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, writeJSON } from "./lib.js";
+import { namespaceUse } from "./nsuse.js";
 
 const dir = path.resolve(process.argv[2] ?? SRC);
 const outFile = process.argv[3] ?? path.join(import.meta.dirname, "work/index.json");
 const rel = (f) => path.relative(dir, f);
-
-// Names read from a runtime-loaded namespace at `p` (the load expression).
-// Returns { names: [...], opaque: bool, kind }.
-function namespaceUse(p) {
-  let cur = p;
-  // `await import(x)` -> look at the await
-  if (cur.parentPath.isAwaitExpression()) cur = cur.parentPath;
-  // `(0, import.meta.require)(x)` style wrappers do not occur; parens are not nodes.
-  const parent = cur.parentPath;
-  const names = [];
-  if (parent.isMemberExpression({ object: cur.node })) {
-    if (parent.node.computed) {
-      return parent.node.property.type === "StringLiteral"
-        ? { names: [parent.node.property.value], opaque: false, kind: "member-str" }
-        : { names, opaque: true, kind: "member-computed" };
-    }
-    const prop = parent.node.property.name;
-    // import(x).then(ns => ...) / .then(({a, b}) => ...)
-    if (prop === "then" && !isImportMetaRequire(p.node)) {
-      const call = parent.parentPath;
-      const fn = call.isCallExpression({ callee: parent.node }) ? call.get("arguments.0") : null;
-      if (!fn?.isFunction()) return { names, opaque: true, kind: "then-nonfn" };
-      const param = fn.get("params.0");
-      if (!param?.node) return { names, opaque: false, kind: "then-noparam" };
-      const r = patternUse(param);
-      return { ...r, kind: "then-" + r.kind };
-    }
-    if ((prop === "catch" || prop === "finally") && !isImportMetaRequire(p.node)) {
-      const call = parent.parentPath;
-      return call.parentPath.isExpressionStatement()
-        ? { names, opaque: false, kind: "side-effect-catch" }
-        : { names, opaque: true, kind: "catch-chain" };
-    }
-    return { names: [prop], opaque: false, kind: "member" };
-  }
-  // const [{a}, b] = await Promise.all([import(x), import(y)])
-  if (parent.isArrayExpression() && parent.parentPath.isCallExpression()
-      && generateCallee(parent.parentPath.node.callee) === "Promise.all") {
-    const idx = parent.node.elements.indexOf(cur.node);
-    let call = parent.parentPath;
-    if (call.parentPath.isAwaitExpression()) call = call.parentPath;
-    const decl = call.parentPath;
-    const pat = decl.isVariableDeclarator({ init: call.node }) ? decl.get("id")
-      : decl.isAssignmentExpression({ right: call.node }) ? decl.get("left") : null;
-    if (pat?.isArrayPattern()) {
-      const el = pat.get("elements." + idx);
-      if (!el?.node) return { names, opaque: false, kind: "all-skip" };
-      const r = patternUse(el);
-      return { ...r, kind: "all-" + r.kind };
-    }
-    return { names, opaque: true, kind: "all-escapes" };
-  }
-  if (parent.isExpressionStatement() || (parent.isSequenceExpression() && parent.node.expressions.at(-1) !== cur.node)) {
-    return { names, opaque: false, kind: "side-effect" };
-  }
-  let target = null;
-  if (parent.isVariableDeclarator({ init: cur.node })) target = parent.get("id");
-  else if (parent.isAssignmentExpression({ right: cur.node }) && parent.node.operator === "=") target = parent.get("left");
-  if (target) return patternUse(target);
-  return { names, opaque: true, kind: "escapes:" + parent.node.type };
-}
-
-const PROMISE_METHODS = new Set(["then", "catch", "finally"]);
-
-function generateCallee(n) {
-  return n.type === "MemberExpression" && !n.computed && n.object.type === "Identifier"
-    ? n.object.name + "." + n.property.name : null;
-}
-
-// Names read through a binding pattern that receives a namespace object.
-function patternUse(target) {
-  const names = [];
-  if (target?.isObjectPattern()) {
-    for (const prop of target.node.properties) {
-      if (prop.type !== "ObjectProperty" || prop.computed) return { names, opaque: true, kind: "destructure-rest" };
-      names.push(prop.key.type === "Identifier" ? prop.key.name : prop.key.value);
-    }
-    return { names, opaque: false, kind: "destructure" };
-  }
-  if (target?.isIdentifier()) {
-    const binding = target.scope.getBinding(target.node.name);
-    if (!binding) return { names, opaque: true, kind: "assign-global" };
-    for (const ref of binding.referencePaths) {
-      const rp = ref.parentPath;
-      // a promise of a namespace (`r = import(x); r.then(...)`): give up
-      if (rp.isMemberExpression({ object: ref.node }) && !rp.node.computed && PROMISE_METHODS.has(rp.node.property.name)) return { names, opaque: true, kind: "var-promise" };
-      if (rp.isMemberExpression({ object: ref.node }) && !rp.node.computed) names.push(rp.node.property.name);
-      else if (rp.isMemberExpression({ object: ref.node }) && rp.node.property.type === "StringLiteral") names.push(rp.node.property.value);
-      else return { names, opaque: true, kind: "var-escapes" };
-    }
-    // the namespace var may also be assigned elsewhere (lazy init); those
-    // other assignments are themselves load sites and get analysed on their own
-    return { names: [...new Set(names)], opaque: false, kind: "var" };
-  }
-  return { names, opaque: true, kind: "pattern:" + target?.node?.type };
-}
 
 const modules = {};
 const t0 = Date.now();

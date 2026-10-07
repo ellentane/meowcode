@@ -12,11 +12,12 @@ import fs from "node:fs";
 import path from "node:path";
 import * as t from "@babel/types";
 import { ModuleModel } from "./model.js";
-import { SRC, WORK, readJSON, emit, parseFile, stringFingerprint, traverse } from "./lib.js";
+import { SRC, WORK, readJSON, emit, parseFile, stringFingerprint, traverse , assertIndexFresh } from "./lib.js";
 import { propFingerprint } from "./fingerprint.js";
 import { finalTopNames, importDesired, applyLocals } from "./plan.js";
 
 const index = readJSON(path.join(WORK, "index.json"));
+if (!process.env.INDEX_CHECKED) assertIndexFresh(index); // drivers check once, then run batches
 const nfile = (mod) => path.join(WORK, "names", mod.replaceAll("/", "__") + ".json");
 const names = new Proxy({}, { get: (c, mod) => (c[mod] ??= readJSON(nfile(mod), null)) });
 

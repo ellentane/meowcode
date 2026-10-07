@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ModuleModel, isIdent } from "./model.js";
 import { ask, stats, setConcurrency } from "./llm.js";
-import { SRC, WORK, readJSON, writeJSON, asciiOnly, generate } from "./lib.js";
+import { SRC, WORK, readJSON, writeJSON, asciiOnly, generate , assertIndexFresh } from "./lib.js";
 import { finalTopNames, importDesired } from "./plan.js";
 
 const argv = process.argv.slice(2);
@@ -31,6 +31,7 @@ const WIN_T = 60_000, WIN_L = 30_000, MAX_T = 150, MAX_L = 200;
 const NAMES = path.join(WORK, "names");
 const index = readJSON(path.join(WORK, "index.json"));
 const M = index.modules;
+assertIndexFresh(index);
 const nfile = (mod) => path.join(NAMES, mod.replaceAll("/", "__") + ".json");
 export const loadNames = (mod) => readJSON(nfile(mod), { top: {}, final: {}, locals: {}, done: {} });
 const names = {};

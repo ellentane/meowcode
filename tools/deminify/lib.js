@@ -97,3 +97,14 @@ export function asciiOnly(code) {
 export function emit(ast) {
   return asciiOnly(generate(ast, { comments: true, compact: false, jsescOption: { minimal: true } }).code);
 }
+
+// Refuse to work from an index built for a different state of src/.
+export function assertIndexFresh(index, dir = SRC) {
+  let stale = 0;
+  for (const [mod, m] of Object.entries(index.modules)) {
+    let size = -1;
+    try { size = fs.readFileSync(path.join(dir, mod), "utf8").length; } catch {}
+    if (size !== m.size) stale++;
+  }
+  if (stale) throw new Error(`work/index.json is stale for ${stale} modules: rerun \`bun index.js\``);
+}
