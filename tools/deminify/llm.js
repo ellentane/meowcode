@@ -86,7 +86,7 @@ const NO_TOOLS_CODEX = "Do not run any commands or use any tools: answer directl
 
 // ask({ prompt, schema, model, validate? }) -> structured_output
 // `validate(out)` may throw to reject an answer (counts as a retryable failure).
-export async function ask({ prompt, schema, model, validate, tag = "" }) {
+export async function ask({ prompt, schema, model, validate, tag = "", acceptPartial = false }) {
   const codex = model.startsWith("codex:");
   if (!codex && Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
   const schemaStr = JSON.stringify(schema);
@@ -123,6 +123,8 @@ export async function ask({ prompt, schema, model, validate, tag = "" }) {
     let bad = null;
     if (out && typeof out === "object") {
       try { validate?.(out); } catch (e) { bad = "invalid: " + e.message; }
+      // after a few rejected answers, take what is usable rather than fail the whole job
+      if (bad && attempt >= 2 && acceptPartial) bad = null;
     } else {
       bad = j?.error ?? (res.err || res.out).slice(0, 300) ?? "no output";
     }

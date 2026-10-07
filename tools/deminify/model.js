@@ -16,20 +16,13 @@
 import * as t from "@babel/types";
 import { parseFile, traverse } from "./lib.js";
 
+// Names a binding may never take. Common globals are allowed: shadowing one
+// is safe because canRename() refuses any rename that would capture a real
+// reference to it.
 export const RESERVED = new Set(`break case catch class const continue debugger default delete do else enum
 export extends false finally for function if import in instanceof new null return super switch this throw
 true try typeof var void while with yield let static implements interface package private protected public
-await async of get set arguments eval undefined NaN Infinity globalThis window self global process console
-Bun require module exports __dirname __filename Buffer setTimeout clearTimeout setInterval clearInterval
-setImmediate clearImmediate queueMicrotask structuredClone fetch Request Response Headers URL URLSearchParams
-TextEncoder TextDecoder AbortController AbortSignal Event EventTarget Error TypeError RangeError SyntaxError
-ReferenceError AggregateError Promise Symbol Object Array String Number Boolean Function Map Set WeakMap
-WeakSet WeakRef Proxy Reflect JSON Math Date RegExp BigInt Intl ArrayBuffer SharedArrayBuffer DataView
-Uint8Array Int8Array Uint16Array Int16Array Uint32Array Int32Array Float32Array Float64Array BigInt64Array
-BigUint64Array Uint8ClampedArray Atomics WebAssembly performance navigator crypto atob btoa escape unescape
-encodeURI decodeURI encodeURIComponent decodeURIComponent isNaN isFinite parseInt parseFloat Blob File
-FormData ReadableStream WritableStream TransformStream WebSocket Worker MessageChannel MessagePort
-BroadcastChannel FinalizationRegistry Iterator constructor prototype __proto__ toString valueOf`.split(/\s+/));
+await async of get set arguments eval undefined NaN Infinity globalThis constructor prototype __proto__`.split(/\s+/));
 
 export const isIdent = (s) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s) && !RESERVED.has(s);
 

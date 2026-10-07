@@ -185,7 +185,7 @@ async function askWindows(mod, stage, windows, info, mk, model) {
   }
   await Promise.all(windows.map(async (w, i) => {
     try {
-      const out = await ask({ prompt: mk(w, info), schema: SCHEMA, model, validate: validator(w.ids), tag: `${stage}:${mod}#${i}` });
+      const out = await ask({ prompt: mk(w, info), schema: SCHEMA, model, validate: validator(w.ids), tag: `${stage}:${mod}#${i}`, acceptPartial: true });
       for (const n of out.names) if (w.ids.includes(n.id) && isIdent(n.name) && !/^_\$\d/.test(n.name)) result.set(n.id, n.name);
     } catch (e) {
       result.failed = (result.failed ?? 0) + 1;

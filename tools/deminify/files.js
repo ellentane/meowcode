@@ -12,12 +12,13 @@
 // applying is a textual path rewrite, checked afterwards by index.js.
 import fs from "node:fs";
 import path from "node:path";
-import { listModules, parseFile, traverse, SRC, ROOT, WORK, readJSON, writeJSON } from "./lib.js";
+import { listModules, parseFile, traverse, isImportMetaRequire, SRC, ROOT, WORK, readJSON, writeJSON } from "./lib.js";
 import { ask, setConcurrency, stats } from "./llm.js";
 
 const cmd = process.argv[2];
-const MODEL = "codex:gpt-6-luna";
-const PATHS = path.join(WORK, "paths.json");
+const mi = process.argv.indexOf("--model");
+const MODEL = mi > 0 ? process.argv[mi + 1] : "codex:gpt-6-luna";
+const PATHS = process.env.PATHS_FILE ?? path.join(WORK, "paths.json");
 const chunks = listModules().map((f) => path.relative(SRC, f)).filter((m) => /^chunk-[a-z0-9]{8}\.js$/.test(m));
 const SELF_LOCATING = /import\.meta\.(url|dir|dirname|path|filename|file)\b|__dirname|__filename/;
 
@@ -132,6 +133,36 @@ if (cmd === "propose") {
     });
     if (out !== code) fs.writeFileSync(f, out);
   }
+  // moved files: re-resolve their relative specifiers (e.g. "./meow-mascot.js")
+  let rel = 0;
+  for (const [m, q] of Object.entries(map)) {
+    const newDir = path.dirname(path.join(SRC, q));
+    if (newDir === SRC) continue;
+    const file = absOld(m);
+    const code = fs.readFileSync(file, "utf8");
+    if (!/["']\.\.?\//.test(code)) continue;
+    const ast = parseFile(code, file);
+    const ed = [];
+    const fix = (lit) => {
+      if (lit?.type !== "StringLiteral" || !/^\.\.?\//.test(lit.value)) return;
+      const target = path.resolve(SRC, lit.value);
+      const movedTo = map[path.relative(SRC, target)];
+      let r = path.relative(newDir, movedTo ? path.join(SRC, movedTo) : target);
+      if (!r.startsWith(".")) r = "./" + r;
+      ed.push([lit.start, lit.end, JSON.stringify(r)]);
+    };
+    traverse(ast, {
+      "ImportDeclaration|ExportNamedDeclaration|ExportAllDeclaration"(p) { fix(p.node.source); },
+      ImportExpression(p) { fix(p.node.source); },
+      CallExpression(p) { if (p.node.callee.type === "Import" || isImportMetaRequire(p.node)) fix(p.node.arguments[0]); },
+    });
+    if (!ed.length) continue;
+    let out = code;
+    for (const [a, b, t] of ed.sort((x, y) => y[0] - x[0])) out = out.slice(0, a) + t + out.slice(b);
+    fs.writeFileSync(file, out);
+    rel += ed.length;
+  }
+  console.log(`files: re-resolved ${rel} relative specifiers in moved files`);
   for (const [m, q] of Object.entries(map)) {
     const to = path.join(SRC, q);
     fs.mkdirSync(path.dirname(to), { recursive: true });
