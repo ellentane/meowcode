@@ -31,7 +31,12 @@ Checkout layout:
   chunk-jm26m52s.js delegate to it. Default `clawd_body` is
   `rgb(226,112,214)` (`ansi:magentaBright` on the ANSI themes); the
   gradient, shimmer and blink derive from that colour, so custom themes
-  still apply, and reduced motion turns the animation off. The cooking scene
+  still apply, and reduced motion turns the animation off.
+  On terminals that draw sextants themselves (kitty, ghostty, foot,
+  WezTerm, Windows Terminal) the cat is pixel art on an 18x9 sextant grid
+  with triangular ears and a tail; elsewhere it falls back to the original
+  quadrant art. `MEOW_MASCOT_STYLE=sextant|quadrant` overrides the check.
+  Idle fidgets: blink, tail swish, look around. The cooking scene
   for the mods guide (chunk-491r3s0r.js) has the cat redrawn as both pixel
   grid and SVG. Tests: `bun test test/meow-mascot.test.js` (every pose and
   turn frame is exactly 9x3). The harness needs pyte:
