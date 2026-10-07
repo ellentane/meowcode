@@ -10,3 +10,7 @@ bun.lock
 
 # Editors/OS
 .DS_Store
+
+# deminify pipeline scratch
+tools/deminify/work/
+tools/deminify/snap/
