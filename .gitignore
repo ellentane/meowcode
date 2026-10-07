@@ -1,0 +1,12 @@
+# Build output (regenerate with python3 scripts/build.py --compile)
+build/
+
+# Node
+node_modules/
+bun.lock
+
+# Logs
+*.log
+
+# Editors/OS
+.DS_Store
