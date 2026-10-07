@@ -1,0 +1,109 @@
+// agy (Antigravity CLI) driver: one structured-output call per request.
+//
+// agy runs headless inside an empty jail directory with --sandbox and no
+// --add-dir, so the only thing it sees is the prompt. Results are cached by
+// a hash of (model, schema, prompt): reruns and resumes cost nothing.
+// Concurrency adapts: a call that comes back 429 without output lowers the
+// limit, a run of successes raises it again.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { WORK } from "./lib.js";
+
+const JAIL = path.join(WORK, "jail");
+// Private HOME for agy: its settings turn off auto-approved tools and access
+// outside the (empty) jail; the OAuth token is a symlink to the real one.
+const AGY_HOME = path.join(WORK, "agyhome");
+const NO_TOOLS = "Do not call any tools: answer directly from the text below, in one response.\n\n";
+const CACHE = path.join(WORK, "cache");
+const LOG = path.join(WORK, "llm-log.jsonl");
+fs.mkdirSync(JAIL, { recursive: true });
+fs.mkdirSync(CACHE, { recursive: true });
+
+const MAX_ARG = 120_000; // Linux MAX_ARG_STRLEN is 128 KiB per argument
+
+export const stats = { calls: 0, cached: 0, failed: 0, retries: 0, inTok: 0, outTok: 0, limit: 12, active: 0 };
+let maxLimit = 20;
+let okStreak = 0;
+const waiters = [];
+
+export function setConcurrency(n, max = n) { stats.limit = n; maxLimit = max; }
+
+async function acquire() {
+  while (stats.active >= stats.limit) await new Promise((r) => waiters.push(r));
+  stats.active++;
+}
+function release() {
+  stats.active--;
+  // wake everyone; acquire() re-checks the (possibly changed) limit
+  for (const w of waiters.splice(0)) w();
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function runAgy(args, timeoutMs) {
+  return new Promise((resolve) => {
+    const proc = Bun.spawn(["agy", ...args], { cwd: JAIL, env: { ...process.env, HOME: AGY_HOME }, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    const timer = setTimeout(() => proc.kill(), timeoutMs);
+    Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).then(([out, err, code]) => {
+      clearTimeout(timer);
+      resolve({ out, err, code });
+    });
+  });
+}
+
+// ask({ prompt, schema, model, validate? }) -> structured_output
+// `validate(out)` may throw to reject an answer (counts as a retryable failure).
+export async function ask({ prompt, schema, model, validate, tag = "" }) {
+  if (Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
+  const schemaStr = JSON.stringify(schema);
+  const h = crypto.createHash("sha256").update(model + "\0" + schemaStr + "\0" + prompt).digest("hex");
+  const cfile = path.join(CACHE, h.slice(0, 2), h + ".json");
+  try {
+    const hit = JSON.parse(fs.readFileSync(cfile, "utf8"));
+    validate?.(hit.out);
+    stats.cached++;
+    return hit.out;
+  } catch {}
+
+  const args = ["-p", NO_TOOLS + prompt, "--model", model, "--output-format", "json", "--json-schema", schemaStr,
+    "--disable-slash-commands", "--sandbox", "--print-timeout", "420s"];
+  let lastErr = "";
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await acquire();
+    const t0 = Date.now();
+    let res;
+    try { res = await runAgy(args, 480_000); } finally { release(); }
+    stats.calls++;
+    let j = null;
+    try { j = JSON.parse(res.out); } catch {}
+    const out = j?.structured_output;
+    let bad = null;
+    if (out && typeof out === "object") {
+      try { validate?.(out); } catch (e) { bad = "invalid: " + e.message; }
+    } else {
+      bad = j?.error ?? (res.err || res.out).slice(0, 300) ?? "no output";
+    }
+    fs.appendFileSync(LOG, JSON.stringify({ t: new Date().toISOString(), tag, model, attempt, ms: Date.now() - t0,
+      status: j?.status, turns: j?.num_turns, ok: !bad, err: bad?.slice(0, 200), in: j?.usage?.input_tokens, out: j?.usage?.output_tokens }) + "\n");
+    if (!bad) {
+      stats.inTok += j.usage?.input_tokens ?? 0;
+      stats.outTok += j.usage?.output_tokens ?? 0;
+      if (++okStreak >= 15 && stats.limit < maxLimit) { stats.limit++; okStreak = 0; }
+      fs.mkdirSync(path.dirname(cfile), { recursive: true });
+      fs.writeFileSync(cfile, JSON.stringify({ model, tag, out }));
+      return out;
+    }
+    lastErr = bad;
+    stats.retries++;
+    okStreak = 0;
+    if (/429|RESOURCE_EXHAUSTED|capacity|quota/i.test(bad)) {
+      stats.limit = Math.max(2, stats.limit - 2);
+      await sleep(5_000 * 2 ** attempt + Math.random() * 3_000);
+    } else {
+      await sleep(2_000 + Math.random() * 2_000);
+    }
+  }
+  stats.failed++;
+  throw new Error(`agy failed after retries: ${lastErr}`);
+}

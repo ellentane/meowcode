@@ -18,7 +18,7 @@ export CLAUDE_CONFIG_DIR=$CFG DISABLE_AUTOUPDATER=1 NO_COLOR=1
 
 run() {  # run <name> <args...>
   local name=$1; shift
-  timeout 60 "$@" >"$OUT/$name.out" 2>&1
+  timeout 60 "$@" </dev/null >"$OUT/$name.out" 2>&1
   echo "exit=$?" >>"$OUT/$name.out"
 }
 
@@ -29,7 +29,7 @@ run unknown-flag "$@" --definitely-not-a-flag
 
 # Startup registry counts (skills, plugins, commands) from the debug log.
 rm -rf "$CFG/debug"
-timeout 60 "$@" --debug -p hi >/dev/null 2>&1
+timeout 60 "$@" --debug -p hi </dev/null >/dev/null 2>&1
 cat "$CFG"/debug/*.txt 2>/dev/null \
   | sed -E 's/^[0-9TZ:.-]+ //' \
   | command grep -E 'getSkills returning|Found [0-9]+ plugins|Total plugin|Loaded [0-9]+ unique skills' \
