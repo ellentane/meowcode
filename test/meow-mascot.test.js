@@ -10,7 +10,7 @@ import {
   spriteCells,
 } from "../src/meow-mascot.js";
 
-// Every facing used by the turn / coin-hop sequences in chunk-smtm140g.js.
+// Every facing used by the turn / coin-hop sequences in src/ink/terminal-renderer.js.
 const SEQUENCE_FACINGS = [
   "right-12", "right-30", "right-55", "right-75", "edge",
   "back-105", "back-125", "back-150", "back",

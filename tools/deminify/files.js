@@ -100,6 +100,42 @@ if (cmd === "propose") {
   }));
   writeJSON(PATHS, out);
   console.log(`propose: ${Object.keys(out).length}/${chunks.length} have paths; agy/codex calls ${stats.calls}`);
+} else if (cmd === "refine") {
+  // 1. fold variant vendor package dirs together; 2. give colliding proposals distinct names
+  const out = readJSON(PATHS, {});
+  const VENDOR = [[/^vendor\/aws-sdk-([^/]+)\//, "vendor/aws-sdk/$1/"], [/^vendor\/aws-credential-providers\//, "vendor/aws-sdk/credential-providers/"],
+    [/^vendor\/opentelemetry-([^/]+)\//, "vendor/opentelemetry/$1/"], [/^vendor\/modelcontextprotocol-sdk\//, "vendor/mcp-sdk/"],
+    [/^vendor\/smithy-([^/]+)\//, "vendor/smithy/$1/"]];
+  for (const [m, p] of Object.entries(out)) {
+    let q = p;
+    for (const [re, to] of VENDOR) q = q.replace(re, to);
+    out[m] = q;
+  }
+  const groups = {};
+  for (const [m, p] of Object.entries(out)) (groups[p] ??= []).push(m);
+  const dup = Object.entries(groups).filter(([, ms]) => ms.length > 1);
+  setConcurrency(12, 16);
+  const BATCH = 8;
+  const calls = [];
+  for (let i = 0; i < dup.length; i += BATCH) calls.push(dup.slice(i, i + BATCH));
+  console.log(`refine: ${dup.length} colliding paths in ${calls.length} calls`);
+  await Promise.all(calls.map(async (gs, ci) => {
+    const ids = [];
+    let body = "";
+    for (const [p, ms] of gs) {
+      body += `\n## All of these were proposed as ${p}; give each a distinct, more specific file name in the same directory\n`;
+      for (const m of ms) { const id = `m${ids.length}`; ids.push([id, m]); body += `### ${id}\n${summarize(m)}\n`; }
+    }
+    try {
+      const res = await ask({ prompt: `${GUIDE}\n${body}`, schema: SCHEMA, model: MODEL, tag: `refine#${ci}`,
+        validate: (o) => { if ((o.files ?? []).length < ids.length * 0.9) throw new Error("too few paths"); } });
+      for (const f of res.files) { const hit = ids.find(([id]) => id === f.id); if (hit) out[hit[1]] = f.path; }
+    } catch (e) { console.error(`refine ${ci}: ${e.message}`); }
+  }));
+  writeJSON(PATHS, out);
+  const c = {};
+  for (const v of Object.values(out)) c[v] = (c[v] ?? 0) + 1;
+  console.log(`refine: ${Object.values(c).filter((n) => n > 1).length} paths still shared (apply suffixes those)`);
 } else if (cmd === "apply") {
   const proposed = readJSON(PATHS, {});
   const taken = new Set(fs.readdirSync(SRC)); // never collide with existing non-chunk files
@@ -171,6 +207,6 @@ if (cmd === "propose") {
   writeJSON(path.join(ROOT, "tools/deminify/chunk-map.json"), map);
   console.log(`files: moved ${Object.keys(map).length} chunks, rewrote ${refs} references`);
 } else {
-  console.error("usage: bun files.js propose|apply");
+  console.error("usage: bun files.js propose|refine|apply");
   process.exit(2);
 }

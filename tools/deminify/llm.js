@@ -84,10 +84,42 @@ async function runCodex(slug, prompt, schemaStr, timeoutMs) {
 }
 const NO_TOOLS_CODEX = "Do not run any commands or use any tools: answer directly from the text below, in one response.\n\n";
 
+// OpenCode backend (model "opencode:<provider/model>", e.g. Zen free models):
+// stock `opencode run --agent plan` (Zen's free tier only answers OpenCode's
+// own agents), prompt on stdin, empty jail dir; no structured-output flag, so
+// the schema goes into the prompt and the JSON is parsed out of the text.
+const JAIL_OC = path.join(WORK, "jail-oc");
+fs.mkdirSync(JAIL_OC, { recursive: true });
+function extractJSON(text) {
+  const t = text.replace(/^```(?:json)?\s*|\s*```\s*$/g, "");
+  try { return JSON.parse(t); } catch {}
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch {} }
+  return null;
+}
+async function runOpencode(slug, prompt, schemaStr, timeoutMs) {
+  const full = NO_TOOLS_CODEX + prompt + `\n\nRespond with only one JSON object matching this JSON Schema, no prose and no code fences:\n${schemaStr}`;
+  const proc = Bun.spawn(["opencode", "run", "--agent", "plan", "-m", slug, "--format", "json", "--dir", JAIL_OC],
+    { cwd: JAIL_OC, stdin: new Blob([full]), stdout: "pipe", stderr: "pipe" });
+  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  clearTimeout(timer);
+  let text = "", usage = { input_tokens: 0, output_tokens: 0 }, tools = 0, errMsg = null;
+  for (const line of out.split("\n")) {
+    let ev; try { ev = JSON.parse(line); } catch { continue; }
+    if (ev.type === "text") text += ev.part?.text ?? "";
+    if (ev.part?.type === "tool") tools++;
+    if (ev.type === "step_finish") { usage.input_tokens += ev.part?.tokens?.input ?? 0; usage.output_tokens += ev.part?.tokens?.output ?? 0; }
+    if (ev.type === "error") errMsg = ev.error?.data?.message ?? JSON.stringify(ev.error).slice(0, 300);
+  }
+  const answer = text ? extractJSON(text) : null;
+  return { answer, usage, tools, err: answer ? null : (errMsg ?? (text ? "unparseable: " + text.slice(0, 150) : (err || out).slice(-300))) };
+}
+
 // ask({ prompt, schema, model, validate? }) -> structured_output
 // `validate(out)` may throw to reject an answer (counts as a retryable failure).
 export async function ask({ prompt, schema, model, validate, tag = "", acceptPartial = false }) {
-  const codex = model.startsWith("codex:");
+  const codex = model.startsWith("codex:") || model.startsWith("opencode:");
   if (!codex && Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
   const schemaStr = JSON.stringify(schema);
   const h = crypto.createHash("sha256").update(model + "\0" + schemaStr + "\0" + prompt).digest("hex");
@@ -109,7 +141,9 @@ export async function ask({ prompt, schema, model, validate, tag = "", acceptPar
     let j = null;
     try {
       if (codex) {
-        const r = await runCodex(model.slice(6), prompt, schemaStr, 600_000);
+        const r = model.startsWith("opencode:")
+          ? await runOpencode(model.slice(9), prompt, schemaStr, 600_000)
+          : await runCodex(model.slice(6), prompt, schemaStr, 600_000);
         j = { structured_output: r.answer, error: r.err, status: r.answer ? "SUCCESS" : "ERROR", num_turns: r.tools,
           usage: r.usage && { input_tokens: r.usage.input_tokens, output_tokens: r.usage.output_tokens } };
         res = { out: "", err: r.err ?? "" };

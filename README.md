@@ -4,7 +4,15 @@ Checkout layout:
 
 - `src/` — 2,396 modules, entry `src/cli`. `/$bunfs/` references are
   rewritten to this checkout's absolute path (Bun mis-resolves
-  `$`-containing paths on disk).
+  `$`-containing paths on disk). Deminified (2026-10-08): the former
+  `chunk-xxxxxxxx.js` files live under descriptive paths (`agent/`, `ui/`,
+  `tools/`, `services/`, `ink/`, `vendor/<package>/`, ...) with recovered
+  identifier names; `tools/deminify/chunk-map.json` maps old chunk names to
+  new files. Chunks that resolve files relative to themselves
+  (`import.meta.dirname`) stay directly in `src/`.
+- `tools/deminify/` — the pipeline that did it, with its own README and
+  verification gates (`verify.sh`). Re-run after changing `src/`:
+  `bun tools/deminify/index.js && tools/deminify/verify.sh <name>`.
 - `scripts/setup.py` — run after checkout or after moving the directory.
   Rewrites all `/$bunfs/` references to this checkout's path (160,217 in
   2,000 files). Relocation-safe, idempotent.
@@ -27,8 +35,8 @@ Checkout layout:
   real credentials: a plain `-p` turn and a tool-using `-p` turn both
   match the source run.
 - Mascot: a pink-purple cat, in `src/meow-mascot.js` (readable, not
-  minified). `$ge` in chunk-arkf48ca.js and the onboarding scene `NX` in
-  chunk-jm26m52s.js delegate to it. Default `clawd_body` is
+  minified). `Mascot` in `src/ui/components/footer-suggestions.js` and the onboarding scene
+  `MeowWelcome2` in `src/ui/components/meow-welcome.js` delegate to it. Default `clawd_body` is
   `rgb(226,112,214)` (`ansi:magentaBright` on the ANSI themes); the
   gradient, shimmer and blink derive from that colour, so custom themes
   still apply, and reduced motion turns the animation off.
@@ -37,7 +45,7 @@ Checkout layout:
   with triangular ears and a tail; elsewhere it falls back to the original
   quadrant art. `MEOW_MASCOT_STYLE=sextant|quadrant` overrides the check.
   Idle fidgets: blink, tail swish, look around. The cooking scene
-  for the mods guide (chunk-491r3s0r.js) has the cat redrawn as both pixel
+  for the mods guide (`src/meow-cooking-animation.js`) has the cat redrawn as both pixel
   grid and SVG. Tests: `bun test test/meow-mascot.test.js` (every pose and
   turn frame is exactly 9x3). The harness needs pyte:
   `uv run --with pyte python3 scripts/pty-harness.py ... -- bun src/cli`.
@@ -51,8 +59,10 @@ Checkout layout:
   Deterministic across runs; the binary is self-contained (runs with
   `src/` renamed away).
 - Never run prettier across the tree: it corrupts escape sequences
-  (found `±` injected into chunk-ewjr9vnf.js, breaking parse). Format single
-  files only, and diff before trusting.
+  (found `±` injected into what is now `src/utils/async-signal.js`). Root cause
+  (found during deminify): Bun reads `// @bun` files as Latin-1, and the
+  formatter decoded the identifier escape `espa\u{f1}ol` to UTF-8 `ñ`.
+  Any reformatter must keep output pure ASCII; see `tools/deminify`.
 - Hygiene: DEBUG=* logs contain a live OAuth token. Never leave debug logs
   lying around; shred them immediately, and if any persisted, re-run /login
   to rotate.

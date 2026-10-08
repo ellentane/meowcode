@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CellSegmenter } from "../src/cell-segmenter.js";
 
-// Exactly what ys() in chunk-pm4e947g.js passes.
+// Exactly what createCellSegmenter() in src/vendor/ink/screen-renderer.js passes.
 const SUBSTITUTE = [
   [0x061c, 0x061c],
   [0x202a, 0x202e],
