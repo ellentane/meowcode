@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": ["src/**/*.js", "src/cli", "test/**/*.js"],
+  "exclude": ["build", "node_modules", "tools/deminify/work", "tools/deminify/node_modules", "src/assets"]
+}
