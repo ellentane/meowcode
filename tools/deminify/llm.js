@@ -116,10 +116,25 @@ async function runOpencode(slug, prompt, schemaStr, timeoutMs) {
   return { answer, usage, tools, err: answer ? null : (errMsg ?? (text ? "unparseable: " + text.slice(0, 150) : (err || out).slice(-300))) };
 }
 
+// Claude Code backend (model "claude:<model>", e.g. claude:claude-haiku-5-5):
+// `claude -p` with no tools, low effort, prompt on stdin, --json-schema.
+async function runClaude(model, prompt, schemaStr, timeoutMs) {
+  const proc = Bun.spawn(["claude", "-p", "--model", model, "--effort", "low", "--tools", "", "--output-format", "json",
+    "--json-schema", schemaStr], { cwd: JAIL_OC, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe" });
+  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  clearTimeout(timer);
+  let j = null;
+  try { j = JSON.parse(out); } catch {}
+  const answer = j && !j.is_error ? j.structured_output ?? null : null;
+  const usage = j?.usage && { input_tokens: (j.usage.input_tokens ?? 0) + (j.usage.cache_read_input_tokens ?? 0), output_tokens: j.usage.output_tokens };
+  return { answer, usage, tools: 0, cost: j?.total_cost_usd ?? 0, err: answer ? null : (j?.result ?? (err || out).slice(-300)) };
+}
+
 // ask({ prompt, schema, model, validate? }) -> structured_output
 // `validate(out)` may throw to reject an answer (counts as a retryable failure).
 export async function ask({ prompt, schema, model, validate, tag = "", acceptPartial = false }) {
-  const codex = model.startsWith("codex:") || model.startsWith("opencode:");
+  const codex = model.startsWith("codex:") || model.startsWith("opencode:") || model.startsWith("claude:");
   if (!codex && Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
   const schemaStr = JSON.stringify(schema);
   const h = crypto.createHash("sha256").update(model + "\0" + schemaStr + "\0" + prompt).digest("hex");
@@ -141,9 +156,10 @@ export async function ask({ prompt, schema, model, validate, tag = "", acceptPar
     let j = null;
     try {
       if (codex) {
-        const r = model.startsWith("opencode:")
-          ? await runOpencode(model.slice(9), prompt, schemaStr, 600_000)
+        const r = model.startsWith("opencode:") ? await runOpencode(model.slice(9), prompt, schemaStr, 600_000)
+          : model.startsWith("claude:") ? await runClaude(model.slice(7), prompt, schemaStr, 600_000)
           : await runCodex(model.slice(6), prompt, schemaStr, 600_000);
+        stats.cost = (stats.cost ?? 0) + (r.cost ?? 0);
         j = { structured_output: r.answer, error: r.err, status: r.answer ? "SUCCESS" : "ERROR", num_turns: r.tools,
           usage: r.usage && { input_tokens: r.usage.input_tokens, output_tokens: r.usage.output_tokens } };
         res = { out: "", err: r.err ?? "" };
