@@ -9,11 +9,11 @@
 // exports cannot be renamed safely, so they are pinned.
 import fs from "node:fs";
 import path from "node:path";
-import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, writeJSON } from "./lib.js";
+import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, WORK, writeJSON } from "./lib.js";
 import { namespaceUse } from "./nsuse.js";
 
 const dir = path.resolve(process.argv[2] ?? SRC);
-const outFile = process.argv[3] ?? path.join(import.meta.dirname, "work/index.json");
+const outFile = process.argv[3] ?? path.join(WORK, "index.json");
 const rel = (f) => path.relative(dir, f);
 
 const modules = {};

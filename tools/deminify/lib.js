@@ -9,8 +9,9 @@ export const traverse = _traverse.default ?? _traverse;
 export const generate = _generate.default ?? _generate;
 
 export const ROOT = path.resolve(import.meta.dirname, "../..");
-export const SRC = path.join(ROOT, "src");
-export const WORK = path.join(ROOT, "tools/deminify/work");
+// DEMINIFY_SRC / DEMINIFY_WORK run the tools on any tree in place (tools/fork names stage)
+export const SRC = path.resolve(process.env.DEMINIFY_SRC ?? path.join(ROOT, "src"));
+export const WORK = path.resolve(process.env.DEMINIFY_WORK ?? path.join(ROOT, "tools/deminify/work"));
 
 // Every JS module of the program: chunks, the entry, and the hand-written
 // helpers. Hand-written files are parsed (they import chunks) but never

@@ -1,0 +1,209 @@
+// names: turn a pristine release into the readable tree committed on `upstream`.
+//
+//   pristine(version)    extract -> unminify -> normalize          (cached: trees/<v>/pristine)
+//   commitTree(ref)      `git archive <ref> src`, normalized        (cached: trees/git-<sha>)
+//   carry(v, sources)    pristine(v) named and laid out after the named source trees
+//                         (sources[0] = the previous release; later ones only fill gaps)
+//
+// No LLM: bindings nothing carries keep their minified names until `fork names --llm`.
+// The only cross-release input is the previous named tree itself (a git commit), so losing the
+// store costs time, never the ability to cut the next release.
+import fs from "node:fs";
+import path from "node:path";
+import { STORE } from "../lib/store.js";
+import { REPO, DEMINIFY, sh, git, log, overFiles, readJSON, writeJSON } from "../lib/run.js";
+import { normalize, BUNFS } from "./normalize.js";
+import { listModules } from "../../upstream/modules.js";
+
+const HERE = import.meta.dirname;
+const NAMES = path.join(HERE, "../names");
+const OLD_STORE = path.join(path.dirname(STORE), "upstream"); // binaries fetched by the old pipeline
+const tree = (...p) => path.join(STORE, "trees", ...p);
+
+function copyTree(from, to) {
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  if (sh("cp", ["-a", "--reflink=auto", from, to], { allowFail: true }).status !== 0) fs.cpSync(from, to, { recursive: true });
+}
+// build into <dir>.tmp and rename: a cached tree is either complete or absent
+function cached(dir, make) {
+  if (fs.existsSync(path.join(dir, ".complete"))) return dir;
+  const tmp = `${dir}.tmp`;
+  fs.rmSync(tmp, { recursive: true, force: true });
+  make(tmp);
+  fs.writeFileSync(path.join(tmp, ".complete"), new Date().toISOString() + "\n");
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.renameSync(tmp, dir);
+  return dir;
+}
+
+export function releaseBinary(version) {
+  for (const p of [path.join(STORE, "releases", version, "meowcode"), path.join(OLD_STORE, "bin", version)]) if (fs.existsSync(p)) return p;
+  throw new Error(`no verified binary for ${version} (fetch it first)`);
+}
+
+export function pristine(version) {
+  return cached(tree(version, "pristine"), (dir) => {
+    log(`extract ${version}`);
+    sh("python3", [path.join(REPO, "tools/upstream/extract.py"), releaseBinary(version), dir]);
+    const mods = listModules(dir);
+    log(`unminify ${mods.length} modules`);
+    overFiles(path.join(DEMINIFY, "unminify.js"), [], dir, mods);
+    const n = normalize(dir, BUNFS);
+    log(`normalize: ${n.specifiers} specifiers relative, ${n.textAssets} text assets, ${n.addons} addons`);
+  });
+}
+
+// a committed tree (old trees carry an absolute checkout path where /$bunfs/root belongs)
+export function commitTree(ref) {
+  const sha = git(["rev-parse", `${ref}^{commit}`]);
+  return cached(tree(`git-${sha.slice(0, 12)}`), (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    sh("sh", ["-c", `git archive ${sha} src | tar -x --strip-components=1 -C "$0"`, dir]);
+    const origin = (() => { try { return git(["show", `${sha}:.setup-origin`]); } catch { return path.join(REPO, "src"); } })();
+    const n = normalize(dir, origin);
+    log(`tree ${ref} (${sha.slice(0, 10)}): ${n.specifiers} specifiers made relative`);
+  });
+}
+
+// idx of a tree, cached next to it (keyed by the tree's own completion stamp)
+export function indexOf(dir) {
+  const out = `${dir}.idx`;
+  // keyed by the tree and by the indexer itself: a changed idx.js must not reuse old indexes
+  const stamp = fs.readFileSync(path.join(dir, ".complete"), "utf8") + Bun.hash(fs.readFileSync(path.join(NAMES, "idx.js"))).toString(36);
+  if (fs.existsSync(path.join(out, ".complete")) && fs.readFileSync(path.join(out, ".complete"), "utf8") === stamp) return out;
+  fs.rmSync(out, { recursive: true, force: true });
+  log(`index ${path.relative(STORE, dir)}`);
+  overFiles(path.join(NAMES, "idx.js"), [dir, out], dir, listModules(dir));
+  fs.writeFileSync(path.join(out, ".complete"), stamp);
+  return out;
+}
+
+// where each new file goes: an old location goes to the new file holding most of the old file's
+// code (greedy, largest first); new files go next to their closest relative
+function placement(matches, sourceTrees, newRels, newTree, idxN) {
+  // import-only files of each source tree (their index has no statements)
+  const oldEmptyByTree = sourceTrees.map((R, i) => {
+    const rels = [];
+    const walk = (d, rel = "") => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (e.name.endsWith(".json")) { const x = r.slice(0, -5); if (readJSON(path.join(d, e.name))?.stmts?.length === 0) rels.push(x); } } };
+    walk(matches[i].idx);
+    return [R, rels];
+  });
+  const loc = {}, taken = new Set();
+  matches.forEach((m) => {
+    const cand = [];
+    for (const [nrel, f] of Object.entries(m.files)) for (const [rrel, bytes, rsize] of f.rbytes ?? []) cand.push([bytes, bytes / (rsize || 1), nrel, rrel]);
+    cand.sort((a, b) => b[0] - a[0] || b[1] - a[1]);
+    for (const [bytes, share, nrel, rrel] of cand) {
+      if (loc[nrel] || taken.has(rrel) || share < 0.3) continue;
+      loc[nrel] = rrel; taken.add(rrel);
+    }
+  });
+  // import-only chunks (no statements, nothing to match) take the location of the old
+  // import-only file whose imports, translated through the placements so far, overlap most
+  const seen = new Map();
+  const importsOf = (root, rel) => {
+    const k = `${root}\0${rel}`;
+    if (seen.has(k)) return seen.get(k);
+    let text = ""; try { text = fs.readFileSync(path.join(root, rel), "utf8"); } catch {}
+    const v = [...text.matchAll(/(?:from|import)\s*"(\.\.?\/[^"]+)"/g)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
+    seen.set(k, v);
+    return v;
+  };
+  const empty = (idx, rel) => readJSON(path.join(idx, rel + ".json"))?.stmts?.length === 0;
+  for (let round = 0; round < 4; round++) {
+    let got = 0;
+    for (const nrel of newRels) {
+      if (loc[nrel] || !/\.m?js$/.test(nrel) || !empty(idxN, nrel)) continue;
+      const mine = new Set(importsOf(newTree, nrel).map((r) => loc[r]).filter(Boolean));
+      if (!mine.size) continue;
+      let best = null, bj = 0.5;
+      for (const [R, rels] of oldEmptyByTree) for (const rrel of rels) {
+        if (taken.has(rrel)) continue;
+        const theirs = importsOf(R, rrel);
+        let i = 0; for (const x of theirs) if (mine.has(x)) i++;
+        const j = i / (mine.size + theirs.length - i || 1);
+        if (j > bj) { bj = j; best = rrel; }
+      }
+      if (best) { loc[nrel] = best; taken.add(best); got++; }
+    }
+    if (!got) break;
+  }
+  // files that are not matched code (assets, the entry) keep a same-named file's location
+  const byName = new Map();
+  for (const R of sourceTrees) {
+    const walk = (d, rel = "") => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (!byName.has(e.name)) byName.set(e.name, r); } };
+    walk(R);
+  }
+  for (const nrel of newRels) {
+    if (loc[nrel]) continue;
+    const want = byName.get(path.posix.basename(nrel));
+    if (want && !taken.has(want)) { loc[nrel] = want; taken.add(want); }
+  }
+  const fresh = [];
+  for (const nrel of newRels) {
+    if (loc[nrel]) continue;
+    const f = matches.map((m) => m.files[nrel]).find((x) => x?.rel);
+    let dir = f ? path.posix.dirname(f.rel) : (/\.m?js$/.test(nrel) ? "new" : "assets");
+    if (dir === ".") dir = "";
+    let want = dir ? `${dir}/${path.posix.basename(nrel)}` : path.posix.basename(nrel);
+    if (taken.has(want)) want = want.replace(/(\.[a-z]+)$/, `-${path.posix.basename(nrel, path.posix.extname(nrel))}$1`);
+    loc[nrel] = want; taken.add(want); fresh.push([nrel, want]);
+  }
+  return { loc, fresh };
+}
+
+export function carry(version, sources, { out = tree(version, "named") } = {}) {
+  const N = pristine(version);
+  const srcTrees = sources.map((s) => (fs.existsSync(s) ? s : commitTree(s)));
+  return cached(out, (dir) => {
+    const work = `${out}.meta`;
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+    copyTree(N, dir);
+    fs.rmSync(path.join(dir, ".complete"), { force: true });
+    const idxN = indexOf(N);
+    const matches = [];
+    srcTrees.forEach((R, i) => {
+      const idxR = indexOf(R);
+      log(`match ${version} against ${path.relative(STORE, R)}`);
+      const mf = path.join(work, `match-${i}.json`);
+      sh("bun", [path.join(NAMES, "match.js"), idxR, idxN, mf, path.join(R, ".chunks.json")], { inherit: true });
+      matches.push({ file: mf, idx: idxR, ...readJSON(mf) });
+    });
+    log("transfer names");
+    sh("bun", [path.join(NAMES, "transfer.js"), idxN, path.join(work, "names"), path.join(work, "transfer.json"),
+      ...matches.map((m) => `${m.file}=${m.idx}`)], { inherit: true });
+    const env = { DEMINIFY_SRC: dir, DEMINIFY_WORK: work, INDEX_CHECKED: "1" };
+    log("apply names");
+    sh("bun", [path.join(DEMINIFY, "index.js"), dir], { env });
+    const mods = listModules(dir).filter((m) => fs.existsSync(path.join(work, "names", m.replaceAll("/", "__") + ".json")));
+    overFiles(path.join(NAMES, "publish.js"), [], dir, mods, { env });
+    const failures = [];
+    overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
+    if (failures.length) throw new Error(`apply failed for ${failures.length} module(s):\n${failures.slice(0, 5).join("\n")}`);
+    sh("bun", [path.join(DEMINIFY, "index.js"), dir], { env });
+    sh("bun", [path.join(DEMINIFY, "exports.js")], { env, inherit: true });
+    log("layout");
+    const all = [];
+    const walk = (d, rel = "") => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (e.name !== ".complete") all.push(r); } };
+    walk(dir);
+    const { loc, fresh } = placement(matches, srcTrees, all, dir, idxN);
+    const moves = Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b));
+    writeJSON(path.join(work, "moves.json"), moves);
+    writeJSON(path.join(work, "new-files.json"), fresh);
+    sh("bun", [path.join(DEMINIFY, "move.js"), path.join(work, "moves.json")], { env, inherit: true });
+    // where each upstream chunk went: the next release's matcher uses it to pair files whose
+    // chunk name (a content hash) did not change
+    writeJSON(path.join(dir, ".chunks.json"), Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b && /^chunk-/.test(path.posix.basename(a))).map(([a, b]) => [b, path.posix.basename(a)]).sort()));
+    log(`${version}: ${Object.keys(moves).length} files placed, ${fresh.length} new`);
+  });
+}
+
+if (import.meta.main) {
+  const [cmd, version, ...rest] = process.argv.slice(2);
+  if (cmd === "pristine") console.log(pristine(version));
+  else if (cmd === "tree") console.log(commitTree(version));
+  else if (cmd === "carry") console.log(carry(version, rest));
+  else { console.error("usage: names.js pristine <v> | tree <ref> | carry <v> <source>..."); process.exit(2); }
+}

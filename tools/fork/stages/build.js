@@ -6,7 +6,7 @@
 // entrypoints, native addons through static require. Nothing is read from disk at runtime, so
 // a build can be verified in one place and installed (or rolled back to) from anywhere.
 //
-//   bun tools/fork/stages/build.js <normalized-tree> <outfile> [--define-version <label>]
+//   bun tools/fork/stages/build.js <normalized-tree> <outfile> [<build-id>]
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -52,11 +52,12 @@ export function stage(tree, dir) {
   return { requires, entrypoints, embedded, missing };
 }
 
-export function compile(dir, entrypoints, outfile) {
+export function compile(dir, entrypoints, outfile, { buildId } = {}) {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
   const tmp = path.join(path.dirname(outfile), `.${path.basename(outfile)}.tmp`);
   const args = ["build", "entry.js", ...entrypoints, "--compile", "--target=bun", "--root", ".",
-    "--asset-naming", "[dir]/[name].[ext]", "--entry-naming", "[dir]/[name].[ext]", "--outfile", tmp];
+    "--asset-naming", "[dir]/[name].[ext]", "--entry-naming", "[dir]/[name].[ext]", "--outfile", tmp,
+    ...(buildId ? ["--define", `MEOWCODE_BUILD_ID=${JSON.stringify(buildId)}`] : [])];
   const r = spawnSync("bun", args, { cwd: dir, encoding: "utf8", maxBuffer: 1 << 26 });
   if (r.status !== 0) { fs.rmSync(tmp, { force: true }); throw new Error(`bun build failed:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`); }
   fs.chmodSync(tmp, 0o755);
@@ -64,19 +65,19 @@ export function compile(dir, entrypoints, outfile) {
   return outfile;
 }
 
-export function build(tree, outfile, { stageDir } = {}) {
+export function build(tree, outfile, { stageDir, buildId } = {}) {
   const dir = stageDir ?? path.join(path.dirname(outfile), ".stage");
   const s = stage(tree, dir);
   if (s.missing.length) throw new Error(`runtime paths name files the tree lacks: ${s.missing.slice(0, 5).join(", ")}`);
-  compile(dir, s.entrypoints, outfile);
+  compile(dir, s.entrypoints, outfile, { buildId });
   fs.rmSync(dir, { recursive: true, force: true });
   return { outfile, ...s, entrypoints: s.entrypoints.length, embedded: s.embedded.length };
 }
 
 if (import.meta.main) {
-  const [tree, outfile] = process.argv.slice(2);
+  const [tree, outfile, buildId] = process.argv.slice(2);
   if (!tree || !outfile) { console.error("usage: build.js <normalized-tree> <outfile>"); process.exit(2); }
   const t0 = Date.now();
-  const r = build(path.resolve(tree), path.resolve(outfile));
+  const r = build(path.resolve(tree), path.resolve(outfile), { buildId });
   console.log(JSON.stringify({ ...r, missing: r.missing.length, seconds: (Date.now() - t0) / 1000 }));
 }

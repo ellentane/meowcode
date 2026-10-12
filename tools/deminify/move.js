@@ -19,17 +19,18 @@ for (const [a, b] of Object.entries(moves)) {
 const targets = Object.values(moves);
 if (new Set(targets).size !== targets.length) throw new Error("two files moved to the same path");
 
-const program = [...new Set([...listModules(), path.join(SRC, "audio-capture.js"), path.join(SRC, "clipboard-napi.js")])];
+const program = [...new Set([...listModules(), ...["audio-capture.js", "clipboard-napi.js"].map((f) => path.join(SRC, f)).filter((f) => fs.existsSync(f))])];
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const keys = Object.keys(moves).sort((a, b) => b.length - a.length);
-const re = new RegExp(esc(SRC + "/") + "(" + keys.map(esc).join("|") + ")(?=[\"'`])", "g");
+// absolute references: the checkout path (old trees) or upstream's canonical /$bunfs/root (normalized)
+const re = new RegExp("(" + esc(SRC + "/") + "|" + esc("/$bunfs/root/") + ")(" + keys.map(esc).join("|") + ")(?=[\"'`])", "g");
 const newLoc = (rel) => moves[rel] ?? rel;
 
 let abs = 0, rel = 0;
 for (const f of program) {
   const relF = path.relative(SRC, f);
   let code = fs.readFileSync(f, "utf8");
-  let out = code.replace(re, (all, name) => { abs++; return SRC + "/" + moves[name]; });
+  let out = code.replace(re, (all, prefix, name) => { abs++; return prefix + moves[name]; });
   if (/["']\.\.?\//.test(out)) {
     const ast = parseFile(out, f);
     const ed = [];
@@ -68,8 +69,10 @@ const prune = (d) => {
   if (d !== SRC && !fs.readdirSync(d).length) fs.rmdirSync(d);
 };
 prune(SRC);
-const mapFile = path.join(ROOT, "tools/deminify/chunk-map.json");
-const map = readJSON(mapFile);
-for (const [o, n] of Object.entries(map)) if (moves[n]) map[o] = moves[n];
-writeJSON(mapFile, map);
+if (!process.env.DEMINIFY_SRC) { // the historical deminify run's chunk map follows its tree only
+  const mapFile = path.join(ROOT, "tools/deminify/chunk-map.json");
+  const map = readJSON(mapFile);
+  for (const [o, n] of Object.entries(map)) if (moves[n]) map[o] = moves[n];
+  writeJSON(mapFile, map);
+}
 console.log(`move: ${Object.keys(moves).length} files, ${abs} absolute and ${rel} relative references rewritten`);
