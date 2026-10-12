@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import {
+// the tree under test: the generated src/ by default, or the one verify just built
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const {
   FACING,
   MASCOT_HEIGHT,
   MASCOT_WIDTH,
@@ -8,9 +10,9 @@ import {
   gradientPartner,
   shimmerPaint,
   spriteCells,
-} from "../src/meow-mascot.js";
+} = await import(`${SRC}/meow-mascot.js`);
 
-// Every facing used by the turn / coin-hop sequences in src/ink/terminal-renderer.js.
+// Every facing used by the turn / coin-hop sequences in the mascot renderer.
 const SEQUENCE_FACINGS = [
   "right-12", "right-30", "right-55", "right-75", "edge",
   "back-105", "back-125", "back-150", "back",

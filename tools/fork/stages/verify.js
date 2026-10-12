@@ -1,0 +1,92 @@
+// verify: check the exact binary that will be installed.
+//
+//   version       --version names the release and this build
+//   help          --help works
+//   no-login      a print-mode run with an empty config asks for /login (the app boots)
+//   contained     no checkout or store path inside the binary; runs from an empty directory
+//   tui           the interactive UI renders under a pty: banner, prompt
+//   visual        the mascot is drawn in the pink/purple gradient (upstream's is orange), and
+//                 no "Claude Code"/"Clawd" anywhere on screen
+//   tests         bun test, against the tree this binary was built from
+import fs from "node:fs";
+import path from "node:path";
+import { REPO, sh, log } from "../lib/run.js";
+import { STORE, HOME, at } from "../lib/store.js";
+
+const CONFIG = process.env.MEOWCODE_CONFIG_DIR ?? path.join(HOME, "config");
+
+function python() {
+  const venv = at("venv");
+  const py = path.join(venv, "bin/python3");
+  if (sh(py, ["-c", "import pyte"], { allowFail: true }).status === 0) return py;
+  sh("python3", ["-m", "venv", venv]);
+  sh(path.join(venv, "bin/pip"), ["install", "-q", "pyte"]);
+  return py;
+}
+
+function screen(bin, cwd) {
+  const r = sh(python(), [path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "10", "--", bin],
+    { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: CONFIG } });
+  try { return JSON.parse(r.stdout); } catch { return null; }
+}
+
+// the build must not inherit this process's own session markers or updater switches
+function cleanEnv() {
+  const env = { ...process.env, DISABLE_AUTOUPDATER: "1" };
+  for (const k of Object.keys(env)) if (/^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE") delete env[k];
+  return env;
+}
+
+export function verify(bin, { version, buildId, tree }) {
+  const results = [];
+  const check = (name, fn) => {
+    let ok = false, detail = "";
+    try { [ok, detail] = fn(); } catch (e) { detail = e.message; }
+    results.push({ name, ok, detail: String(detail ?? "").slice(0, 300) });
+    log(`verify ${name}: ${ok ? "ok" : "FAIL"}${ok || !detail ? "" : ` (${String(detail).slice(0, 160)})`}`);
+  };
+  const empty = fs.mkdtempSync(at("work", "verify-"));
+  try {
+    const run = (args, extra = {}) => sh(bin, args, { allowFail: true, timeout: 60_000, cwd: empty, ...extra, env: { ...cleanEnv(), ...extra.env } });
+    check("version", () => {
+      const want = `${version} (Meowcode ${buildId})`;
+      const got = run(["--version"]).stdout.trim();
+      return [got === want, `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`];
+    });
+    check("help", () => { const r = run(["--help"]); return [r.status === 0 && /Usage/i.test(r.stdout), `exit ${r.status}`]; });
+    check("no-login", () => {
+      const r = run(["-p", "hi"], { env: { CLAUDE_CONFIG_DIR: empty, ANTHROPIC_API_KEY: "" } });
+      const out = (r.stdout + r.stderr).trim();
+      return [/Not logged in|\/login/i.test(out), out.split("\n").pop()];
+    });
+    check("contained", () => {
+      const buf = fs.readFileSync(bin);
+      const leaks = [REPO, STORE].filter((p) => buf.includes(Buffer.from(p)));
+      return [leaks.length === 0, leaks.length ? `binary names ${leaks.join(", ")}` : ""];
+    });
+    const cells = screen(bin, empty);
+    const text = cells ? cells.map((row) => row.map((c) => c[0]).join("")).join("\n") : "";
+    check("tui", () => [text.includes(`Meowcode v${version}`) && text.includes("❯"), cells ? text.split("\n").filter((l) => l.trim()).slice(0, 4).join(" | ") : "no screen"]);
+    check("visual", () => {
+      if (!cells) return [false, "no screen"];
+      const bad = ["Claude Code", "Clawd"].filter((w) => text.includes(w));
+      // mascot: the art in the banner's left columns, truecolor cells
+      const art = cells.slice(0, 4).flatMap((row) => row.slice(0, 10)).filter((c) => c[0].trim() && /^[0-9a-f]{6}$/.test(c[1]) && c[1] !== "000000");
+      const rgb = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+      const offHue = art.filter((c) => { const [r, g, b] = rgb(c[1]); return !(b > g && r > g); });
+      const ok = !bad.length && art.length >= 6 && !offHue.length;
+      return [ok, bad.length ? `screen shows ${bad.join(", ")}` : art.length < 6 ? `mascot not drawn (${art.length} coloured cells)` : `mascot cells off-palette: ${offHue.slice(0, 4).map((c) => c[1]).join(", ")}`];
+    });
+    check("tests", () => {
+      const r = sh("bun", ["test", "test/"], { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { MEOWCODE_SRC: tree } });
+      return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
+    });
+  } finally { fs.rmSync(empty, { recursive: true, force: true }); }
+  return results;
+}
+
+if (import.meta.main) {
+  const [bin, version, buildId, tree] = process.argv.slice(2);
+  const r = verify(path.resolve(bin), { version, buildId, tree: tree && path.resolve(tree) });
+  process.exit(r.every((c) => c.ok) ? 0 : 1);
+}

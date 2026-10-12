@@ -5,8 +5,8 @@ import { test, expect, describe } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { applyRebrand } from "../tools/upstream/rebrand/apply.js";
-import { openTree, swapSnippets, setObjectStrings, objectStringsDiffer } from "../tools/upstream/overlay/lib.js";
+import { applyRebrand } from "../tools/fork/lib/rebrand.js";
+import { openTree, swapSnippets, setObjectStrings, objectStringsDiffer } from "../tools/fork/lib/patch.js";
 
 function tree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rebrand-test-"));

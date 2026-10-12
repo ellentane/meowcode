@@ -137,6 +137,9 @@ def main():
     ap.add_argument("--raw", help="write the raw output stream here")
     ap.add_argument("--replies", action="store_true", help="print the queries answered")
     ap.add_argument("--env", action="append", default=[], metavar="K=V")
+    ap.add_argument("--cells", action="store_true",
+                    help="print the screen as JSON rows of [char, fg, bg] cells (colours as pyte gives them: "
+                         "a hex string for truecolor, a name for palette colours, 'default')")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     args = ap.parse_args()
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
@@ -205,7 +208,15 @@ def main():
     if args.replies:
         for q, a in h.replies:
             print("query %r -> %r" % (q, a), file=sys.stderr)
-    print(h.dump())
+    if args.cells:
+        import json
+        rows = []
+        for y in range(h.screen.lines):
+            line = h.screen.buffer[y]
+            rows.append([[line[x].data, line[x].fg, line[x].bg] for x in range(h.screen.columns)])
+        print(json.dumps(rows))
+    else:
+        print(h.dump())
     print("-- %d bytes of output, %d queries answered, process %s" % (
         len(h.raw), len(h.replies), "exited" if exited else "killed"), file=sys.stderr)
 

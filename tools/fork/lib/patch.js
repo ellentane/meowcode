@@ -13,8 +13,10 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 // ---- tree: a thin wrapper over a src root -----------------------------------
 export function openTree(root) {
+  const written = new Set(); // files patches wrote: the customize gate re-parses each one
   const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
   const write = (rel, text) => {
+    written.add(rel);
     // Bun reads `// @bun` modules as Latin-1: a raw non-ASCII character would turn into mojibake
     if (text.startsWith("// @bun") && /[^\x00-\x7f]/.test(text)) {
       const at = text.search(/[^\x00-\x7f]/);
@@ -39,7 +41,7 @@ export function openTree(root) {
     walk(root);
     return out;
   };
-  return { root, read, write, exists, grepFiles };
+  return { root, read, write, exists, grepFiles, written };
 }
 
 // ---- function-body replacement ----------------------------------------------
@@ -98,17 +100,21 @@ export function setStringConst(tree, name, value) {
 }
 
 // ---- array-constant value replacement ---------------------------------------
-export function setArrayConst(tree, name, literal) {
-  const files = tree.grepFiles(`${name} =`);
+// `var NAME = [ ...literals/identifiers... ]`, matched element by element so a "]" inside a
+// string ("[?]") can't end the match early. `file` restricts it to one module (several modules
+// may declare a const of the same name).
+const ARRAY = String.raw`\[(?:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w$.]+)\s*,?)*\s*\]`;
+export function setArrayConst(tree, name, literal, file = null) {
+  const files = file ? [file] : tree.grepFiles(`${name} =`);
   let hits = 0;
-  const re = new RegExp(`((?:var|let|const)\\s+${escapeRe(name)}\\s*=\\s*)\\[[^\\]]*\\]`);
+  const re = new RegExp(`((?:var|let|const)\\s+${escapeRe(name)}\\s*=\\s*)${ARRAY}`);
   for (const f of files) {
     const text = tree.read(f);
     if (!re.test(text)) continue;
-    tree.write(f, text.replace(re, `$1${literal}`));
+    tree.write(f, text.replace(re, (m, head) => head + literal));
     hits++;
   }
-  if (hits === 0) throw new AnchorMissing(`array const ${name} not found`);
+  if (hits === 0) throw new AnchorMissing(`array const ${name} not found${file ? ` in ${file}` : ""}`);
   return hits;
 }
 

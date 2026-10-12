@@ -14,7 +14,10 @@ import { pathToFileURL } from "node:url";
 import { applyRebrand } from "../lib/rebrand.js";
 import { rebrandAssets } from "../lib/assets.js";
 import { openTree, AnchorMissing } from "../lib/patch.js";
-import { REPO, sh, log } from "../lib/run.js";
+import { REPO, NODE_PATH, sh, log } from "../lib/run.js";
+
+const { parse } = await import(path.join(NODE_PATH, "@babel/parser/lib/index.js"));
+const PARSE = { sourceType: "module", allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true, plugins: ["jsx", "importAttributes", "explicitResourceManagement", "topLevelAwait"] };
 
 const CUSTOMIZE = path.join(REPO, "customize");
 const ADDED = path.join(CUSTOMIZE, "added/src");
@@ -42,7 +45,7 @@ function copyAdded(root) {
   return copied;
 }
 
-export async function runPatches(root, { check = false } = {}) {
+export async function runPatches(root, { check = false, written } = {}) {
   const tree = openTree(root);
   const results = [];
   for (const p of await loadPatches()) {
@@ -54,6 +57,7 @@ export async function runPatches(root, { check = false } = {}) {
       results.push({ id: p.id, ok: false, why: e instanceof AnchorMissing ? `anchor missing: ${e.message}` : e.message });
     }
   }
+  for (const f of tree.written) written?.add(f);
   return results;
 }
 
@@ -80,8 +84,16 @@ export async function customize(named, out) {
   log(`assets: ${a.edits} edits in ${a.files} files`);
   const added = copyAdded(out);
   log(`added ${added.length} file(s): ${added.join(", ")}`);
-  const results = await runPatches(out);
+  const written = new Set();
+  const results = await runPatches(out, { written });
   for (const r of results) log(`  ${r.ok ? "✓" : "✗"} ${r.id}${r.ok ? "" : ` — ${r.why}`}`);
+  // a patch that leaves a module unparseable must fail here, not in the bundler or at runtime
+  const broken = [];
+  for (const f of written) {
+    try { parse(fs.readFileSync(path.join(out, f), "utf8"), PARSE); }
+    catch (e) { broken.push(`${f}: ${e.message}`); }
+  }
+  if (broken.length) throw new Error(`customize: patches left ${broken.length} module(s) unparseable:\n  ${broken.join("\n  ")}`);
   const gate = await checkTree(out);
   if (!gate.ok) throw Object.assign(new Error(`customize: ${gate.problems.length} problem(s):\n  ${gate.problems.slice(0, 12).join("\n  ")}`), { gate });
   log(`customize: ${results.length} patches applied, brand clean (code + assets)`);

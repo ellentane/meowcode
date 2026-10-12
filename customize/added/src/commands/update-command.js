@@ -1,109 +1,97 @@
-// /update — the fork's self-update, surfaced in the TUI.
+// /update: the fork's self-update, from inside the TUI. Everything runs through `bun fork`
+// (tools/fork/cli.js in the checkout recorded in the store's state); this file only reads that
+// state and starts the CLI.
 //
-//   /update          status: installed vs latest, and what to do next
-//   /update check    fetch the latest release (network), cache it
-//   /update run      build the next release in the background (release + regenerate)
-//   /update apply    install a built, verified candidate (swaps src/ and the binary)
-//
-// Long steps are spawned detached and logged; `call` returns quickly with text, so the TUI
-// never blocks. State lives in the upstream store's state.json, written by tools/upstream.
+//   /update            status: installed build, this session's build, latest release, progress
+//   /update now        fetch, build, verify and install the latest release in the background
+//   /update rollback   switch back to the previous build (instant)
+//   /update log        the end of the update log
+//   /update check      look for a newer release now (a few bytes)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
-const STORE = path.join(os.homedir(), ".local/share/meowcode/upstream");
+const STORE = process.env.MEOWCODE_FORK_STORE ?? path.join(os.homedir(), ".local/share/meowcode/fork");
 const STATE = path.join(STORE, "state.json");
-const RUN_LOG = path.join(STORE, "update-run.log");
+const LOG = path.join(STORE, "update.log");
+const DAY = 24 * 3600 * 1000;
 
-const readState = () => { try { return JSON.parse(fs.readFileSync(STATE, "utf8")); } catch { return {}; } };
-const writeState = (patch) => { try { fs.writeFileSync(STATE, JSON.stringify({ ...readState(), ...patch }, null, 1)); } catch {} };
-const releaseJson = (v) => { try { return JSON.parse(fs.readFileSync(path.join(STORE, "releases", v, "regenerate.json"), "utf8")); } catch { return null; } };
-const cmp = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 const text = (value) => ({ type: "text", value });
+const readState = () => { try { return JSON.parse(fs.readFileSync(STATE, "utf8")); } catch { return {}; } };
+const cmp = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } };
+const ago = (iso) => { const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000); return s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`; };
+// this binary's build (defined at build time; absent when run from source)
+const RUNNING = typeof MEOWCODE_BUILD_ID === "string" ? MEOWCODE_BUILD_ID : null;
 
-function runnerAlive(st) {
-  const pid = st.updateRunPid;
-  if (!pid) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
+function cli(st, args, { detached = false, timeout = 30_000 } = {}) {
+  const script = st.repo && path.join(st.repo, "tools/fork/cli.js");
+  if (!script || !fs.existsSync(script)) return { error: "the meowcode-src checkout (tools/fork) wasn't found; run `bun fork update` there once" };
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE") delete env[k];
+  if (detached) {
+    fs.mkdirSync(STORE, { recursive: true });
+    const log = fs.openSync(LOG, "a");
+    fs.writeSync(log, `\n=== ${args.join(" ")} @ ${new Date().toISOString()}\n`);
+    const child = spawn("bun", [script, ...args], { cwd: st.repo, detached: true, stdio: ["ignore", log, log], env });
+    child.unref();
+    return { pid: child.pid };
+  }
+  const r = spawnSync("bun", [script, ...args], { cwd: st.repo, encoding: "utf8", timeout, env });
+  return { status: r.status, out: (r.stdout || "").trim(), err: (r.stderr || "").trim() };
 }
 
-function tail(file, n = 3) {
-  try { return fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean).slice(-n).join("\n"); } catch { return ""; }
-}
-
-// spawn `bun tools/upstream/upstream.js <args...>` detached, logging to RUN_LOG, recording the pid
-function spawnPipeline(repo, args, label) {
-  const log = fs.openSync(RUN_LOG, "a");
-  fs.writeSync(log, `\n=== ${label} @ ${new Date().toISOString()}\n`);
-  const child = spawn("bun", [path.join(repo, "tools/upstream/upstream.js"), ...args],
-    { cwd: repo, detached: true, stdio: ["ignore", log, log], env: { ...process.env, CLAUDE_CODE_DISABLE_AUTOUPDATE: "1" } });
-  child.unref();
-  writeState({ updateRunPid: child.pid, updateRunLabel: label, updateRunAt: new Date().toISOString() });
-  return child.pid;
+function status(st) {
+  const lines = [];
+  const inst = st.installed;
+  if (inst) {
+    const build = inst.id.split("-")[1];
+    lines.push(`Meowcode ${inst.version} · build ${build}`);
+    if (RUNNING && RUNNING !== build) lines.push(`This session runs build ${RUNNING}; restart to switch to ${build}.`);
+  } else lines.push("No build installed by the fork pipeline yet.");
+  const run = st.run;
+  if (run?.pid && alive(run.pid)) {
+    lines.push(`Updating: ${run.step ?? "?"}/${run.of ?? 6} ${run.stage ?? "starting"} (${ago(run.stageAt ?? run.at)})${run.label ? ` · ${run.label}` : ""}`);
+    return lines.join("\n");
+  }
+  const latest = st.latest?.version;
+  if (latest && inst && cmp(latest, inst.version) > 0) lines.push(`Update available: ${inst.version} → ${latest}. \`/update now\` builds and installs it in the background.`);
+  else if (latest) lines.push(`Latest release ${latest} (checked ${ago(st.latest.at)} ago): up to date.`);
+  if (st.last && !st.last.ok) lines.push(`Last update failed at ${st.last.stage ?? "?"}: ${st.last.error}\n\`/update log\` has the details.`);
+  if (st.last?.drift) lines.push(`Edits you had made in src/ were saved to ${st.last.drift}.`);
+  const older = (st.history ?? []).slice(0, -1);
+  if (older.length) lines.push(`\`/update rollback\` returns to build ${older[older.length - 1].split("-")[1]}.`);
+  return lines.join("\n");
 }
 
 export const call = async (args) => {
   const sub = String(args ?? "").trim().split(/\s+/)[0] || "status";
-  const st = readState();
-  const repo = st.repo;
-  const current = st.applied ?? "2.1.288";
-  const latest = st.latest;
-  const busy = runnerAlive(st);
+  let st = readState();
 
-  if (!repo || !fs.existsSync(path.join(repo, "tools/upstream/upstream.js"))) {
-    return text("Self-update isn't set up here: the meowcode-src checkout with tools/upstream wasn't found. Run a build from the checkout once to initialize it.");
+  if (sub === "check" || (sub === "status" && (!st.latest || Date.now() - Date.parse(st.latest.at) > DAY))) {
+    const r = cli(st, ["latest"], { timeout: 20_000 });
+    if (r.error) return text(r.error);
+    if (r.status !== 0 && sub === "check") return text(`Couldn't reach the release channel. ${r.err.split("\n").pop() ?? ""}`.trim());
+    st = readState();
   }
 
-  if (sub === "check") {
-    const r = spawnSync("bun", [path.join(repo, "tools/upstream/fetch.js"), "latest"], { timeout: 30_000, encoding: "utf8" });
-    const v = (r.stdout || "").trim().match(/\d+\.\d+\.\d+/)?.[0];
-    if (!v) return text(`Couldn't reach the release channel. ${(r.stderr || "").trim().split("\n").pop() || ""}`.trim());
-    writeState({ latest: v, latestCheckedAt: new Date().toISOString() });
-    return text(cmp(v, current) > 0
-      ? `Update available: ${current} → ${v}. Run \`/update run\` to build it in the background.`
-      : `Up to date — ${current} is the latest release.`);
+  if (sub === "now") {
+    if (st.run?.pid && alive(st.run.pid)) return text(`Already updating (${st.run.stage ?? "starting"}). \`/update\` shows progress.`);
+    const r = cli(st, ["update", "--notify"], { detached: true });
+    if (r.error) return text(r.error);
+    return text("Updating in the background: fetch, build, verify, install. You'll get a notification; `/update` shows progress. Open sessions keep running; restart to switch.");
   }
-
-  if (sub === "run") {
-    if (busy) return text(`A build is already running (${st.updateRunLabel}). Run \`/update\` to check progress.`);
-    const target = latest && cmp(latest, current) > 0 ? latest : null;
-    if (!target) return text(`Nothing to build — ${current} is current. Run \`/update check\` first to look for a newer release.`);
-    // `prepare` = release (when the upstream branch isn't at target yet) then regenerate, in one
-    // process: spawning them separately raced, and regenerate failed before release finished
-    const pid = spawnPipeline(repo, ["prepare", target], `build ${target}`);
-    const slow = st.upstream !== target ? " (preparing the release first — this takes a while)" : "";
-    return text(`Building ${target} in the background${slow}, pid ${pid}. Run \`/update\` to check progress; \`/update apply\` once it's ready.`);
+  if (sub === "rollback") {
+    const r = cli(st, ["rollback"]);
+    if (r.error) return text(r.error);
+    return text(r.status === 0 ? `${r.out}\nRestart this session to use it.` : `Rollback failed: ${(r.err || r.out).split("\n").pop()}`);
   }
-
-  if (sub === "apply") {
-    const target = latest ?? st.upstream;
-    const rj = target && releaseJson(target);
-    if (!rj || rj.status !== "ready") return text(`No built, verified update to apply${target ? ` for ${target}` : ""}. Run \`/update run\` first.`);
-    if (busy) return text("A build is still running. Wait for it to finish, then `/update apply`.");
-    spawnPipeline(repo, ["decide", target, "update"], `apply ${target}`);
-    return text(`Installing ${target} in the background. New sessions will use it; restart this one to switch. Run \`/update\` to confirm.`);
+  if (sub === "log") {
+    try { return text(fs.readFileSync(LOG, "utf8").trimEnd().split("\n").slice(-25).join("\n")); }
+    catch { return text("No update log yet."); }
   }
-
-  // status (default)
-  const lines = [`Meowcode ${current}${st.previous ? ` (was ${st.previous})` : ""}.`];
-  if (busy) {
-    lines.push(`Working: ${st.updateRunLabel}. Recent log:`, tail(RUN_LOG, 3));
-  } else if (st.updateRunLabel && st.updateRunPid) {
-    const target = latest ?? st.upstream;
-    const rj = target && releaseJson(target);
-    if (rj?.status === "ready") lines.push(`${target} is built and verified — run \`/update apply\` to install it.`);
-    else if (rj) lines.push(`Last build of ${target} ended: ${rj.status}. Log: ${RUN_LOG}`);
-    else lines.push(`Last step "${st.updateRunLabel}" finished. Log: ${RUN_LOG}`);
-    writeState({ updateRunPid: undefined });
-  } else if (latest && cmp(latest, current) > 0) {
-    lines.push(`Update available: ${latest}. Run \`/update run\` to build it.`);
-  } else if (latest) {
-    lines.push(`Latest checked: ${latest} — you're current.`);
-  } else {
-    lines.push("Run `/update check` to look for a newer release.");
-  }
-  return text(lines.join("\n"));
+  return text(status(st));
 };
 
 export default { call };

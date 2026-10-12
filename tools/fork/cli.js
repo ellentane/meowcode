@@ -1,0 +1,292 @@
+// bun fork <command>: the fork's whole update pipeline.
+//
+//   status                 installed build, latest release, what is running
+//   latest                 check the newest release (a few bytes)
+//   update [<version>]     fetch -> names -> customize -> build -> verify -> install
+//   build                  customize + build + verify the current upstream tree, no install
+//   rollback               back to the previous build (instant)
+//   dev [args...]          generate src/ and run it from source
+//   diff                   edits in src/ that the pipeline would not reproduce
+//   names                  name what carry-over left unnamed (LLM, background; slow)
+//   gc [--apply]           list (or delete) store data nothing needs anymore
+//   doctor                 launcher, updater, store health
+//
+// One update runs at a time (a lock); progress goes to state.json for /update and the statusline.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { REPO, DEMINIFY, sh, git, log } from "./lib/run.js";
+import { STORE, HOME, CURRENT, at } from "./lib/store.js";
+import { readState, updateState, STATE } from "./lib/state.js";
+import { commitDir, show } from "./lib/git.js";
+import { latest, fetchRelease } from "./stages/fetch.js";
+import { carry, commitTree } from "./stages/names.js";
+import { customize, checkTree } from "./stages/customize.js";
+import { build } from "./stages/build.js";
+import { verify } from "./stages/verify.js";
+import { install, rollback, buildBin, prune } from "./stages/install.js";
+import { normalize, BUNFS } from "./stages/normalize.js";
+
+const BRANCH = "upstream";
+const SRC = path.join(REPO, "src");
+const STAGES = ["fetch", "names", "customize", "build", "verify", "install"];
+const cmp = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+
+// ---- identity -------------------------------------------------------------------
+// A build is a function of the upstream tree and the fork's own sources; its id hashes both,
+// so an unchanged fork never rebuilds and any edit (committed or not) gets a new id.
+function forkHash(upstreamCommit) {
+  const h = crypto.createHash("sha256").update(upstreamCommit);
+  const add = (dir, filter = () => true) => {
+    const rec = (rel) => {
+      for (const e of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const r = `${rel}/${e.name}`;
+        if (e.isDirectory()) { if (!["node_modules", "work", "baseline", "snap"].includes(e.name)) rec(r); }
+        else if (filter(r)) h.update(r).update(fs.readFileSync(path.join(REPO, r)));
+      }
+    };
+    rec(dir);
+  };
+  add("customize");
+  add("tools/fork");
+  add("tools/deminify", (r) => r.endsWith(".js"));
+  return h.digest("hex").slice(0, 8);
+}
+
+// the release a named tree holds
+function treeVersion(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, ".release.json"), "utf8")).version; } catch {}
+  return /\/\/ Version: (\d+\.\d+\.\d+)/.exec(fs.readFileSync(path.join(dir, "cli"), "utf8"))?.[1];
+}
+
+// ---- progress ---------------------------------------------------------------------
+function stage(name, label) {
+  const step = STAGES.indexOf(name) + 1;
+  updateState((s) => ({ run: { ...(s.run ?? {}), pid: process.pid, label, stage: name, step, of: STAGES.length, stageAt: new Date().toISOString() } }));
+  log(`── ${step}/${STAGES.length} ${name}`);
+}
+
+function lockRun() {
+  const st = readState();
+  if (st.run?.pid && st.run.pid !== process.pid) {
+    try { process.kill(st.run.pid, 0); throw new Error(`an update is already running (pid ${st.run.pid}, ${st.run.label})`); }
+    catch (e) { if (e.code !== "ESRCH") throw e; }
+  }
+  updateState({ run: { pid: process.pid, at: new Date().toISOString() }, repo: REPO });
+  process.on("exit", () => { try { if (readState().run?.pid === process.pid) updateState({ run: undefined }); } catch {} });
+}
+
+// Hyprland draws its own popups (works without a notification daemon); elsewhere notify-send.
+function notify(title, body, urgent = false) {
+  const h = sh("hyprctl", ["-i", "0", "notify", urgent ? "3" : "5", urgent ? "30000" : "15000", "rgb(e270d6)", `${title}: ${body}`], { allowFail: true, timeout: 10_000 });
+  if (h.status !== 0 || !/^ok/.test(h.stdout)) sh("notify-send", ["-a", "Meowcode", "-u", urgent ? "critical" : "normal", title, body], { allowFail: true, timeout: 10_000 });
+}
+
+// ---- src/ (generated) ---------------------------------------------------------------
+// src/ is the readable copy of what the installed build was made from. Anything edited there that
+// generation does not reproduce is saved as a diff before src/ is replaced: never lost, never
+// blocking. Make it permanent by moving it into customize/.
+function driftDiff() {
+  const last = at("src-last");
+  if (!fs.existsSync(last) || !fs.existsSync(SRC)) return "";
+  const r = sh("diff", ["-ruN", "--exclude=node_modules", last, SRC], { allowFail: true, cwd: REPO });
+  return r.status === 1 ? r.stdout.replaceAll(last, "a/src").replaceAll(SRC, "b/src") : "";
+}
+
+function copyTree(from, to) {
+  fs.rmSync(to, { recursive: true, force: true });
+  if (sh("cp", ["-a", "--reflink=auto", from, to], { allowFail: true }).status !== 0) fs.cpSync(from, to, { recursive: true });
+}
+
+function syncSrc(tree) {
+  const drift = driftDiff();
+  let saved = null;
+  if (drift) {
+    saved = at("drift", `${new Date().toISOString().replace(/[:.]/g, "-")}.diff`);
+    fs.mkdirSync(path.dirname(saved), { recursive: true });
+    fs.writeFileSync(saved, drift);
+    log(`src/ had edits generation doesn't reproduce: saved to ${saved}`);
+  }
+  const next = `${SRC}.next`, old = `${SRC}.old`;
+  copyTree(tree, next);
+  fs.rmSync(old, { recursive: true, force: true });
+  if (fs.existsSync(SRC)) fs.renameSync(SRC, old);
+  fs.renameSync(next, SRC);
+  fs.rmSync(old, { recursive: true, force: true });
+  copyTree(tree, at("src-last"));
+  return saved;
+}
+
+// ---- pipeline -------------------------------------------------------------------------
+// The named tree for `version`: the upstream branch head if it already holds that release,
+// else carried from it and committed as the branch's next commit.
+async function namedTree(version) {
+  const head = commitTree(BRANCH);
+  const have = treeVersion(head);
+  if (have === version) return { dir: head, commit: git(["rev-parse", BRANCH]) };
+  if (have && cmp(version, have) < 0) throw new Error(`${BRANCH} is at ${have}, newer than ${version}`);
+  const dir = carry(version, [head]);
+  fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have }) + "\n");
+  const commit = commitDir(dir, { branch: BRANCH, message: `upstream ${version}: pristine release, names carried from ${have}` });
+  log(`${BRANCH} ${version} committed: ${commit.slice(0, 10)}`);
+  return { dir, commit };
+}
+
+async function produce(version, { label }) {
+  stage("names", label);
+  const named = await namedTree(version);
+  const id = `${version}-${forkHash(named.commit)}`;
+  const bin = buildBin(id);
+  const tree = at("work", id, "src");
+  if (!(fs.existsSync(bin) && readState().verified?.[id])) {
+    stage("customize", label);
+    await customize(named.dir, tree);
+    stage("build", label);
+    build(tree, bin, { buildId: id.split("-")[1] });
+    stage("verify", label);
+    const checks = verify(bin, { version, buildId: id.split("-")[1], tree });
+    const failed = checks.filter((c) => !c.ok);
+    if (failed.length) throw Object.assign(new Error(`verify failed: ${failed.map((c) => `${c.name} (${c.detail})`).join("; ")}`), { checks });
+    updateState((s) => ({ verified: { ...Object.fromEntries(Object.entries(s.verified ?? {}).slice(-5)), [id]: new Date().toISOString() } }));
+  } else log(`build ${id} already verified`);
+  return { id, bin, tree };
+}
+
+async function cmdUpdate(args) {
+  const quiet = args.includes("--notify");
+  const want = args.find((a) => /^\d+\.\d+\.\d+$/.test(a));
+  lockRun();
+  let version;
+  try {
+    stage("fetch", "update");
+    version = want ?? await latest();
+    updateState({ latest: { version, at: new Date().toISOString() } });
+    await fetchRelease(version);
+    const label = `update ${version}`;
+    const { id, tree } = await produce(version, { label });
+    const st = readState();
+    if (st.installed?.id === id && fs.realpathSync(CURRENT) === buildBin(id) && !args.includes("--force")) {
+      log(`already on ${id}`);
+      updateState({ last: { ok: true, id, at: new Date().toISOString(), note: "up to date" } });
+      return;
+    }
+    stage("install", label);
+    install(id, version);
+    const drift = syncSrc(tree);
+    updateState({ last: { ok: true, id, drift, at: new Date().toISOString() } });
+    console.log(`installed ${id}${drift ? ` (src/ edits saved: ${drift})` : ""}. New sessions use it; restart open ones to switch.`);
+    if (quiet) notify(`Meowcode ${version} installed`, `Build ${id}. New sessions use it; restart open ones to switch.${drift ? " Your src/ edits were saved as a diff." : ""}`);
+  } catch (e) {
+    updateState({ last: { ok: false, error: e.message.slice(0, 600), version, stage: readState().run?.stage, at: new Date().toISOString() } });
+    if (quiet) notify(`Meowcode update${version ? ` to ${version}` : ""} failed`, e.message.slice(0, 240), true);
+    throw e;
+  }
+}
+
+async function cmdBuild() {
+  lockRun();
+  const version = treeVersion(commitTree(BRANCH));
+  const r = await produce(version, { label: `build ${version}` });
+  console.log(`verified ${r.id}: ${r.bin}\n  install it with: bun fork update ${version} --force`);
+}
+
+function cmdStatus() {
+  const st = readState();
+  const cur = (() => { try { return fs.realpathSync(CURRENT); } catch { return null; } })();
+  const lines = [`installed  ${st.installed ? `${st.installed.id} (${st.installed.at})` : "none"}`];
+  if (cur && st.installed && cur !== buildBin(st.installed.id)) lines.push(`  warning: ${CURRENT} points at ${cur}`);
+  lines.push(`latest     ${st.latest ? `${st.latest.version} (checked ${st.latest.at})` : "unknown (bun fork latest)"}`);
+  if (st.run?.pid) lines.push(`running    ${st.run.label ?? "update"}: ${st.run.step ?? "?"}/${st.run.of ?? STAGES.length} ${st.run.stage ?? ""} (pid ${st.run.pid})`);
+  if (st.last) lines.push(`last       ${st.last.ok ? `ok ${st.last.id ?? ""} ${st.last.note ?? ""}` : `FAILED at ${st.last.stage}: ${st.last.error}`}`);
+  const older = (st.history ?? []).slice(0, -1).reverse();
+  if (older.length) lines.push(`rollback   ${older[0]}${older.length > 1 ? ` (+${older.length - 1} older)` : ""}`);
+  console.log(lines.join("\n"));
+}
+
+// run the generated tree from source: /$bunfs/root paths mapped onto a disposable copy
+function cmdDev(args) {
+  const dev = at("dev");
+  copyTree(SRC, dev);
+  normalize(dev, BUNFS); // already canonical: a no-op that validates the tree
+  for (const f of sh("grep", ["-rlF", `${BUNFS}/`, dev], { allowFail: true }).stdout.split("\n").filter(Boolean)) {
+    const t = fs.readFileSync(f, "latin1");
+    fs.writeFileSync(f, t.replaceAll(`${BUNFS}/`, `${dev}/`), "latin1");
+  }
+  const r = Bun.spawnSync(["bun", path.join(dev, "cli"), ...args], { stdio: ["inherit", "inherit", "inherit"] });
+  process.exitCode = r.exitCode;
+}
+
+function cmdDiff() {
+  const d = driftDiff();
+  if (!d) { console.log("src/ matches what the pipeline generated"); return; }
+  process.stdout.write(d);
+  process.exitCode = 1;
+}
+
+function cmdDoctor() {
+  const issues = [], ok = [];
+  const launcher = path.join(path.dirname(HOME), "..", "bin", "meowcode");
+  try {
+    const target = fs.realpathSync(CURRENT);
+    (target.startsWith(at("builds")) ? ok : issues).push(`meowcode-current -> ${target}`);
+  } catch { issues.push(`${CURRENT} is missing`); }
+  try { (fs.readFileSync(launcher, "utf8").includes("meowcode-current") ? ok : issues).push(`launcher ${launcher} ${fs.readFileSync(launcher, "utf8").includes("meowcode-current") ? "runs meowcode-current" : "does not run meowcode-current"}`); }
+  catch { issues.push(`launcher ${launcher} not found`); }
+  const st = readState();
+  if (st.installed) {
+    const v = sh(CURRENT, ["--version"], { allowFail: true, timeout: 30_000 }).stdout.trim();
+    (v.includes(st.installed.id.split("-")[1]) ? ok : issues).push(`current binary reports ${JSON.stringify(v)}`);
+  }
+  const du = sh("du", ["-sh", STORE], { allowFail: true }).stdout.split("\t")[0];
+  ok.push(`store ${STORE}: ${du}`);
+  for (const l of ok) console.log(`  ✓ ${l}`);
+  for (const l of issues) console.log(`  ✗ ${l}`);
+  process.exitCode = issues.length ? 1 : 0;
+}
+
+// what the pipeline no longer needs: superseded trees/work, old releases, the old pipeline's store
+function cmdGc(args) {
+  const apply = args.includes("--apply");
+  const st = readState();
+  const keepIds = new Set([...(st.history ?? []).slice(-3), st.installed?.id].filter(Boolean));
+  const keepVersions = new Set([...keepIds].map((id) => id.split("-")[0]));
+  const head = (() => { try { return git(["rev-parse", BRANCH]).slice(0, 12); } catch { return ""; } })();
+  const cand = [];
+  const consider = (p, why) => { if (fs.existsSync(p)) cand.push([p, why]); };
+  for (const id of fs.existsSync(at("work")) ? fs.readdirSync(at("work")) : []) if (!keepIds.has(id)) consider(at("work", id), "work tree of a build no longer kept");
+  for (const t of fs.existsSync(at("trees")) ? fs.readdirSync(at("trees")) : []) {
+    if (t.startsWith("git-") && !t.startsWith(`git-${head}`) && !t.endsWith(".idx")) consider(at("trees", t), "named tree of an old upstream commit");
+    if (t.startsWith("git-") && t.endsWith(".idx") && !t.startsWith(`git-${head}`)) consider(at("trees", t), "index of an old upstream commit");
+    if (/^\d+\.\d+\.\d+$/.test(t) && !keepVersions.has(t)) consider(at("trees", t), "trees of a release not installed");
+  }
+  for (const v of fs.existsSync(at("releases")) ? fs.readdirSync(at("releases")) : []) if (!keepVersions.has(v) && v !== st.latest?.version) consider(at("releases", v), "release binary not needed");
+  consider(path.join(HOME, "upstream"), "the old pipeline's store (tools/upstream)");
+  if (!cand.length) { console.log("nothing to collect"); return; }
+  let total = 0;
+  for (const [p, why] of cand) {
+    const kb = Number(sh("du", ["-sk", p], { allowFail: true }).stdout.split("\t")[0]) || 0;
+    total += kb;
+    console.log(`${apply ? "removing" : "would remove"} ${(kb / 1024).toFixed(0).padStart(6)} MB  ${p}  (${why})`);
+    if (apply) fs.rmSync(p, { recursive: true, force: true });
+  }
+  console.log(`${apply ? "freed" : "total"} ${(total / 1024 / 1024).toFixed(2)} GB${apply ? "" : " — run `bun fork gc --apply` to delete"}`);
+}
+
+const [cmd = "status", ...args] = process.argv.slice(2);
+try {
+  if (cmd === "status") cmdStatus();
+  else if (cmd === "latest") { const v = await latest(); updateState({ latest: { version: v, at: new Date().toISOString() } }); console.log(v); }
+  else if (cmd === "update") await cmdUpdate(args);
+  else if (cmd === "build") await cmdBuild();
+  else if (cmd === "rollback") { const r = rollback(); console.log(`rolled back ${r.from} -> ${r.to}. New sessions use it.`); }
+  else if (cmd === "dev") cmdDev(args);
+  else if (cmd === "diff") cmdDiff();
+  else if (cmd === "names") { const { nameRest } = await import("./stages/llm-names.js"); await nameRest(args); }
+  else if (cmd === "gc") cmdGc(args);
+  else if (cmd === "doctor") cmdDoctor();
+  else if (cmd === "check") { const g = await checkTree(SRC); console.log(g.ok ? "src/ is clean" : g.problems.join("\n")); process.exitCode = g.ok ? 0 : 1; }
+  else { console.error("usage: bun fork status|latest|update [<v>]|build|rollback|dev|diff|names|gc [--apply]|doctor|check"); process.exit(2); }
+} catch (e) {
+  console.error(`fork: ${e.message}`);
+  process.exit(1);
+}

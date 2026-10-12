@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { CellSegmenter } from "../src/cell-segmenter.js";
+// the tree under test: the generated src/ by default, or the one verify just built
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const { CellSegmenter } = await import(`${SRC}/cell-segmenter.js`);
 
 // Exactly what createCellSegmenter() in src/vendor/ink/screen-renderer.js passes.
 const SUBSTITUTE = [

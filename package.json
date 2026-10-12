@@ -1,14 +1,11 @@
 {
   "name": "meowcode-src",
-  "version": "2.1.288",
-  "description": "Meowcode CLI from extracted source. Run scripts/setup.py after checkout, then bun install.",
+  "private": true,
+  "description": "Meowcode: upstream releases + customize/, built by tools/fork. `bun fork` lists the commands.",
   "type": "module",
   "scripts": {
-    "setup": "python3 scripts/setup.py && bun install",
-    "start": "bun run src/$bunfs/root/cli"
-  },
-  "dependencies": {
-    "ajv": "^8.20.0",
-    "ajv-formats": "^3.0.1"
+    "fork": "bun tools/fork/cli.js",
+    "dev": "bun tools/fork/cli.js dev",
+    "test": "bun test test/"
   }
 }
