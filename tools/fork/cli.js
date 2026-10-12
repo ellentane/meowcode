@@ -123,7 +123,7 @@ function syncSrc(tree) {
 async function namedTree(version) {
   const head = commitTree(BRANCH);
   const have = treeVersion(head);
-  if (have === version) return { dir: head, commit: git(["rev-parse", BRANCH]) };
+  if (have === version) return { dir: head, commit: git(["rev-parse", BRANCH]), carried: false };
   if (have && cmp(version, have) < 0) throw new Error(`${BRANCH} is at ${have}, newer than ${version}`);
   const source = git(["rev-parse", BRANCH]);
   const dir = carry(version, [head]);
@@ -131,7 +131,7 @@ async function namedTree(version) {
   fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have, sources: [source] }) + "\n");
   const commit = commitDir(dir, { branch: BRANCH, message: `upstream ${version}: pristine release, names carried from ${have}` });
   log(`${BRANCH} ${version} committed: ${commit.slice(0, 10)}`);
-  return { dir, commit };
+  return { dir, commit, carried: true };
 }
 
 async function produce(version, { label }) {
@@ -151,7 +151,17 @@ async function produce(version, { label }) {
     if (failed.length) throw Object.assign(new Error(`verify failed: ${failed.map((c) => `${c.name} (${c.detail})`).join("; ")}`), { checks });
     updateState((s) => ({ verified: { ...Object.fromEntries(Object.entries(s.verified ?? {}).slice(-5)), [id]: new Date().toISOString() } }));
   } else log(`build ${id} already verified`);
-  return { id, bin, tree };
+  return { id, bin, tree, carried: named.carried };
+}
+
+// after a new release was carried: name what carry-over could not, at idle priority, in the
+// background (it rebuilds and installs when done). MEOWCODE_NAMES=off turns this off.
+function startNamesPass() {
+  if (process.env.MEOWCODE_NAMES === "off") return;
+  const out = fs.openSync(at("names.log"), "a");
+  const child = Bun.spawn(["nice", "-n", "19", "bun", path.join(REPO, "tools/fork/cli.js"), "names"], { cwd: REPO, stdio: ["ignore", out, out] });
+  child.unref();
+  log(`naming pass started in the background (pid ${child.pid}, log ${at("names.log")})`);
 }
 
 async function cmdUpdate(args) {
@@ -165,7 +175,7 @@ async function cmdUpdate(args) {
     updateState({ latest: { version, at: new Date().toISOString() } });
     await fetchRelease(version);
     const label = `update ${version}`;
-    const { id, tree } = await produce(version, { label });
+    const { id, tree, carried } = await produce(version, { label });
     const st = readState();
     if (st.installed?.id === id && fs.realpathSync(CURRENT) === buildBin(id) && !args.includes("--force")) {
       log(`already on ${id}`);
@@ -178,6 +188,7 @@ async function cmdUpdate(args) {
     updateState({ last: { ok: true, id, drift, at: new Date().toISOString() } });
     console.log(`installed ${id}${drift ? ` (src/ edits saved: ${drift})` : ""}. New sessions use it; restart open ones to switch.`);
     if (quiet) notify(`Meowcode ${version} installed`, `Build ${id}. New sessions use it; restart open ones to switch.${drift ? " Your src/ edits were saved as a diff." : ""}`);
+    if (carried) startNamesPass();
   } catch (e) {
     updateState({ last: { ok: false, error: e.message.slice(0, 600), version, stage: readState().run?.stage, at: new Date().toISOString() } });
     if (quiet) notify(`Meowcode update${version ? ` to ${version}` : ""} failed`, e.message.slice(0, 240), true);
@@ -262,7 +273,10 @@ function cmdGc(args) {
     if (/^\d+\.\d+\.\d+$/.test(t) && !keepVersions.has(t)) consider(at("trees", t), "trees of a release not installed");
   }
   for (const v of fs.existsSync(at("releases")) ? fs.readdirSync(at("releases")) : []) if (!keepVersions.has(v) && v !== st.latest?.version) consider(at("releases", v), "release binary not needed");
-  consider(path.join(HOME, "upstream"), "the old pipeline's store (tools/upstream)");
+  consider(path.join(HOME, "upstream"), "the old pipeline's store (tools/upstream), incl. its worktree");
+  consider(path.join(REPO, "build"), "the old build output (build/meowcode, tsrc, .prev-* copies)");
+  for (const f of fs.readdirSync(HOME)) if (/^meowcode-\d/.test(f)) consider(path.join(HOME, f), "a hand-copied old binary");
+  consider(at("dev"), "the last `bun fork dev` copy");
   if (!cand.length) { console.log("nothing to collect"); return; }
   let total = 0;
   for (const [p, why] of cand) {
@@ -271,6 +285,7 @@ function cmdGc(args) {
     console.log(`${apply ? "removing" : "would remove"} ${(kb / 1024).toFixed(0).padStart(6)} MB  ${p}  (${why})`);
     if (apply) fs.rmSync(p, { recursive: true, force: true });
   }
+  if (apply) git(["worktree", "prune"], { allowFail: true }); // the old pipeline's worktree lived in its store
   console.log(`${apply ? "freed" : "total"} ${(total / 1024 / 1024).toFixed(2)} GB${apply ? "" : " — run `bun fork gc --apply` to delete"}`);
 }
 
