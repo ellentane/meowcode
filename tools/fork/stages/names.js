@@ -13,11 +13,10 @@ import path from "node:path";
 import { STORE } from "../lib/store.js";
 import { REPO, DEMINIFY, sh, git, log, overFiles, readJSON, writeJSON } from "../lib/run.js";
 import { normalize, BUNFS } from "./normalize.js";
-import { listModules } from "../../upstream/modules.js";
+import { listModules } from "../lib/modules.js";
 
 const HERE = import.meta.dirname;
 const NAMES = path.join(HERE, "../names");
-const OLD_STORE = path.join(path.dirname(STORE), "upstream"); // binaries fetched by the old pipeline
 const tree = (...p) => path.join(STORE, "trees", ...p);
 
 function copyTree(from, to) {
@@ -38,14 +37,15 @@ function cached(dir, make) {
 }
 
 export function releaseBinary(version) {
-  for (const p of [path.join(STORE, "releases", version, "meowcode"), path.join(OLD_STORE, "bin", version)]) if (fs.existsSync(p)) return p;
-  throw new Error(`no verified binary for ${version} (fetch it first)`);
+  const p = path.join(STORE, "releases", version, "meowcode");
+  if (!fs.existsSync(p)) throw new Error(`no verified binary for ${version} (bun tools/fork/stages/fetch.js ${version})`);
+  return p;
 }
 
 export function pristine(version) {
   return cached(tree(version, "pristine"), (dir) => {
     log(`extract ${version}`);
-    sh("python3", [path.join(REPO, "tools/upstream/extract.py"), releaseBinary(version), dir]);
+    sh("python3", [path.join(HERE, "extract.py"), releaseBinary(version), dir]);
     const mods = listModules(dir);
     log(`unminify ${mods.length} modules`);
     overFiles(path.join(DEMINIFY, "unminify.js"), [], dir, mods);
@@ -153,7 +153,9 @@ function placement(matches, sourceTrees, newRels, newTree, idxN) {
   return { loc, fresh };
 }
 
-export function carry(version, sources, { out = tree(version, "named") } = {}) {
+// llm: {model} also names, with name.js, the bindings carry-over leaves unnamed (only those: a
+// rerun of the same carry reproduces exactly that set). Answers are cached in the store.
+export function carry(version, sources, { out = tree(version, "named"), llm = null } = {}) {
   const N = pristine(version);
   const srcTrees = sources.map((s) => (fs.existsSync(s) ? s : commitTree(s)));
   return cached(out, (dir) => {
@@ -174,9 +176,14 @@ export function carry(version, sources, { out = tree(version, "named") } = {}) {
     log("transfer names");
     sh("bun", [path.join(NAMES, "transfer.js"), idxN, path.join(work, "names"), path.join(work, "transfer.json"),
       ...matches.map((m) => `${m.file}=${m.idx}`)], { inherit: true });
-    const env = { DEMINIFY_SRC: dir, DEMINIFY_WORK: work, INDEX_CHECKED: "1" };
-    log("apply names");
+    const env = { DEMINIFY_SRC: dir, DEMINIFY_WORK: work, INDEX_CHECKED: "1", DEMINIFY_LLM_CACHE: path.join(STORE, "llm-cache") };
     sh("bun", [path.join(DEMINIFY, "index.js"), dir], { env });
+    if (llm) {
+      log(`name what carry-over left unnamed (${llm.model})`);
+      const r = sh("bun", [path.join(DEMINIFY, "name.js"), "--model-t", llm.model, "--model-l", llm.model, "--concurrency", "8", "--max", "12"], { env, allowFail: true, inherit: true });
+      if (r.status !== 0) throw new Error(`name.js failed (exit ${r.status})`);
+    }
+    log("apply names");
     const mods = listModules(dir).filter((m) => fs.existsSync(path.join(work, "names", m.replaceAll("/", "__") + ".json")));
     overFiles(path.join(NAMES, "publish.js"), [], dir, mods, { env });
     const failures = [];

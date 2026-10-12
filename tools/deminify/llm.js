@@ -15,7 +15,8 @@ const JAIL = path.join(WORK, "jail");
 // outside the (empty) jail; the OAuth token is a symlink to the real one.
 const AGY_HOME = path.join(WORK, "agyhome");
 const NO_TOOLS = "Do not call any tools: answer directly from the text below, in one response.\n\n";
-const CACHE = path.join(WORK, "cache");
+// DEMINIFY_LLM_CACHE keeps answers across runs (tools/fork puts it in its store): a rerun pays nothing
+const CACHE = process.env.DEMINIFY_LLM_CACHE ?? path.join(WORK, "cache");
 const LOG = path.join(WORK, "llm-log.jsonl");
 fs.mkdirSync(JAIL, { recursive: true });
 fs.mkdirSync(CACHE, { recursive: true });

@@ -1,10 +1,9 @@
 # Source map
 
-How `src/` is laid out after deminifying (see `tools/deminify/README.md` for
-how it was produced). Identifier, file and folder names were recovered by LLMs
-from the code, its strings and its usage: good guides, not ground truth.
-`tools/deminify/chunk-map.json` maps every original `chunk-xxxxxxxx.js` name
-to its file.
+How the generated `src/` is laid out (`bun fork update` writes it; see README.md).
+Identifier, file and folder names were recovered by LLMs from the code, its strings
+and its usage, and are carried from release to release: good guides, not ground
+truth. `src/.chunks.json` maps each file back to the upstream chunk it came from.
 
 ## Where to start
 
@@ -25,7 +24,7 @@ to its file.
 | Settings | `settings/store/settings-manager.js`, managed/remote policy in `settings/policy/` |
 | Hooks | `hooks/hook-runner.js`, `hooks/hooks-worker.js` |
 | Theme colours | `ui/theme/terminal-colors.js` |
-| Your mods | `meow-mascot.js`, `cell-segmenter.js` (hand-written, at the src/ root) |
+| Your mods | `customize/` in the repo: patches, rebrand rules, and the added files (`meow-mascot.js`, `cell-segmenter.js`, `commands/update-command.js`, copied to the src/ root) |
 
 ## Directories
 

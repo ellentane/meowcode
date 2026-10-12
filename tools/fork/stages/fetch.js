@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { at, HOME } from "../lib/store.js";
+import { at } from "../lib/store.js";
 
 const BASE = "https://downloads.claude.ai/claude-code-releases";
 const PLATFORM = "linux-x64";
@@ -77,12 +77,6 @@ export async function fetchRelease(version) {
   const bin = at("releases", version, "meowcode");
   if (fs.existsSync(bin)) {
     if ((await sha256File(bin)) !== want) throw new Error(`stored ${bin} does not match the signed manifest`);
-    return bin;
-  }
-  // a binary the old pipeline already downloaded: verify it, then hard-link instead of re-downloading
-  const old = path.join(HOME, "upstream/bin", version);
-  if (fs.existsSync(old) && (await sha256File(old)) === want) {
-    try { fs.linkSync(old, bin); } catch { fs.copyFileSync(old, bin); }
     return bin;
   }
   const part = bin + ".part";

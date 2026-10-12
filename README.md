@@ -1,102 +1,100 @@
-# meowcode-src — meowcode 2.1.288 as an editable source project
+# meowcode-src
 
-Checkout layout:
+Meowcode is upstream's CLI with the fork's changes replayed on every release: a rebrand, the pink
+cat and pastel themes, a few fixes, and `/update`. This repo holds only those changes and the
+tooling that applies them. The program's source (`src/`) is generated.
 
-- `src/` — 2,396 modules, entry `src/cli`. `/$bunfs/` references are
-  rewritten to this checkout's absolute path (Bun mis-resolves
-  `$`-containing paths on disk). Deminified (2026-10-08): the former
-  `chunk-xxxxxxxx.js` files live under descriptive paths (`agent/`, `ui/`,
-  `tools/`, `services/`, `ink/`, `vendor/<package>/`, ...) with recovered
-  identifier names; `tools/deminify/chunk-map.json` maps old chunk names to
-  new files. Chunks that resolve files relative to themselves
-  (`import.meta.dirname`) stay directly in `src/`.
-- `tools/deminify/` — the pipeline that did it, with its own README and
-  verification gates (`verify.sh`). Re-run after changing `src/`:
-  `bun tools/deminify/index.js && tools/deminify/verify.sh <name>`.
-- `scripts/setup.py` — run after checkout or after moving the directory.
-  Rewrites all `/$bunfs/` references to this checkout's path (160,217 in
-  2,000 files). Relocation-safe, idempotent.
-- `scripts/build.py` — `--compile` mints a standalone binary via
-  `bun build` (rewrites `import.meta.require(` to `require(` on a build
-  copy so the bundler follows them statically; see diagnosis below).
-- `package.json` — `bun install` provides ajv/ajv-formats. Run with
-  `bun src/cli` or `bun run src/$bunfs/root/cli`.
+```
+customize/            the fork itself
+  rebrand.js            brand rules: phrases, words (string/comment text only), renames
+  rebrand-exact.js      whole-literal swaps (docs links, brand spellings in prose)
+  patches/NN-*.js       anchored patches: apply + assert, run in order after the rebrand
+  added/src/            files the fork adds (mascot, cell segmenter, /update)
+tools/fork/           the pipeline (`bun fork ...`)
+tools/deminify/       the naming toolchain it reuses (index, plan, apply, exports, move, name)
+test/                 tests, run against the generated tree
+scripts/pty-harness.py  runs the TUI under a pty and dumps the screen (text or coloured cells)
+src/                  GENERATED, not tracked: the readable tree the installed build came from
+```
 
-## Status (2026-10-06)
+## Everyday use
 
-- Edit + run from source: WORKS. `--version`, live `-p`, full startup.
-- `bun build --compile`: WORKS via `scripts/build.py`. Root cause of the
-  old stall was `import.meta.require()` (see below). Build with:
-      python3 scripts/build.py --compile     # -> build/meowcode
-  Verified at parity with the source run: `--version`, `--help` (byte
-  identical), `-p` with no credentials, unknown-flag path, and 39 bundled
-  + 1 builtin plugin skill. Deterministic across runs; the binary is
-  self-contained (runs with `src/` renamed away). Also verified live with
-  real credentials: a plain `-p` turn and a tool-using `-p` turn both
-  match the source run.
-- Mascot: a pink-purple cat, in `src/meow-mascot.js` (readable, not
-  minified). `Mascot` in `src/ui/components/footer-suggestions.js` and the onboarding scene
-  `MeowWelcome2` in `src/ui/components/meow-welcome.js` delegate to it. Default `meow_body` is
-  `rgb(226,112,214)` (`ansi:magentaBright` on the ANSI themes); the
-  gradient, shimmer and blink derive from that colour, so custom themes
-  still apply, and reduced motion turns the animation off.
-  On terminals that draw sextants themselves (kitty, ghostty, foot,
-  WezTerm, Windows Terminal) the cat is pixel art on an 18x9 sextant grid
-  with triangular ears and a tail; elsewhere it falls back to the original
-  quadrant art. `MEOW_MASCOT_STYLE=sextant|quadrant` overrides the check.
-  Idle fidgets: blink, tail swish, look around. The cooking scene
-  for the mods guide (`src/meow-cooking-animation.js`) has the cat redrawn as both pixel
-  grid and SVG. Tests: `bun test test/meow-mascot.test.js` (every pose and
-  turn frame is exactly 9x3). The harness needs pyte:
-  `uv run --with pyte python3 scripts/pty-harness.py ... -- bun src/cli`.
-- Interactive TUI: WORKS. The renderer needs a native `Bun.ant.CellSegmenter`
-  that stock Bun lacks; `src/cell-segmenter.js` supplies a JS implementation
-  (imported first in `src/cli`, bundled into the binary). See HANDOFF.md for
-  the contract, `bun test test/cell-segmenter.test.js` for unit tests, and
-  `scripts/pty-harness.py` to run the TUI under a pty (it answers the startup
-  capability queries and dumps the painted screen via pyte).
-- Minting new binaries: `scripts/build.py --compile` is the route.
-  Deterministic across runs; the binary is self-contained (runs with
-  `src/` renamed away).
-- Never run prettier across the tree: it corrupts escape sequences
-  (found `±` injected into what is now `src/utils/async-signal.js`). Root cause
-  (found during deminify): Bun reads `// @bun` files as Latin-1, and the
-  formatter decoded the identifier escape `espa\u{f1}ol` to UTF-8 `ñ`.
-  Any reformatter must keep output pure ASCII; see `tools/deminify`.
-- Hygiene: DEBUG=* logs contain a live OAuth token. Never leave debug logs
-  lying around; shred them immediately, and if any persisted, re-run /login
-  to rotate.
+```
+bun fork status          what is installed, what is latest, what is running
+bun fork update          newest release: fetch, name, customize, build, verify, install
+bun fork rollback        back to the previous build (instant)
+bun fork doctor          launcher, current binary, store
+```
 
-## Recompile diagnosis (2026-10-06, RESOLVED)
+Inside Meowcode, `/update` shows the same status; `/update now` runs the update in the background
+and notifies when done; `/update rollback` and `/update log` do what they say. The statusline
+shows `⬆ <version>` when a newer release exists and `⟳ 3/6 customize` while one is building.
+Open sessions keep their binary; new sessions get the new one.
 
-Root cause: the tree loads 235 of its modules with
+## How a release becomes a build
 
-    import.meta.require("<abs path>/src/chunk-xxxx.js")
+1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key).
+2. **names**: extract the modules, unminify, make every module specifier relative. Then name the
+   code by matching it against the previous release's named tree (the head of the `upstream`
+   branch) and carrying names across; place files where the code they carry used to live. The
+   result is committed to `upstream`: one commit per release, pristine (no fork changes), so
+   `git diff upstream~1 upstream` is the readable upstream changelog. Bindings nothing matched
+   keep their minified names; `bun fork names` fills them in with an LLM in the background.
+3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and
+   its assert. Gates: no brand terms left anywhere, every patch asserted, patched modules parse.
+4. **build**: one self-contained binary. Every file the code reads at runtime is embedded at the
+   `/$bunfs/root/...` path upstream's binary uses, so nothing is read from the checkout and the
+   binary runs from anywhere. `--version` names the build: `2.1.296 (Meowcode 3319a807)`.
+5. **verify** that exact binary: version, help, boots without login, no checkout or store path
+   inside, TUI renders, the mascot is drawn in the pink/purple gradient and no upstream brand is
+   on screen, tests pass against the tree it was built from.
+6. **install**: `~/.local/share/meowcode/meowcode-current` (what the `meowcode` launcher runs)
+   is pointed at it with an atomic symlink flip. The last three builds stay for rollback.
+   `src/` is regenerated; anything you had edited there that generation does not reproduce is
+   saved under `~/.local/share/meowcode/fork/drift/` first.
 
-472 call sites, all literal paths, in 98 files. `bun build` does not
-statically follow `import.meta.require()`, so those modules were omitted
-from the bundle and required from DISK at runtime. The program then ran
-across two module graphs — the bundled one and a disk-loaded one — so
-singletons existed twice: 23 modules were both bundled and runtime-required,
-and 212 more were runtime-required only, each dragging in its own copy of
-shared chunks.
+A build id hashes the upstream tree and everything under `customize/` and `tools/`, so an
+unchanged fork is never rebuilt and every edit gets a new id.
 
-Consequences: skills registered into one registry instance while
-`getSkills()` read the other (31 bundled skills instead of 39, 0 builtin
-plugin skills instead of 1), and startup promises awaited on the wrong
-instance never settled — the silent exit / hang right after
-`[STARTUP] Loading commands and agents...`.
+## Changing the fork
 
-The original binary was unaffected because those paths were
-`/$bunfs/root/...`, resolved inside Bun's own embedded module registry,
-i.e. the same graph as everything else. Extraction rewrote them to disk
-paths, which only diverge once you bundle.
+Edit `customize/`, then `bun fork build` (customize + build + verify, no install), then
+`bun fork update <version> --force` to install it. Experiments in `src/` are fine
+(`bun fork dev` runs it from source, `bun fork diff` shows your edits), but only `customize/`
+survives the next update.
 
-Fix (`scripts/build.py`): on a COPY of `src/`, rewrite
-`import.meta.require(` -> `require(`. The bundler follows literal
-`require()` statically, and CommonJS preserves the original semantics —
-synchronous, lazy, and one shared instance. The copy also has its absolute
-path references repointed at itself. `src/` is left untouched so
-`bun src/cli` keeps working (bare `require` is unavailable in ESM).
+Writing a patch: export `{ id, description, apply(tree), assert(tree) }` (either may be async).
+Anchor on what upstream keeps (string literals, property keys, structure: see
+`functionContaining` in `tools/fork/lib/patch.js`) rather than on binding names, which come
+from naming and can change between releases. `apply` must be idempotent and `assert` must hold
+after it. A release that moves an anchor fails that one patch with a precise message; the
+others still run.
 
-Effect: 1,830 -> 2,159 bundled modules; stall gone.
+Not carried over from the old fork, on purpose: the patch that rewrote the safety-classifier
+messages the model sees, the change that hid classifier stops from the model, and the learned
+map's edits to the auto-mode classifier's instructions. The status-page URL is kept (blanking it
+broke an error message), and functional strings that only look like branding (policy registry
+keys, package ids, folder names) are left alone.
+
+## The store
+
+`~/.local/share/meowcode/fork/` is a cache; deleting it only costs time.
+`releases/` verified upstream binaries, `trees/` extracted and named trees with their indexes,
+`work/` customized trees, `builds/` installed builds, `llm-cache/` naming answers, `drift/`
+saved `src/` edits, `state.json` (read by `/update` and the statusline), `update.log`.
+`bun fork gc` lists what is no longer needed; `bun fork gc --apply` deletes it.
+
+## Notes
+
+- Never run prettier (or any reformatter) across a tree: Bun reads `// @bun` files as Latin-1,
+  so every module must stay pure ASCII. The patch helpers refuse to write non-ASCII into them.
+- `DEBUG=*` logs contain a live OAuth token. Never leave them lying around; shred them, and if
+  one persisted, `/login` again to rotate.
+- Upstream's own self-updater is disabled in code (patch 43); updates only come from here.
+- The build rewrites `import.meta.require(` to `require(` on its staging copy: the bundler only
+  follows the latter, and without it ~235 modules load from disk as a second module graph with
+  duplicate singletons (missing skills, startup hangs).
+- Text assets (`.md`, `.txt`, `.mjs`) are static text imports. Upstream's bundle returned their
+  text; a runtime require from disk returns rendered HTML or a module object instead.
+- The TUI needs `Bun.ant.CellSegmenter`, which stock Bun lacks; `customize/added/src/cell-segmenter.js`
+  supplies it.

@@ -125,8 +125,10 @@ async function namedTree(version) {
   const have = treeVersion(head);
   if (have === version) return { dir: head, commit: git(["rev-parse", BRANCH]) };
   if (have && cmp(version, have) < 0) throw new Error(`${BRANCH} is at ${have}, newer than ${version}`);
+  const source = git(["rev-parse", BRANCH]);
   const dir = carry(version, [head]);
-  fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have }) + "\n");
+  // the sources make the carry reproducible: `bun fork names` reruns it with naming added
+  fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have, sources: [source] }) + "\n");
   const commit = commitDir(dir, { branch: BRANCH, message: `upstream ${version}: pristine release, names carried from ${have}` });
   log(`${BRANCH} ${version} committed: ${commit.slice(0, 10)}`);
   return { dir, commit };

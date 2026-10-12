@@ -1,0 +1,65 @@
+// `bun fork names`: name what carry-over left unnamed, then rebuild.
+//
+// Carry-over is deterministic, so rerunning the release's own carry (same version, same source
+// commits, recorded in its .release.json) reproduces exactly the bindings it could not name;
+// this run adds name.js for those, commits the result as the branch's next commit, and installs
+// a build of it. LLM answers are cached in the store, so an interrupted run resumes for free.
+// Exits non-zero, committing nothing, if anything is still unnamed afterwards.
+//
+//   bun fork names [--model claude:claude-haiku-5-5] [--from <commit>,<commit>]
+import fs from "node:fs";
+import path from "node:path";
+import { git, log, readJSON, sh, REPO } from "../lib/run.js";
+import { at } from "../lib/store.js";
+import { commitDir } from "../lib/git.js";
+import { carry, commitTree, pristine, indexOf } from "./names.js";
+
+const BRANCH = "upstream";
+const opt = (args, k) => { const i = args.indexOf(`--${k}`); return i < 0 ? null : args[i + 1]; };
+
+// bindings the names files leave without a name (the idx of the pristine tree lists them all);
+// modules with a direct eval are skipped: their bindings can never be renamed
+function unnamed(version, work) {
+  const tree = pristine(version), idx = indexOf(tree);
+  let n = 0;
+  const walk = (d, rel = "") => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { walk(path.join(d, e.name), r); continue; }
+      if (!e.name.endsWith(".json") || e.name === ".complete") continue;
+      const x = readJSON(path.join(d, e.name));
+      if (!x?.binds || /\beval\(/.test(fs.readFileSync(path.join(tree, x.rel), "utf8"))) continue;
+      const names = readJSON(path.join(work, "names", x.rel.replaceAll("/", "__") + ".json"), { top: {}, locals: {} });
+      for (const [key, name, kind, top] of x.binds) {
+        if (kind === "module") continue;
+        if (top ? !names.top?.[name] : !names.locals?.[String(key)]) n++;
+      }
+    }
+  };
+  walk(idx);
+  return n;
+}
+
+export async function nameRest(args) {
+  const model = opt(args, "model") ?? process.env.MEOWCODE_NAMES_MODEL ?? "claude:claude-haiku-5-5";
+  const head = commitTree(BRANCH);
+  const rel = readJSON(path.join(head, ".release.json"), {});
+  const version = rel.version;
+  const from = (opt(args, "from")?.split(",") ?? rel.sources ?? []).filter(Boolean);
+  if (!version || !from.length) throw new Error(`${BRANCH} head doesn't record the commits it was carried from; pass --from <commit>[,<commit>]`);
+  const out = at("trees", version, `named-llm-${Date.now()}`);
+  try {
+    carry(version, from.map((c) => commitTree(c)), { out, llm: { model } });
+    const left = unnamed(version, `${out}.meta`);
+    if (left) throw new Error(`${left} binding(s) still unnamed (failed windows are listed above); rerun to retry, answers so far are cached`);
+    fs.writeFileSync(path.join(out, ".release.json"), JSON.stringify({ ...rel, sources: from, named: { model, at: new Date().toISOString() } }) + "\n");
+    const commit = commitDir(out, { branch: BRANCH, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})` });
+    log(`${BRANCH} ${version} named: ${commit.slice(0, 10)}`);
+  } finally {
+    fs.rmSync(`${out}.meta`, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true }); // committed: the branch has it now
+  }
+  // the new names change the build; install it like any update
+  const r = sh("bun", [path.join(REPO, "tools/fork/cli.js"), "update", version, "--notify"], { inherit: true, allowFail: true });
+  if (r.status !== 0) throw new Error("named, but the rebuild failed; see `bun fork status`");
+}

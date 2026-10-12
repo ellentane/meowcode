@@ -5,11 +5,10 @@
 // References to program files are absolute path strings (`<src>/<rel>` inside
 // a quote) or, in a few hand-written files, relative import specifiers. Both
 // are rewritten; relative specifiers are re-resolved from each file's new
-// location. tools/deminify/chunk-map.json follows the moves. Empty
-// directories left behind are removed.
+// location. Empty directories left behind are removed.
 import fs from "node:fs";
 import path from "node:path";
-import { listModules, parseFile, traverse, isImportMetaRequire, SRC, ROOT, readJSON, writeJSON } from "./lib.js";
+import { listModules, parseFile, traverse, isImportMetaRequire, SRC, readJSON } from "./lib.js";
 
 const moves = readJSON(path.resolve(process.argv[2]));
 for (const [a, b] of Object.entries(moves)) {
@@ -69,10 +68,4 @@ const prune = (d) => {
   if (d !== SRC && !fs.readdirSync(d).length) fs.rmdirSync(d);
 };
 prune(SRC);
-if (!process.env.DEMINIFY_SRC) { // the historical deminify run's chunk map follows its tree only
-  const mapFile = path.join(ROOT, "tools/deminify/chunk-map.json");
-  const map = readJSON(mapFile);
-  for (const [o, n] of Object.entries(map)) if (moves[n]) map[o] = moves[n];
-  writeJSON(mapFile, map);
-}
 console.log(`move: ${Object.keys(moves).length} files, ${abs} absolute and ${rel} relative references rewritten`);

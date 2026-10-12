@@ -364,7 +364,7 @@ let doneT = 0, doneL = 0;
 const tasks = new Set();
 const pendingT = new Set(mods.filter((m) => !names[m].done.T));
 const runningT = new Set();
-const report = () => console.log(`[${((Date.now() - t0) / 60000).toFixed(1)}m] T ${doneT}/${mods.length} L ${doneL}/${mods.length}  agy: calls ${stats.calls} cached ${stats.cached} retries ${stats.retries} failed ${stats.failed} limit ${stats.limit} active ${stats.active}  tok in ${(stats.inTok / 1e6).toFixed(1)}M out ${(stats.outTok / 1e6).toFixed(2)}M`);
+const report = () => console.log(`[${((Date.now() - t0) / 60000).toFixed(1)}m] T ${doneT}/${mods.length} L ${doneL}/${mods.length}  llm: cost $${(stats.cost ?? 0).toFixed(2)} calls ${stats.calls} cached ${stats.cached} retries ${stats.retries} failed ${stats.failed} limit ${stats.limit} active ${stats.active}  tok in ${(stats.inTok / 1e6).toFixed(1)}M out ${(stats.outTok / 1e6).toFixed(2)}M`);
 const timer = setInterval(report, 60_000);
 
 function startL(m) {
