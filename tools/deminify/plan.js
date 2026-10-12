@@ -2,15 +2,19 @@
 // publish a module's final names to its importers) and apply.js (to write
 // code). Order: module-level names first (key order), then imports, then
 // locals (key order); each rename takes the first collision-free suffix.
+// `carried` (binding keys whose names came over from the previous release)
+// go first within each group, so a new binding never takes a name an
+// existing one already had; it gets the suffix instead.
 import path from "node:path";
 import { resolveSpec, SRC } from "./lib.js";
 
 const byKey = (a, b) => a.key - b.key;
+const carriedFirst = (carried) => carried ? (a, b) => (carried.has(b.key) - carried.has(a.key)) || a.key - b.key : byKey;
 
 // Apply desired module-level names {orig: desired}; returns {orig: final}.
-export function finalTopNames(model, desired) {
+export function finalTopNames(model, desired, carried = null) {
   const final = {};
-  const tops = model.binds.filter((b) => b.top && b.kind !== "module" && b.scope !== null).sort(byKey);
+  const tops = model.binds.filter((b) => b.top && b.kind !== "module" && b.scope !== null).sort(carriedFirst(carried));
   for (const b of tops) {
     const want = desired[b.orig];
     final[b.orig] = want ? model.rename(b, want) : b.name;
@@ -20,7 +24,7 @@ export function finalTopNames(model, desired) {
 
 // [binding, desired] for every import binding whose dependency has a final
 // name for the imported export.
-export function importDesired(model, mod, names, index) {
+export function importDesired(model, mod, names, index, carried = null) {
   const out = [];
   const file = path.join(SRC, mod);
   for (const b of model.binds) {
@@ -40,10 +44,11 @@ export function importDesired(model, mod, names, index) {
     const fin = local && names[dep]?.final?.[local];
     if (fin && fin !== b.name) out.push([b, fin]);
   }
-  return out.sort((a, b) => byKey(a[0], b[0]));
+  const order = carriedFirst(carried);
+  return out.sort((a, b) => order(a[0], b[0]));
 }
 
-export function applyLocals(model, locals) {
-  const ls = model.binds.filter((b) => !b.top && b.scope !== null && locals[b.key]).sort(byKey);
+export function applyLocals(model, locals, carried = null) {
+  const ls = model.binds.filter((b) => !b.top && b.scope !== null && locals[b.key]).sort(carriedFirst(carried));
   for (const b of ls) model.rename(b, locals[b.key]);
 }

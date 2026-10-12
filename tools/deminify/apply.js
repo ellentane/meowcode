@@ -44,13 +44,26 @@ for (const mod of process.argv.slice(2)) {
     const s0 = stringFingerprint(model.ast).join("\0");
     const p0 = propFingerprint(model.ast).join("\0");
     const before = new Map(model.binds.map((b) => [b, b.name]));
-    const fin = finalTopNames(model, n.top ?? {});
+    const carried = n.carried ? new Set(n.carried) : null;
+    const fin = finalTopNames(model, n.top ?? {}, carried);
     for (const [orig, name] of Object.entries(n.final ?? {})) {
       if (fin[orig] !== name) throw new Error(`module-level name drift: ${orig} -> ${fin[orig]} (published ${name})`);
     }
-    for (const [b, desired] of importDesired(model, mod, names, index)) model.rename(b, desired);
-    applyLocals(model, n.locals ?? {});
+    const imports = importDesired(model, mod, names, index, carried);
+    for (const [b, desired] of imports) model.rename(b, desired);
+    applyLocals(model, n.locals ?? {}, carried);
     for (const b of model.binds) if (before.get(b) !== b.name) renamed++;
+    if (process.env.APPLIED_DIR) { // final names, keyed like work/names, for the next release's transfer
+      const named = new Set(imports.map(([b]) => b));
+      const applied = { top: {}, locals: {} };
+      for (const b of model.binds) {
+        if (b.key == null || b.scope === null) continue;
+        if (b.top && b.kind !== "module") { if (n.top?.[before.get(b)]) applied.top[before.get(b)] = b.name; }
+        else if (named.has(b) || (!b.top && n.locals?.[b.key])) applied.locals[b.key] = b.name;
+      }
+      fs.mkdirSync(process.env.APPLIED_DIR, { recursive: true });
+      fs.writeFileSync(path.join(process.env.APPLIED_DIR, mod.replaceAll("/", "__") + ".json"), JSON.stringify(applied));
+    }
     reShorthand(model.ast);
     const out = emit(model.ast);
     const ast2 = parseFile(out, mod);

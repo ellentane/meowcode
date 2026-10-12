@@ -44,6 +44,8 @@ const isMinified = (mod) => fs.readFileSync(path.join(SRC, mod), "utf8").startsW
 const mods = Object.keys(M).filter((m) => isMinified(m) && (!ONLY || ONLY.includes(m)));
 for (const m of Object.keys(M)) names[m] = loadNames(m);
 const save = (mod) => writeJSON(nfile(mod), names[mod]);
+// keys whose names came over from the previous release (tools/upstream/transfer.js)
+const carriedOf = (mod) => names[mod].carried ? new Set(names[mod].carried) : null;
 
 const SCHEMA = {
   type: "object",
@@ -199,8 +201,8 @@ async function askWindows(mod, stage, windows, info, mk, model) {
 function modelWithImports(mod, renameTop) {
   const code = fs.readFileSync(path.join(SRC, mod), "utf8");
   const model = new ModuleModel(code, mod);
-  if (renameTop) finalTopNames(model, names[mod].top);
-  for (const [b, desired] of importDesired(model, mod, names, index)) model.rename(b, desired);
+  if (renameTop) finalTopNames(model, names[mod].top, carriedOf(mod));
+  for (const [b, desired] of importDesired(model, mod, names, index, carriedOf(mod))) model.rename(b, desired);
   return model;
 }
 
@@ -227,7 +229,7 @@ async function stageT(mod) {
   }
   // final (collision-resolved) module-level names, computed exactly as apply.js does
   const fresh = new ModuleModel(fs.readFileSync(path.join(SRC, mod), "utf8"), mod);
-  names[mod].final = finalTopNames(fresh, names[mod].top);
+  names[mod].final = finalTopNames(fresh, names[mod].top, carriedOf(mod));
   if (DRY) return;
   names[mod].done.T = true;
   save(mod);
@@ -282,7 +284,7 @@ async function stageN(mod) {
     if (got.failed) { save(mod); throw new Error(`${got.failed} window(s) failed; module stays pending`); }
   }
   const fresh = new ModuleModel(fs.readFileSync(path.join(SRC, mod), "utf8"), mod);
-  names[mod].final = finalTopNames(fresh, names[mod].top);
+  names[mod].final = finalTopNames(fresh, names[mod].top, carriedOf(mod));
   if (DRY) return;
   names[mod].done.T = names[mod].done.L = true;
   save(mod);
