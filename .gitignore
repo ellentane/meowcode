@@ -1,5 +1,5 @@
 # Build output (regenerate with python3 scripts/build.py --compile)
-build/
+/build/
 
 # Node
 node_modules/

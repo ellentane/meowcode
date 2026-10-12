@@ -36,7 +36,7 @@ Checkout layout:
   match the source run.
 - Mascot: a pink-purple cat, in `src/meow-mascot.js` (readable, not
   minified). `Mascot` in `src/ui/components/footer-suggestions.js` and the onboarding scene
-  `MeowWelcome2` in `src/ui/components/meow-welcome.js` delegate to it. Default `clawd_body` is
+  `MeowWelcome2` in `src/ui/components/meow-welcome.js` delegate to it. Default `meow_body` is
   `rgb(226,112,214)` (`ansi:magentaBright` on the ANSI themes); the
   gradient, shimmer and blink derive from that colour, so custom themes
   still apply, and reduced motion turns the animation off.
