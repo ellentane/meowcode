@@ -2,7 +2,8 @@
 //
 //   bun index.js [srcDir] [out.json]                  whole tree, one process
 //   bun index.js --part <part-dir> <module...>         some modules (relative to DEMINIFY_SRC)
-//   bun index.js --merge <part-dir> [out.json]         parts -> the index (tools/fork runs the
+//   bun index.js --merge <part-dir>...                parts -> work/index.json; a later dir's
+//                                                      part of a module wins (tools/fork runs the
 //                                                      parts on every core, then merges)
 //
 // For each module: its exports (exported name -> local binding), static
@@ -12,67 +13,15 @@
 // exports cannot be renamed safely, so they are pinned.
 import fs from "node:fs";
 import path from "node:path";
-import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, WORK, writeJSON } from "./lib.js";
-import { namespaceUse } from "./nsuse.js";
+import { listModules, SRC, WORK, writeJSON } from "./lib.js";
+import { analyzeModule } from "./symbols.js";
 
 const t0 = Date.now();
 const mode = ["--part", "--merge"].includes(process.argv[2]) ? process.argv[2] : null;
 const dir = mode ? SRC : path.resolve(process.argv[2] ?? SRC);
 const rel = (f) => path.relative(dir, f);
 
-function analyze(file) {
-  const code = fs.readFileSync(file, "utf8");
-  const ast = parseFile(code, file);
-  const m = { size: code.length, exports: {}, imports: [], reexports: [], loads: [], topBindings: 0 };
-  const src = (s) => {
-    const r = resolveSpec(s, file, dir);
-    return r ? rel(r) : "pkg:" + s;
-  };
-  traverse(ast, {
-    Program(p) { m.topBindings = Object.keys(p.scope.bindings).length; },
-    ImportDeclaration(p) {
-      const names = p.node.specifiers.map((s) =>
-        s.type === "ImportSpecifier" ? [s.imported.name ?? s.imported.value, s.local.name]
-          : s.type === "ImportDefaultSpecifier" ? ["default", s.local.name]
-            : ["*", s.local.name]);
-      m.imports.push({ from: src(p.node.source.value), names });
-    },
-    ExportNamedDeclaration(p) {
-      const n = p.node;
-      if (n.source) {
-        m.reexports.push({ from: src(n.source.value), names: n.specifiers.map((s) => [s.local?.name ?? "*", s.exported.name ?? s.exported.value]) });
-        return;
-      }
-      if (n.declaration) {
-        const ids = Object.keys(p.get("declaration").getOuterBindingIdentifiers());
-        for (const id of ids) m.exports[id] = id;
-      }
-      for (const s of n.specifiers) m.exports[s.exported.name ?? s.exported.value] = s.local.name;
-    },
-    ExportDefaultDeclaration(p) {
-      const d = p.node.declaration;
-      m.exports.default = d.id?.name ?? (d.type === "Identifier" ? d.name : null);
-    },
-    ExportAllDeclaration(p) { m.reexports.push({ from: src(p.node.source.value), names: [["*", "*"]] }); },
-    CallExpression(p) {
-      const n = p.node;
-      const isReq = isImportMetaRequire(n);
-      const isDyn = n.callee.type === "Import";
-      if (!isReq && !isDyn) return;
-      const arg = n.arguments[0];
-      if (arg?.type !== "StringLiteral") { m.loads.push({ from: null, kind: isReq ? "require" : "import", opaque: true, use: "non-literal" }); return; }
-      const u = namespaceUse(p);
-      m.loads.push({ from: src(arg.value), via: isReq ? "require" : "import", names: u.names, opaque: u.opaque, use: u.kind, line: n.loc.start.line });
-    },
-    ImportExpression(p) { // babel 8 represents import() as ImportExpression
-      const arg = p.node.source;
-      if (arg?.type !== "StringLiteral") { m.loads.push({ from: null, via: "import", opaque: true, use: "non-literal" }); return; }
-      const u = namespaceUse(p);
-      m.loads.push({ from: src(arg.value), via: "import", names: u.names, opaque: u.opaque, use: u.kind, line: p.node.loc.start.line });
-    },
-  });
-  return m;
-}
+const analyze = (file) => analyzeModule(file, dir, fs.readFileSync(file, "utf8"));
 
 if (mode === "--part") {
   const [, , , partDir, ...mods] = process.argv;
@@ -84,10 +33,9 @@ if (mode === "--part") {
 const modules = {};
 let outFile;
 if (mode === "--merge") {
-  const partDir = process.argv[3];
-  outFile = process.argv[4] ?? path.join(WORK, "index.json");
+  outFile = path.join(WORK, "index.json");
   const parts = {};
-  for (const f of fs.readdirSync(partDir)) Object.assign(parts, JSON.parse(fs.readFileSync(path.join(partDir, f), "utf8")));
+  for (const partDir of process.argv.slice(3)) for (const f of fs.readdirSync(partDir)) Object.assign(parts, JSON.parse(fs.readFileSync(path.join(partDir, f), "utf8")));
   // same key order as a whole-tree run (listModules order): the index is byte-identical
   for (const file of listModules(dir)) {
     const m = parts[rel(file)];

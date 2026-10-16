@@ -5,6 +5,9 @@
 //
 //   bun apply.js <module...>      (paths relative to src/)
 //
+// With INDEX_PARTS=<dir>, it also writes each rewritten module's symbol-index entry there (as
+// index.js --part would), from the AST it has just verified.
+//
 // Per file: string and property fingerprints must be unchanged, output must
 // reparse and be pure ASCII, and the module-level names must match what
 // name.js published to importers.
@@ -12,8 +15,9 @@ import fs from "node:fs";
 import path from "node:path";
 import * as t from "@babel/types";
 import { ModuleModel } from "./model.js";
-import { SRC, WORK, readJSON, emit, parseFile, traverse , assertIndexFresh } from "./lib.js";
+import { SRC, WORK, readJSON, writeJSON, emit, parseFile, traverse , assertIndexFresh } from "./lib.js";
 import { fingerprints } from "./fingerprint.js";
+import { analyzeModule } from "./symbols.js";
 import { finalTopNames, importDesired, applyLocals } from "./plan.js";
 
 const index = readJSON(path.join(WORK, "index.json"));
@@ -34,6 +38,7 @@ function reShorthand(ast) {
 }
 
 let ok = 0, failed = 0, renamed = 0;
+const parts = {};
 for (const mod of process.argv.slice(2)) {
   const file = path.join(SRC, mod);
   const n = names[mod];
@@ -70,11 +75,13 @@ for (const mod of process.argv.slice(2)) {
     if (f2.strings.join("\0") !== s0) throw new Error("string fingerprint changed");
     if (f2.props.join("\0") !== p0) throw new Error("property fingerprint changed");
     fs.writeFileSync(file, out);
+    if (process.env.INDEX_PARTS) parts[mod] = analyzeModule(file, SRC, out, ast2);
     ok++;
   } catch (e) {
     failed++;
     console.error("FAIL", mod, e.message);
   }
 }
+if (process.env.INDEX_PARTS) writeJSON(path.join(process.env.INDEX_PARTS, `${process.pid}-${Math.random().toString(36).slice(2)}.json`), parts);
 console.log(`apply: ${ok} ok, ${failed} failed, ${renamed} bindings renamed`);
 process.exit(failed ? 1 : 0);

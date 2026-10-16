@@ -91,14 +91,14 @@ export async function indexOf(dir) {
 }
 
 // tools/deminify/index.js (the cross-module index apply and exports read), its per-module part
-// on every core
+// on every core; the parts stay in <work>/index-parts for the index after renaming
 async function symbolIndex(dir, work, env) {
   const parts = path.join(work, "index-parts");
   fs.rmSync(parts, { recursive: true, force: true });
   fs.mkdirSync(parts, { recursive: true });
   await overFiles(path.join(DEMINIFY, "index.js"), ["--part", parts], dir, listModules(dir), { env });
   sh("bun", [path.join(DEMINIFY, "index.js"), "--merge", parts], { env });
-  fs.rmSync(parts, { recursive: true, force: true });
+  return parts;
 }
 
 // How a named tree's modules use each other: for each file, how many importers name each of its
@@ -272,7 +272,7 @@ export async function carry(version, sources, { out = tree(version, "named"), ll
       ...matches.map((m) => `${m.file}=${m.idx}`)], { inherit: true });
     const env = { DEMINIFY_SRC: dir, DEMINIFY_WORK: work, INDEX_CHECKED: "1", DEMINIFY_LLM_CACHE: path.join(STORE, "llm-cache") };
     log("symbol index");
-    await symbolIndex(dir, work, env);
+    const parts = await symbolIndex(dir, work, env);
     if (llm) {
       log(`name what carry-over left unnamed (${llm.model})`);
       const r = sh("bun", [path.join(DEMINIFY, "name.js"), "--model-t", llm.model, "--model-l", llm.model, "--concurrency", "8", "--max", "12"], { env, allowFail: true, inherit: true });
@@ -283,10 +283,16 @@ export async function carry(version, sources, { out = tree(version, "named"), ll
     await overFiles(path.join(NAMES, "publish.js"), [], dir, mods, { env });
     log("apply names");
     const failures = [];
-    await overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
+    const applied = path.join(work, "index-parts-applied");
+    fs.mkdirSync(applied, { recursive: true });
+    await overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env: { ...env, INDEX_PARTS: applied }, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
     if (failures.length) throw new Error(`apply failed for ${failures.length} module(s):\n${failures.slice(0, 5).join("\n")}`);
     log("rename exports");
-    await symbolIndex(dir, work, env);
+    // the index after renaming: apply wrote the entries of the modules it rewrote, and every other
+    // module is as the first index saw it
+    sh("bun", [path.join(DEMINIFY, "index.js"), "--merge", parts, applied], { env });
+    fs.rmSync(parts, { recursive: true, force: true });
+    fs.rmSync(applied, { recursive: true, force: true });
     sh("bun", [path.join(DEMINIFY, "exports.js"), "--plan"], { env, inherit: true });
     await overFiles(path.join(DEMINIFY, "exports.js"), ["--files"], dir, listModules(dir), { env });
     log("layout");
