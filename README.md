@@ -58,8 +58,8 @@ Open sessions keep their binary; new sessions get the new one.
    `src/` is regenerated; anything you had edited there that generation does not reproduce is
    saved under `~/.local/share/meowcode/fork/drift/` first.
 
-A build id hashes the upstream tree and everything under `customize/` and `tools/`, so an
-unchanged fork is never rebuilt and every edit gets a new id.
+A build id hashes the upstream tree, everything under `customize/` and `tools/`, and the Bun
+version, so an unchanged fork is never rebuilt and every edit or Bun upgrade gets a new id.
 
 ## Changing the fork
 

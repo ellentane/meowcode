@@ -33,10 +33,11 @@ const STAGES = ["fetch", "names", "customize", "build", "verify", "install"];
 const cmp = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 
 // ---- identity -------------------------------------------------------------------
-// A build is a function of the upstream tree and the fork's own sources; its id hashes both,
-// so an unchanged fork never rebuilds and any edit (committed or not) gets a new id.
+// A build is a function of the upstream tree, the fork's own sources and the Bun that compiles
+// it; its id hashes all three, so an unchanged fork never rebuilds and any edit (committed or
+// not) or Bun upgrade gets a new id.
 function forkHash(upstreamCommit) {
-  const h = crypto.createHash("sha256").update(upstreamCommit);
+  const h = crypto.createHash("sha256").update(upstreamCommit).update(Bun.version);
   const add = (dir, filter = () => true) => {
     const rec = (rel) => {
       for (const e of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
