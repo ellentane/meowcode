@@ -171,8 +171,9 @@ async function cmdUpdate(args) {
   let version;
   try {
     stage("fetch", "update");
-    version = want ?? await latest();
-    updateState({ latest: { version, at: new Date().toISOString() } });
+    // only a real check moves `latest`: installing an older release by hand must not hide a newer one
+    if (want) version = want;
+    else { version = await latest(); updateState({ latest: { version, at: new Date().toISOString() } }); }
     await fetchRelease(version);
     const label = `update ${version}`;
     const { id, tree, carried } = await produce(version, { label });
