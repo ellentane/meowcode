@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as t from "@babel/types";
 import { ModuleModel } from "./model.js";
-import { SRC, WORK, readJSON, writeJSON, emit, parseFile, traverse , assertIndexFresh } from "./lib.js";
+import { SRC, WORK, readJSON, writeJSON, emit, parseFile, eachNode, assertIndexFresh } from "./lib.js";
 import { fingerprints } from "./fingerprint.js";
 import { analyzeModule } from "./symbols.js";
 import { finalTopNames, importDesired, applyLocals } from "./plan.js";
@@ -27,13 +27,10 @@ const names = new Proxy({}, { get: (c, mod) => (c[mod] ??= readJSON(nfile(mod), 
 
 // `{ text: text }` / `{ text: text = 1 }` -> `{ text }` / `{ text = 1 }`
 function reShorthand(ast) {
-  traverse(ast, {
-    ObjectProperty(p) {
-      const n = p.node;
-      if (n.computed || n.shorthand || !t.isIdentifier(n.key)) return;
-      const v = t.isAssignmentPattern(n.value) && p.parentPath.isObjectPattern() ? n.value.left : n.value;
-      if (t.isIdentifier(v) && v.name === n.key.name) n.shorthand = true;
-    },
+  eachNode(ast, (n, parent) => {
+    if (n.type !== "ObjectProperty" || n.computed || n.shorthand || !t.isIdentifier(n.key)) return;
+    const v = t.isAssignmentPattern(n.value) && parent?.type === "ObjectPattern" ? n.value.left : n.value;
+    if (t.isIdentifier(v) && v.name === n.key.name) n.shorthand = true;
   });
 }
 

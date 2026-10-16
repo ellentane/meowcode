@@ -13,7 +13,7 @@
 // location. Empty directories left behind are removed.
 import fs from "node:fs";
 import path from "node:path";
-import { listModules, parseFile, traverse, isImportMetaRequire, SRC, readJSON } from "./lib.js";
+import { listModules, parseFile, eachNode, isImportMetaRequire, SRC, readJSON } from "./lib.js";
 
 const moves = readJSON(path.resolve(process.argv[2]));
 const mode = process.argv[3] ?? null;
@@ -51,10 +51,9 @@ for (const f of program) {
       if (!r.startsWith(".")) r = "./" + r;
       if (r !== lit.value) ed.push([lit.start, lit.end, JSON.stringify(r)]);
     };
-    traverse(ast, {
-      "ImportDeclaration|ExportNamedDeclaration|ExportAllDeclaration"(p) { fix(p.node.source); },
-      ImportExpression(p) { fix(p.node.source); },
-      CallExpression(p) { if (p.node.callee.type === "Import" || isImportMetaRequire(p.node)) fix(p.node.arguments[0]); },
+    eachNode(ast, (n) => {
+      if (n.type === "ImportDeclaration" || n.type === "ExportNamedDeclaration" || n.type === "ExportAllDeclaration" || n.type === "ImportExpression") fix(n.source);
+      else if (n.type === "CallExpression" && (n.callee.type === "Import" || isImportMetaRequire(n))) fix(n.arguments[0]);
     });
     for (const [a, b, t] of ed.sort((x, y) => y[0] - x[0])) out = out.slice(0, a) + t + out.slice(b);
     rel += ed.length;

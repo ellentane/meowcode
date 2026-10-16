@@ -2,6 +2,7 @@
 import { parse } from "@babel/parser";
 import _traverse from "@babel/traverse";
 import _generate from "@babel/generator";
+import * as t from "@babel/types";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -58,6 +59,17 @@ export function resolveSpec(spec, fromFile, dir = SRC) {
   if (spec.startsWith("/")) return spec.startsWith(dir) ? spec : null;
   if (spec.startsWith("./") || spec.startsWith("../")) return path.resolve(path.dirname(fromFile), spec);
   return null; // bare: builtin or package
+}
+
+// fn(node, parent) for every node under `node`, pre-order, without @babel/traverse (which builds
+// a NodePath per node, seconds on the multi-MB modules): for passes that need no scopes.
+export function eachNode(node, fn, parent = null) {
+  fn(node, parent);
+  for (const k of t.VISITOR_KEYS[node.type] ?? []) {
+    const v = node[k];
+    if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === "string") eachNode(c, fn, node); }
+    else if (v && typeof v.type === "string") eachNode(v, fn, node);
+  }
 }
 
 export function isImportMetaRequire(node) {
