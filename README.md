@@ -33,7 +33,9 @@ Open sessions keep their binary; new sessions get the new one.
 
 ## How a release becomes a build
 
-1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key).
+1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key). If
+   stock `claude` already downloaded that version (`~/.local/share/claude/versions/<v>`), its
+   copy is used when it matches the signed checksum; otherwise curl resumes until done.
 2. **names**: extract the modules, unminify, make every module specifier relative. Then name the
    code by matching it against the previous release's named tree (the head of the `upstream`
    branch) and carrying names across; place files where the code they carry used to live. The
