@@ -26,6 +26,11 @@ function plan() {
   const M = index.modules;
   const pinned = new Set();
   for (const m of Object.values(M)) for (const l of m.loads) if (l.opaque && l.from && M[l.from]) pinned.add(l.from);
+  // reached through `import * as` or `export ... from`, which the edits below don't respell
+  for (const m of Object.values(M)) {
+    for (const i of m.imports) if (i.names.some(([n]) => n === "*") && M[i.from]) pinned.add(i.from);
+    for (const r of m.reexports) if (M[r.from]) pinned.add(r.from);
+  }
   const renames = {};
   let nRen = 0, nPinned = 0;
   for (const [mod, m] of Object.entries(M)) {
