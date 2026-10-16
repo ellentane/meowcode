@@ -31,8 +31,24 @@ function withLock(fn) {
 
 export const readState = () => readJSON(STATE, {});
 export const updateState = (patch) => withLock(() => {
-  const next = { ...readState(), ...(typeof patch === "function" ? patch(readState()) : patch) };
+  const cur = readState();
+  const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
   for (const [k, v] of Object.entries(next)) if (v === undefined) delete next[k];
   writeJSON(STATE, next);
   return next;
 });
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+
+// One pipeline run at a time (update, build, the naming pass): the check and the claim happen
+// under the state lock, so two runs started together can't both get in. Released on exit.
+export function claimRun(fields = {}) {
+  updateState((s) => {
+    if (s.run?.pid && s.run.pid !== process.pid && alive(s.run.pid)) throw new Error(`${s.run.label ?? "an update"} is already running (pid ${s.run.pid})`);
+    return { run: { pid: process.pid, at: new Date().toISOString(), ...fields } };
+  });
+  process.on("exit", releaseRun);
+}
+export function releaseRun() {
+  try { if (readState().run?.pid === process.pid) updateState({ run: undefined }); } catch {}
+}

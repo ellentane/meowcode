@@ -2,10 +2,11 @@
 // user's index and working tree are never touched.
 import fs from "node:fs";
 import path from "node:path";
-import { git } from "./run.js";
+import { git, sh } from "./run.js";
 import { at } from "./store.js";
 
-export function commitDir(dir, { branch, message, prefix = "src", exclude = [".complete"] }) {
+// `parent`: the commit the branch must still be at (compare-and-swap); default: wherever it is
+export function commitDir(dir, { branch, message, prefix = "src", exclude = [".complete"], parent: expect }) {
   fs.mkdirSync(at("work"), { recursive: true });
   const index = path.join(fs.mkdtempSync(at("work", "index-")), "index");
   const env = { GIT_INDEX_FILE: index };
@@ -14,10 +15,11 @@ export function commitDir(dir, { branch, message, prefix = "src", exclude = [".c
     for (const x of exclude) git(["rm", "-q", "--cached", "--ignore-unmatch", "--", x], { env });
     const tree = git(["write-tree"], { env });
     const root = git(["mktree"], { input: `040000 tree ${tree}\t${prefix}\n` });
-    const parent = git(["rev-parse", "-q", "--verify", `refs/heads/${branch}`], { allowFail: true });
+    const parent = expect ?? git(["rev-parse", "-q", "--verify", `refs/heads/${branch}`], { allowFail: true });
     const ident = ["-c", `user.name=${git(["config", "user.name"])}`, "-c", `user.email=${git(["config", "user.email"])}`];
     const commit = git([...ident, "commit-tree", root, ...(parent ? ["-p", parent] : []), "-m", message]);
-    git(["update-ref", `refs/heads/${branch}`, commit, ...(parent ? [parent] : [])]);
+    const r = sh("git", ["update-ref", `refs/heads/${branch}`, commit, ...(parent ? [parent] : [])], { allowFail: true });
+    if (r.status !== 0) throw new Error(`${branch} moved while this was being made (expected ${parent?.slice(0, 10)}): ${r.stderr.trim()}`);
     return commit;
   } finally { fs.rmSync(path.dirname(index), { recursive: true, force: true }); }
 }

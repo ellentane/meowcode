@@ -28,7 +28,8 @@ bun fork doctor          launcher, current binary, store
 
 Inside Meowcode, `/update` shows the same status; `/update now` runs the update in the background
 and notifies when done; `/update rollback` and `/update log` do what they say. The statusline
-shows `⬆ <version>` when a newer release exists and `⟳ 3/6 customize` while one is building.
+shows `⬆ <version>` when a newer release exists (it checks hourly, in the background, a few
+bytes), `⟳ 3/6 customize` while one is building and `⟳ 1/2 names` during the naming pass.
 Open sessions keep their binary; new sessions get the new one.
 
 ## How a release becomes a build

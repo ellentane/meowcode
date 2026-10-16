@@ -17,7 +17,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { REPO, DEMINIFY, sh, git, log } from "./lib/run.js";
 import { STORE, HOME, CURRENT, at } from "./lib/store.js";
-import { readState, updateState, STATE } from "./lib/state.js";
+import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
 import { latest, fetchRelease } from "./stages/fetch.js";
 import { carry, commitTree } from "./stages/names.js";
@@ -66,14 +66,9 @@ function stage(name, label) {
   log(`── ${step}/${STAGES.length} ${name}`);
 }
 
-function lockRun() {
-  const st = readState();
-  if (st.run?.pid && st.run.pid !== process.pid) {
-    try { process.kill(st.run.pid, 0); throw new Error(`an update is already running (pid ${st.run.pid}, ${st.run.label})`); }
-    catch (e) { if (e.code !== "ESRCH") throw e; }
-  }
-  updateState({ run: { pid: process.pid, at: new Date().toISOString() }, repo: REPO });
-  process.on("exit", () => { try { if (readState().run?.pid === process.pid) updateState({ run: undefined }); } catch {} });
+function lockRun(label) {
+  claimRun({ label });
+  updateState({ repo: REPO });
 }
 
 // Hyprland draws its own popups (works without a notification daemon); elsewhere notify-send.
@@ -129,7 +124,7 @@ async function namedTree(version) {
   const dir = await carry(version, [head]);
   // the sources make the carry reproducible: `bun fork names` reruns it with naming added
   fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have, sources: [source] }) + "\n");
-  const commit = commitDir(dir, { branch: BRANCH, message: `upstream ${version}: pristine release, names carried from ${have}` });
+  const commit = commitDir(dir, { branch: BRANCH, parent: source, message: `upstream ${version}: pristine release, names carried from ${have}` });
   log(`${BRANCH} ${version} committed: ${commit.slice(0, 10)}`);
   return { dir, commit, carried: true };
 }
@@ -158,6 +153,7 @@ async function produce(version, { label }) {
 // background (it rebuilds and installs when done). MEOWCODE_NAMES=off turns this off.
 function startNamesPass() {
   if (process.env.MEOWCODE_NAMES === "off") return;
+  releaseRun(); // the pass takes the run lock itself
   const out = fs.openSync(at("names.log"), "a");
   const child = Bun.spawn(["nice", "-n", "19", "bun", path.join(REPO, "tools/fork/cli.js"), "names"], { cwd: REPO, stdio: ["ignore", out, out] });
   child.unref();
@@ -167,7 +163,7 @@ function startNamesPass() {
 async function cmdUpdate(args) {
   const quiet = args.includes("--notify");
   const want = args.find((a) => /^\d+\.\d+\.\d+$/.test(a));
-  lockRun();
+  lockRun("update");
   let version;
   try {
     stage("fetch", "update");
@@ -198,7 +194,7 @@ async function cmdUpdate(args) {
 }
 
 async function cmdBuild() {
-  lockRun();
+  lockRun("build");
   const version = treeVersion(await commitTree(BRANCH));
   const r = await produce(version, { label: `build ${version}` });
   console.log(`verified ${r.id}: ${r.bin}\n  install it with: bun fork update ${version} --force`);

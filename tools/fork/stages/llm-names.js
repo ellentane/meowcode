@@ -4,7 +4,9 @@
 // commits, recorded in its .release.json) reproduces exactly the bindings it could not name;
 // this run adds name.js for those, commits the result as the branch's next commit, and installs
 // a build of it. LLM answers are cached in the store, so an interrupted run resumes for free.
-// Exits non-zero, committing nothing, if anything is still unnamed afterwards.
+// Exits non-zero, committing nothing, if anything is still unnamed afterwards. It holds the run
+// lock like an update (the statusline shows it) and commits only onto the head it named: a
+// release carried in the meantime makes it obsolete, not a commit on top of the newer tree.
 //
 //   bun fork names [--model claude:claude-haiku-5-5] [--from <commit>,<commit>]
 import fs from "node:fs";
@@ -12,6 +14,7 @@ import path from "node:path";
 import { git, log, readJSON, sh, REPO } from "../lib/run.js";
 import { at } from "../lib/store.js";
 import { commitDir } from "../lib/git.js";
+import { claimRun, releaseRun, updateState } from "../lib/state.js";
 import { carry, commitTree, pristine, indexOf } from "./names.js";
 
 const BRANCH = "upstream";
@@ -42,11 +45,14 @@ async function unnamed(version, work) {
 
 export async function nameRest(args) {
   const model = opt(args, "model") ?? process.env.MEOWCODE_NAMES_MODEL ?? "claude:claude-haiku-5-5";
-  const head = await commitTree(BRANCH);
+  claimRun({ label: "names", stage: "names", step: 1, of: 2 });
+  const headSha = git(["rev-parse", BRANCH]);
+  const head = await commitTree(headSha);
   const rel = readJSON(path.join(head, ".release.json"), {});
   const version = rel.version;
   const from = (opt(args, "from")?.split(",") ?? rel.sources ?? []).filter(Boolean);
   if (!version || !from.length) throw new Error(`${BRANCH} head doesn't record the commits it was carried from; pass --from <commit>[,<commit>]`);
+  updateState((s) => ({ run: { ...s.run, label: `names ${version}`, stageAt: new Date().toISOString() } }));
   const out = at("trees", version, `named-llm-${Date.now()}`);
   try {
     const sources = [];
@@ -55,12 +61,13 @@ export async function nameRest(args) {
     const left = await unnamed(version, `${out}.meta`);
     if (left) throw new Error(`${left} binding(s) still unnamed (failed windows are listed above); rerun to retry, answers so far are cached`);
     fs.writeFileSync(path.join(out, ".release.json"), JSON.stringify({ ...rel, sources: from, named: { model, at: new Date().toISOString() } }) + "\n");
-    const commit = commitDir(out, { branch: BRANCH, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})` });
+    const commit = commitDir(out, { branch: BRANCH, parent: headSha, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})` });
     log(`${BRANCH} ${version} named: ${commit.slice(0, 10)}`);
   } finally {
     fs.rmSync(`${out}.meta`, { recursive: true, force: true });
     fs.rmSync(out, { recursive: true, force: true }); // committed: the branch has it now
   }
+  releaseRun();
   // the new names change the build; install it like any update
   const r = sh("bun", [path.join(REPO, "tools/fork/cli.js"), "update", version, "--notify"], { inherit: true, allowFail: true });
   if (r.status !== 0) throw new Error("named, but the rebuild failed; see `bun fork status`");
