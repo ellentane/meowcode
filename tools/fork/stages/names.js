@@ -177,33 +177,48 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
       loc[nrel] = rrel; taken.add(rrel);
     }
   });
-  // import-only chunks (no statements, nothing to match) take the location of the old
-  // import-only file whose imports, translated through the placements so far, overlap most
+  // Import-only and re-export-only files (no statements, so nothing to match) take the location
+  // of the old such file they resemble most: the files they import, translated through the
+  // placements so far, and the names they export. Best pairs first; each round's placements
+  // translate the next round's imports.
   const seen = new Map();
-  const importsOf = (root, rel) => {
+  const signature = (root, rel) => {
     const k = `${root}\0${rel}`;
     if (seen.has(k)) return seen.get(k);
     let text = ""; try { text = fs.readFileSync(path.join(root, rel), "utf8"); } catch {}
-    const v = [...text.matchAll(/(?:from|import)\s*"(\.\.?\/[^"]+)"/g)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
+    const files = [...text.matchAll(/(?:from|import)\s*"(\.\.?\/[^"]+)"/g)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
+    const names = [];
+    for (const m of text.matchAll(/^export \{([^}]*)\}/gm)) for (const part of m[1].split(",")) { const x = part.trim().split(/\s+as\s+/).pop(); if (x) names.push(x); }
+    const v = { files, names };
     seen.set(k, v);
     return v;
   };
+  const oldSig = new Map(); // `${R}\0${rrel}` -> Set of "f:<file>" and "e:<export>"
+  for (const [R, rels] of oldEmptyByTree) for (const rrel of rels) {
+    const { files, names } = signature(R, rrel);
+    oldSig.set(`${R}\0${rrel}`, new Set([...files.map((f) => `f:${f}`), ...names.map((e) => `e:${e}`)]));
+  }
   const empty = (idx, rel) => readJSON(path.join(idx, rel + ".json"))?.stmts?.length === 0;
+  const unplaced = newRels.filter((nrel) => /\.m?js$/.test(nrel) && empty(idxN, nrel));
   for (let round = 0; round < 4; round++) {
-    let got = 0;
-    for (const nrel of newRels) {
-      if (loc[nrel] || !/\.m?js$/.test(nrel) || !empty(idxN, nrel)) continue;
-      const mine = new Set(importsOf(newTree, nrel).map((r) => loc[r]).filter(Boolean));
+    const pairs = [];
+    for (const nrel of unplaced) {
+      if (loc[nrel]) continue;
+      const { files, names } = signature(newTree, nrel);
+      const mine = new Set([...files.map((r) => loc[r]).filter(Boolean).map((f) => `f:${f}`), ...names.map((e) => `e:${e}`)]);
       if (!mine.size) continue;
-      let best = null, bj = 0.5;
       for (const [R, rels] of oldEmptyByTree) for (const rrel of rels) {
         if (taken.has(rrel)) continue;
-        const theirs = importsOf(R, rrel);
+        const theirs = oldSig.get(`${R}\0${rrel}`);
         let i = 0; for (const x of theirs) if (mine.has(x)) i++;
-        const j = i / (mine.size + theirs.length - i || 1);
-        if (j > bj) { bj = j; best = rrel; }
+        const j = i / (mine.size + theirs.size - i || 1);
+        if (j > 0.5) pairs.push([j, nrel, rrel]);
       }
-      if (best) { loc[nrel] = best; taken.add(best); got++; }
+    }
+    let got = 0;
+    for (const [, nrel, rrel] of pairs.sort((a, b) => b[0] - a[0])) {
+      if (loc[nrel] || taken.has(rrel)) continue;
+      loc[nrel] = rrel; taken.add(rrel); got++;
     }
     if (!got) break;
   }

@@ -58,4 +58,16 @@ describe("placement", () => {
     });
     expect(loc["chunk-merged.js"]).toBe("vendor/lodash/is-equal.js");
   });
+
+  test("a re-export-only file goes where the same names were re-exported", () => {
+    const names = Array.from({ length: 12 }, (_, i) => `api${i}`).join(", ");
+    const R = tree({ "services/artifacts/index.js": `export { ${names} } from "./impl.js";\n`, "services/mcp/index.js": `export { other } from "../artifacts/impl.js";\n`, "services/artifacts/impl.js": "" },
+      { "services/artifacts/index.js": 0, "services/mcp/index.js": 0, "services/artifacts/impl.js": 3 });
+    const N = tree({ "chunk-a.js": `export { other } from "./chunk-impl.js";\n`, "chunk-b.js": `export { ${names} } from "./chunk-impl.js";\n`, "chunk-impl.js": "" },
+      { "chunk-a.js": 0, "chunk-b.js": 0, "chunk-impl.js": 3 });
+    const loc = place(R, N, { "chunk-impl.js": { binds: [], rbytes: [["services/artifacts/impl.js", 1000, 1000]] } });
+    expect(loc["chunk-impl.js"]).toBe("services/artifacts/impl.js");
+    expect(loc["chunk-b.js"]).toBe("services/artifacts/index.js");
+    expect(loc["chunk-a.js"]).toBe("services/mcp/index.js");
+  });
 });
