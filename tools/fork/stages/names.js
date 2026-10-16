@@ -147,6 +147,7 @@ function importerWeights(root) {
 // file's size: a split goes to the half that carries the file, a merge to its largest origin
 // (not to a small file it swallowed whole). New files go next to their closest relative.
 export function placement(matches, sourceTrees, newRels, newTree, idxN) {
+  newRels = [...newRels].sort(); // ties and name suffixes must not depend on directory order
   // import-only files of each source tree (their index has no statements)
   const oldEmptyByTree = sourceTrees.map((R, i) => {
     const rels = [];
