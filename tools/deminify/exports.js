@@ -18,6 +18,7 @@ import { namespaceUse } from "./nsuse.js";
 
 const mode = ["--plan", "--files"].includes(process.argv[2]) ? process.argv[2] : null;
 const PLAN = path.join(WORK, "export-renames.json");
+const DYNAMIC = path.join(WORK, "export-dynamic.json"); // modules that load a renamed one at runtime
 
 // module -> Map(oldExportName -> newExportName), from the index
 function plan() {
@@ -48,13 +49,16 @@ function plan() {
     if (map.size) renames[mod] = map;
   }
   writeJSON(PLAN, Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, Object.fromEntries(v)])));
-  console.log(`exports: ${nRen} exports to rename (${nPinned} kept: opaque loads)`);
-  return renames;
+  const dynamic = Object.entries(M).filter(([, m]) => m.loads.some((l) => l.from && renames[l.from])).map(([mod]) => mod);
+  writeJSON(DYNAMIC, dynamic);
+  console.log(`exports: ${nRen} exports to rename (${nPinned} kept: opaque loads), ${dynamic.length} module(s) load a renamed one at runtime`);
+  return { renames, dynamic };
 }
 
-const renames = mode === "--files"
-  ? Object.fromEntries(Object.entries(readJSON(PLAN)).map(([mod, map]) => [mod, new Map(Object.entries(map))]))
+const { renames, dynamic } = mode === "--files"
+  ? { renames: Object.fromEntries(Object.entries(readJSON(PLAN)).map(([mod, map]) => [mod, new Map(Object.entries(map))])), dynamic: readJSON(DYNAMIC, []) }
   : plan();
+const loadsRenamed = new Set(dynamic);
 if (mode === "--plan") process.exit(0);
 
 let files = 0, edits = 0;
@@ -66,25 +70,34 @@ for (const file of mode === "--files" ? process.argv.slice(3).map((m) => path.jo
   const ed = []; // [start, end, text]
   const depOf = (spec) => { const r = resolveSpec(spec, file); return r ? path.relative(SRC, r) : null; };
   const own = renames[mod];
-  traverse(ast, {
-    ExportSpecifier(p) {
-      if (!own || p.parent.source) return;
-      const { local, exported } = p.node;
-      const nu = own.get(exported.name ?? exported.value);
-      if (!nu) return;
-      if (nu === local.name) ed.push([p.node.start, p.node.end, nu]);
-      else if (exported.start === local.start) ed.push([p.node.start, p.node.end, `${local.name} as ${nu}`]); // shorthand
-      else ed.push([exported.start, exported.end, nu]);
-    },
-    ImportSpecifier(p) {
-      const map = renames[depOf(p.parent.source.value)];
-      const { imported, local } = p.node;
-      const nu = map?.get(imported.name ?? imported.value);
-      if (!nu) return;
-      if (nu === local.name) ed.push([p.node.start, p.node.end, nu]);
-      else if (imported.start === local.start) ed.push([p.node.start, p.node.end, `${nu} as ${local.name}`]); // shorthand
-      else ed.push([imported.start, imported.end, nu]);
-    },
+  // import and export specifiers only occur in top-level declarations: no tree walk needed
+  for (const st of ast.program.body) {
+    if (st.type === "ExportNamedDeclaration" && !st.source && own) {
+      for (const sp of st.specifiers) {
+        if (sp.type !== "ExportSpecifier") continue;
+        const { local, exported } = sp;
+        const nu = own.get(exported.name ?? exported.value);
+        if (!nu) continue;
+        if (nu === local.name) ed.push([sp.start, sp.end, nu]);
+        else if (exported.start === local.start) ed.push([sp.start, sp.end, `${local.name} as ${nu}`]); // shorthand
+        else ed.push([exported.start, exported.end, nu]);
+      }
+    } else if (st.type === "ImportDeclaration") {
+      const map = renames[depOf(st.source.value)];
+      if (!map) continue;
+      for (const sp of st.specifiers) {
+        if (sp.type !== "ImportSpecifier") continue;
+        const { imported, local } = sp;
+        const nu = map.get(imported.name ?? imported.value);
+        if (!nu) continue;
+        if (nu === local.name) ed.push([sp.start, sp.end, nu]);
+        else if (imported.start === local.start) ed.push([sp.start, sp.end, `${nu} as ${local.name}`]); // shorthand
+        else ed.push([imported.start, imported.end, nu]);
+      }
+    }
+  }
+  // what a runtime load reads off the module it loads needs scopes: only where one loads a renamed module
+  if (loadsRenamed.has(mod)) traverse(ast, {
     "CallExpression|ImportExpression"(p) {
       const n = p.node;
       let src = null;
