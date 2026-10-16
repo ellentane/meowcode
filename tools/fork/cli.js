@@ -284,6 +284,8 @@ function cmdGc(args) {
   for (const v of fs.existsSync(at("releases")) ? fs.readdirSync(at("releases")) : []) if (!keepVersions.has(v) && v !== st.latest?.version) consider(at("releases", v), "release binary not needed");
   consider(path.join(HOME, "upstream"), "the old pipeline's store (tools/upstream), incl. its worktree");
   consider(path.join(REPO, "build"), "the old build output (build/meowcode, tsrc, .prev-* copies)");
+  consider(path.join(DEMINIFY, "work"), "scratch of the one-time deminify phases (nothing reads it)");
+  consider(path.join(DEMINIFY, "snap"), "snapshots of the one-time deminify phases");
   for (const f of fs.readdirSync(HOME)) if (/^meowcode-\d/.test(f)) consider(path.join(HOME, f), "a hand-copied old binary");
   consider(at("dev"), "the last `bun fork dev` copy");
   if (!cand.length) { console.log("nothing to collect"); return; }
