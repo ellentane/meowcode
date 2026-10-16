@@ -12,8 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import * as t from "@babel/types";
 import { ModuleModel } from "./model.js";
-import { SRC, WORK, readJSON, emit, parseFile, stringFingerprint, traverse , assertIndexFresh } from "./lib.js";
-import { propFingerprint } from "./fingerprint.js";
+import { SRC, WORK, readJSON, emit, parseFile, traverse , assertIndexFresh } from "./lib.js";
+import { fingerprints } from "./fingerprint.js";
 import { finalTopNames, importDesired, applyLocals } from "./plan.js";
 
 const index = readJSON(path.join(WORK, "index.json"));
@@ -41,8 +41,7 @@ for (const mod of process.argv.slice(2)) {
   try {
     const code = fs.readFileSync(file, "utf8");
     const model = new ModuleModel(code, mod);
-    const s0 = stringFingerprint(model.ast).join("\0");
-    const p0 = propFingerprint(model.ast).join("\0");
+    const f0 = fingerprints(model.ast), s0 = f0.strings.join("\0"), p0 = f0.props.join("\0");
     const before = new Map(model.binds.map((b) => [b, b.name]));
     const carried = n.carried ? new Set(n.carried) : null;
     const fin = finalTopNames(model, n.top ?? {}, carried);
@@ -67,8 +66,9 @@ for (const mod of process.argv.slice(2)) {
     reShorthand(model.ast);
     const out = emit(model.ast);
     const ast2 = parseFile(out, mod);
-    if (stringFingerprint(ast2).join("\0") !== s0) throw new Error("string fingerprint changed");
-    if (propFingerprint(ast2).join("\0") !== p0) throw new Error("property fingerprint changed");
+    const f2 = fingerprints(ast2);
+    if (f2.strings.join("\0") !== s0) throw new Error("string fingerprint changed");
+    if (f2.props.join("\0") !== p0) throw new Error("property fingerprint changed");
     fs.writeFileSync(file, out);
     ok++;
   } catch (e) {

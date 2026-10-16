@@ -51,18 +51,7 @@ export function parseFile(code, file = "") {
 
 // Fingerprint of every string-like constant in the file. Renaming passes
 // must leave it unchanged (file-renaming passes map path strings first).
-export function stringFingerprint(ast) {
-  const vals = [];
-  traverse(ast, {
-    StringLiteral(p) { vals.push("s:" + p.node.value); },
-    DirectiveLiteral(p) { vals.push("d:" + p.node.value); },
-    TemplateElement(p) { vals.push("t:" + p.node.value.cooked); },
-    RegExpLiteral(p) { vals.push("r:" + p.node.pattern + "/" + p.node.flags); },
-    NumericLiteral(p) { vals.push("n:" + p.node.value); },
-    BigIntLiteral(p) { vals.push("b:" + p.node.value); },
-  });
-  return vals;
-}
+export { stringFingerprint } from "./fingerprint.js";
 
 // Resolve an import specifier string to a module path under `dir`.
 export function resolveSpec(spec, fromFile, dir = SRC) {
