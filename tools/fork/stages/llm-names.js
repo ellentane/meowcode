@@ -4,7 +4,10 @@
 // commits, recorded in its .release.json) reproduces exactly the bindings it could not name;
 // this run adds name.js for those, commits the result as the branch's next commit, and installs
 // a build of it. LLM answers are cached in the store, so an interrupted run resumes for free.
-// Exits non-zero, committing nothing, if anything is still unnamed afterwards. It holds the run
+// Exits non-zero, committing nothing, if a window failed (a rerun retries it) or if more than 2%
+// of what carry-over left is still unnamed (something is wrong); a few the model gave no usable
+// name for, even when asked again, keep their minified names and are counted in the commit. It
+// holds the run
 // lock like an update (the statusline shows it) and commits only onto the head it named: a
 // release carried in the meantime makes it obsolete, not a commit on top of the newer tree.
 //
@@ -60,9 +63,11 @@ export async function nameRest(args) {
     for (const c of from) sources.push(await commitTree(c));
     await carry(version, sources, { out, llm: { model } });
     const left = await unnamed(version, `${out}.meta`);
-    if (left) throw new Error(`${left} binding(s) still unnamed (failed windows are listed above); rerun to retry, answers so far are cached`);
+    const asked = readJSON(path.join(`${out}.meta`, "transfer.json"), {}).unmapped ?? 0;
+    if (left > Math.max(20, asked * 0.02)) throw new Error(`${left} of ${asked} binding(s) still unnamed; rerun to retry, answers so far are cached`);
+    if (left) log(`${left} of ${asked} binding(s) got no usable name from the model and keep their minified names`);
     fs.writeFileSync(path.join(out, ".release.json"), JSON.stringify({ ...rel, sources: from, named: { model, at: new Date().toISOString() } }) + "\n");
-    const commit = commitDir(out, { branch: BRANCH, parent: headSha, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})` });
+    const commit = commitDir(out, { branch: BRANCH, parent: headSha, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})${left ? `; ${left} of ${asked} kept their minified names` : ""}` });
     log(`${BRANCH} ${version} named: ${commit.slice(0, 10)}`);
     named = adopt(out, commit);
   } finally {
