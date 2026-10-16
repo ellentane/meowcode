@@ -234,17 +234,75 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
     const want = byName.get(path.posix.basename(nrel));
     if (want && !taken.has(want)) { loc[nrel] = want; taken.add(want); }
   }
+  // A file whose location would be a bundler chunk name (a new file, or one an earlier release
+  // left with its chunk name) is named after what it exports: the export most of the tree
+  // imports, in kebab case (AgentTranscriptFetchError -> agent-transcript-fetch-error.js). One
+  // that exports nothing with a real name keeps the chunk name. A new file goes next to its
+  // closest relative: the old file most of its code came from, else the directory most of the
+  // files it imports and is imported by ended up in.
+  const CHUNK = /^chunk-[a-z0-9]{8}\.m?js$/;
+  const code = newRels.filter((r) => /\.m?js$/.test(r));
+  const uses = new Map(), near = new Map(); // rel -> Map(export -> importers); rel -> related files
+  const relate = (a, b) => { if (!near.has(a)) near.set(a, []); near.get(a).push(b); };
+  for (const rel of code) {
+    let text = ""; try { text = fs.readFileSync(path.join(newTree, rel), "utf8"); } catch {}
+    for (const m of text.matchAll(/^(?:import|export) \{([^}]*)\} from "(\.\.?\/[^"]+)"/gm)) {
+      const to = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2]));
+      if (!uses.has(to)) uses.set(to, new Map());
+      for (const part of m[1].split(",")) { const n = part.trim().split(/\s+as\s+/)[0]; if (n) uses.get(to).set(n, (uses.get(to).get(n) ?? 0) + 1); }
+    }
+    for (const to of signature(newTree, rel).files) { relate(rel, to); relate(to, rel); }
+  }
+  const exported = (rel) => {
+    let text = ""; try { text = fs.readFileSync(path.join(newTree, rel), "utf8"); } catch {}
+    const out = [...signature(newTree, rel).names];
+    for (const m of text.matchAll(/^export (?:async )?(?:function\*?|const|let|var|class) ([\w$]+)/gm)) out.push(m[1]);
+    return out;
+  };
+  const kebab = (n) => n.replace(/\d+$/, "").replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+    .replace(/[^A-Za-z0-9]+/g, "-").toLowerCase().split("-").filter(Boolean).slice(0, 6).join("-");
+  // too generic to name a file (a command module's `call`, a schema's `input`)
+  const GENERIC = new Set("default call run main init load handler handle render setup start stop create get set value values data config options meta name type id index module exports schema input output result state props context".split(" "));
+  const nameFor = (rel) => {
+    const u = uses.get(rel) ?? new Map();
+    const names = exported(rel).filter((n) => !GENERIC.has(n) && !/^[A-Za-z_$][\w$]{0,2}$/.test(n));
+    if (!names.length) return null;
+    const best = names.map((n, i) => [u.get(n) ?? 0, i, n]).sort((a, b) => b[0] - a[0] || a[1] - b[1])[0][2];
+    const k = kebab(best);
+    return k.length >= 3 ? k + path.posix.extname(rel) : null;
+  };
+  const unique = (dir, base) => {
+    const at = (b) => (dir ? `${dir}/${b}` : b);
+    let want = at(base);
+    for (let i = 2; taken.has(want); i++) want = at(base.replace(/(\.[a-z]+)$/, `-${i}$1`));
+    return want;
+  };
+  const renamed = [];
+  for (const rel of code) {
+    const l = loc[rel];
+    if (!l || !CHUNK.test(path.posix.basename(l))) continue;
+    const n = nameFor(rel);
+    if (!n) continue;
+    const dir = path.posix.dirname(l);
+    loc[rel] = unique(dir === "." ? "" : dir, n); taken.add(loc[rel]); renamed.push([l, loc[rel]]);
+  }
   const fresh = [];
   for (const nrel of newRels) {
     if (loc[nrel]) continue;
+    const isCode = /\.m?js$/.test(nrel);
     const f = matches.map((m) => m.files[nrel]).find((x) => x?.rel);
-    let dir = f ? path.posix.dirname(f.rel) : (/\.m?js$/.test(nrel) ? "new" : "assets");
+    let dir = f ? path.posix.dirname(f.rel) : null;
+    if (dir == null && isCode) {
+      const count = new Map();
+      for (const r of near.get(nrel) ?? []) { const d = loc[r] && path.posix.dirname(loc[r]); if (d && d !== "new") count.set(d, (count.get(d) ?? 0) + 1); }
+      dir = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? "new";
+    }
+    dir ??= "assets";
     if (dir === ".") dir = "";
-    let want = dir ? `${dir}/${path.posix.basename(nrel)}` : path.posix.basename(nrel);
-    if (taken.has(want)) want = want.replace(/(\.[a-z]+)$/, `-${path.posix.basename(nrel, path.posix.extname(nrel))}$1`);
-    loc[nrel] = want; taken.add(want); fresh.push([nrel, want]);
+    const base = (isCode && CHUNK.test(path.posix.basename(nrel)) && nameFor(nrel)) || path.posix.basename(nrel);
+    loc[nrel] = unique(dir, base); taken.add(loc[nrel]); fresh.push([nrel, loc[nrel]]);
   }
-  return { loc, fresh };
+  return { loc, fresh, renamed };
 }
 
 // llm: {model} also names, with name.js, the bindings carry-over leaves unnamed (only those: a
@@ -300,10 +358,11 @@ export async function carry(version, sources, { out = tree(version, "named"), ll
     const all = [];
     const walk = (d, rel = "") => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (e.name !== ".complete") all.push(r); } };
     walk(dir);
-    const { loc, fresh } = placement(matches, srcTrees, all, dir, idxN);
+    const { loc, fresh, renamed } = placement(matches, srcTrees, all, dir, idxN);
     const moves = Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b));
     writeJSON(path.join(work, "moves.json"), moves);
     writeJSON(path.join(work, "new-files.json"), fresh);
+    writeJSON(path.join(work, "renamed-chunks.json"), renamed);
     const movesFile = path.join(work, "moves.json");
     sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--check"], { env });
     await overFiles(path.join(DEMINIFY, "move.js"), [movesFile, "--refs"], dir, listModules(dir), { env });
@@ -311,7 +370,7 @@ export async function carry(version, sources, { out = tree(version, "named"), ll
     // where each upstream chunk went: the next release's matcher uses it to pair files whose
     // chunk name (a content hash) did not change
     writeJSON(path.join(dir, ".chunks.json"), Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b && /^chunk-/.test(path.posix.basename(a))).map(([a, b]) => [b, path.posix.basename(a)]).sort()));
-    log(`${version}: ${Object.keys(moves).length} files placed, ${fresh.length} new`);
+    log(`${version}: ${Object.keys(moves).length} files placed, ${fresh.length} new, ${renamed.length} chunk-named locations named after their exports`);
   });
 }
 
