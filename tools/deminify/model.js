@@ -26,6 +26,16 @@ await async of get set arguments eval undefined NaN Infinity globalThis construc
 
 export const isIdent = (s) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s) && !RESERVED.has(s);
 
+// Babel's scope.parent is a getter that walks the path up to the next scope on every read, and
+// the capture checks below read it millions of times on the multi-MB modules (it was half of
+// apply's time). Renames never change the tree's shape, so each scope's parent is read once.
+const parents = new WeakMap();
+const parentOf = (s) => {
+  let p = parents.get(s);
+  if (p === undefined) { p = s.parent ?? null; parents.set(s, p); }
+  return p;
+};
+
 // Identifier positions that are names of something other than a variable.
 function isNameOccurrence(path) {
   const { node, parent, key } = path;
@@ -115,7 +125,7 @@ export class ModuleModel {
   // Is scope `a` equal to or nested inside scope `s`? (s === null: global)
   static within(a, s) {
     if (s === null) return true;
-    for (let x = a; x; x = x.parent) if (x === s) return true;
+    for (let x = a; x; x = parentOf(x)) if (x === s) return true;
     return false;
   }
 
@@ -132,6 +142,9 @@ export class ModuleModel {
         for (const o of b.occ) if (ModuleModel.within(o.scope, Y)) return false;
       } else {
         // 3: Y outside S (ancestor, unrelated, or global); does any of its occurrences sit inside S?
+        // Every occurrence of a binding sits inside its own scope, so one in a scope unrelated to
+        // S (neither encloses the other) has none there.
+        if (Y && !ModuleModel.within(S, Y)) continue;
         for (const o of other.occ) if (ModuleModel.within(o.scope, S)) return false;
       }
     }
