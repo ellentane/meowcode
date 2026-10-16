@@ -98,3 +98,7 @@ saved `src/` edits, `state.json` (read by `/update` and the statusline), `update
   text; a runtime require from disk returns rendered HTML or a module object instead.
 - The TUI needs `Bun.ant.CellSegmenter`, which stock Bun lacks; `customize/added/src/cell-segmenter.js`
   supplies it.
+- Upstream's own Bun doubles as ripgrep, bfs, ugrep and apply-seccomp, and its code re-runs the
+  binary under those names. Stock Bun can't, so patch 34 takes upstream's non-native paths:
+  Glob and Grep tools, the system's `find`/`grep`, and ripgrep from PATH (`bun fork doctor`
+  checks that `rg` is installed).

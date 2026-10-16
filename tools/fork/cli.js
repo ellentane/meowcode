@@ -250,6 +250,9 @@ function cmdDoctor() {
     const v = sh(CURRENT, ["--version"], { allowFail: true, timeout: 30_000 }).stdout.trim();
     (v.includes(st.installed.id.split("-")[1]) ? ok : issues).push(`current binary reports ${JSON.stringify(v)}`);
   }
+  // the build runs ripgrep from PATH (stock Bun can't be it): Grep, Glob and file search need it
+  const rg = sh("sh", ["-c", "command -v rg"], { allowFail: true }).stdout.trim();
+  (rg ? ok : issues).push(rg ? `ripgrep ${rg}` : "ripgrep (rg) is not on PATH: Grep, Glob and @-file search won't work; install ripgrep");
   const du = sh("du", ["-sh", STORE], { allowFail: true }).stdout.split("\t")[0];
   ok.push(`store ${STORE}: ${du}`);
   for (const l of ok) console.log(`  ✓ ${l}`);
