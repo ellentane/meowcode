@@ -101,9 +101,52 @@ async function symbolIndex(dir, work, env) {
   fs.rmSync(parts, { recursive: true, force: true });
 }
 
-// where each new file goes: an old location goes to the new file holding most of the old file's
-// code (greedy, largest first); new files go next to their closest relative
-function placement(matches, sourceTrees, newRels, newTree, idxN) {
+// How a named tree's modules use each other: for each file, how many importers name each of its
+// top-level bindings (static imports and re-exports, through the file's export list).
+function importerWeights(root) {
+  const files = listModules(root);
+  const local = new Map(); // rel -> Map(exported name -> local name)
+  const uses = new Map(); // rel -> Map(exported name -> importers)
+  const parts = (list) => list.split(",").map((x) => x.trim().split(/\s+as\s+/)).filter(([a]) => a);
+  for (const rel of files) {
+    const text = fs.readFileSync(path.join(root, rel), "utf8");
+    const mine = new Map();
+    const use = (spec, names) => {
+      const to = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+      if (!uses.has(to)) uses.set(to, new Map());
+      for (const n of names) uses.get(to).set(n, (uses.get(to).get(n) ?? 0) + 1);
+    };
+    for (const m of text.matchAll(/^export \{([^}]*)\}(?:\s*from\s*"(\.\.?\/[^"]+)")?/gm)) {
+      if (m[2]) use(m[2], parts(m[1]).map(([a]) => a));
+      else for (const [a, b = a] of parts(m[1])) mine.set(b, a);
+    }
+    for (const m of text.matchAll(/^export (?:async )?(?:function\*?|const|let|var|class) ([\w$]+)/gm)) mine.set(m[1], m[1]);
+    for (const m of text.matchAll(/^import \{([^}]*)\} from "(\.\.?\/[^"]+)"/gm)) use(m[2], parts(m[1]).map(([a]) => a));
+    local.set(rel, mine);
+  }
+  const out = new Map(); // rel -> {byLocal: Map(local -> importers), total}
+  for (const [rel, mine] of local) {
+    const byLocal = new Map();
+    let total = 0;
+    for (const [exp, n] of uses.get(rel) ?? []) {
+      const l = mine.get(exp);
+      if (!l) continue;
+      byLocal.set(l, (byLocal.get(l) ?? 0) + n);
+      total += n;
+    }
+    out.set(rel, { byLocal, total });
+  }
+  return out;
+}
+
+// Where each new file goes. An old location goes to the new file that carries most of what made
+// it that file: its code, and what its importers used. Upstream sometimes splits a chunk (2.1.301
+// split React out of the file that held React and the clipboard code); the half with more bytes
+// is not the one hundreds of modules import, so importers count, in proportion to how many there
+// are (a file one module imports is placed by its code). Claims go by that score times the old
+// file's size: a split goes to the half that carries the file, a merge to its largest origin
+// (not to a small file it swallowed whole). New files go next to their closest relative.
+export function placement(matches, sourceTrees, newRels, newTree, idxN) {
   // import-only files of each source tree (their index has no statements)
   const oldEmptyByTree = sourceTrees.map((R, i) => {
     const rels = [];
@@ -112,12 +155,25 @@ function placement(matches, sourceTrees, newRels, newTree, idxN) {
     return [R, rels];
   });
   const loc = {}, taken = new Set();
-  matches.forEach((m) => {
+  matches.forEach((m, i) => {
+    const weights = importerWeights(sourceTrees[i]);
     const cand = [];
-    for (const [nrel, f] of Object.entries(m.files)) for (const [rrel, bytes, rsize] of f.rbytes ?? []) cand.push([bytes, bytes / (rsize || 1), nrel, rrel]);
-    cand.sort((a, b) => b[0] - a[0] || b[1] - a[1]);
-    for (const [bytes, share, nrel, rrel] of cand) {
-      if (loc[nrel] || taken.has(rrel) || share < 0.3) continue;
+    for (const [nrel, f] of Object.entries(m.files)) {
+      const used = new Map(); // old file -> importer uses of the top-level bindings this file took
+      for (const [, rrel, , , , name, top] of f.binds ?? []) {
+        const w = top ? weights.get(rrel)?.byLocal.get(name) : 0;
+        if (w) used.set(rrel, (used.get(rrel) ?? 0) + w);
+      }
+      for (const [rrel, bytes, rsize] of f.rbytes ?? []) {
+        const total = weights.get(rrel)?.total ?? 0;
+        const a = 0.5 * Math.min(1, total / 8);
+        const score = a * (total ? (used.get(rrel) ?? 0) / total : 0) + (1 - a) * (bytes / (rsize || 1));
+        cand.push([score * (rsize || 1), score, nrel, rrel]);
+      }
+    }
+    cand.sort((x, y) => y[0] - x[0] || y[1] - x[1]);
+    for (const [, score, nrel, rrel] of cand) {
+      if (loc[nrel] || taken.has(rrel) || score < 0.3) continue;
       loc[nrel] = rrel; taken.add(rrel);
     }
   });

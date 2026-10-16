@@ -8,7 +8,7 @@
 //    (unique-token anchors, then Myers inside the gaps).
 // 4. Every aligned bound token votes N binding -> R binding; bindings are
 //    assigned one to one, strongest votes first.
-// Output: {files: {nRel: {rel: rRel, cover, binds: [[nb, rRel, rb, votes, total]]}}, stats}
+// Output: {files: {nRel: {rel: rRel, cover, binds: [[nb, rRel, rb, votes, total, rName, rTop]]}}, stats}
 import fs from "node:fs";
 import path from "node:path";
 import { align, stats as alignStats } from "./align.js";
@@ -179,7 +179,8 @@ for (const f of N) {
     if (!a) continue;
     st.mapped++;
     if (a[1] / a[2] < 0.6) st.lowConf++;
-    binds.push([b, R[Math.floor(a[0] / SH)].rel, a[0] % SH, a[1], a[2]]);
+    const rf = R[Math.floor(a[0] / SH)], rb = a[0] % SH;
+    binds.push([b, rf.rel, rb, a[1], a[2], rf.binds[rb]?.[1], rf.binds[rb]?.[3]]);
   }
   for (const s of f.stmts) {
     st.stmts++; st.bytes += s.bytes;
