@@ -76,7 +76,8 @@ each); general files sit at the top of their directory.
 - Some files are very large (`meowcode-engine.js` 9 MB,
   `ui/screens/main-session.js` 3.8 MB): use Go to Symbol (Ctrl+Shift+O)
   rather than scrolling.
-- Don't format files: output must stay pure ASCII. Check edits with
-  `bun tools/deminify/check.js`, behaviour with `tools/deminify/verify.sh <name>`.
-- Moving files: write `{"old/path.js": "new/path.js"}` to a JSON file and run
-  `bun tools/deminify/move.js <file>`; it rewrites every reference.
+- Don't format files: output must stay pure ASCII. `bun fork check` runs the
+  brand and patch gate on src/, `bun fork dev` runs it from source.
+- src/ is generated: edits there don't survive an update (`bun fork diff`
+  shows them). Lasting changes go in `customize/`; file layout comes from the
+  `upstream` branch.
