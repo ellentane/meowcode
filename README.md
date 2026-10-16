@@ -39,11 +39,18 @@ Open sessions keep their binary; new sessions get the new one.
    copy is used when it matches the signed checksum; otherwise curl resumes until done.
 2. **names**: extract the modules, unminify, make every module specifier relative. Then name the
    code by matching it against the previous release's named tree (the head of the `upstream`
-   branch) and carrying names across; place files where the code they carry used to live. The
-   result is committed to `upstream`: one commit per release, pristine (no fork changes), so
+   branch) and carrying names across. Statements pair when their name-free shape is the same,
+   when they sit between paired neighbours, or, for large ones (a vendored library upgrade),
+   when their tokens are clearly most alike. Files go where the code they carry used to live:
+   a location goes to the new file holding most of the old file's code and of what its
+   importers used, so when upstream splits a chunk the path stays with the half that is really
+   it. A file with no old location is named after its most imported export
+   (`find-git-repository-root.js`), next to the code it belongs with. The result is committed
+   to `upstream`: one commit per release, pristine (no fork changes), so
    `git diff upstream~1 upstream` is the readable upstream changelog. Bindings nothing matched
    keep their minified names; `bun fork names` fills them in with an LLM in the background.
-   Every babel pass runs on all cores, largest modules first.
+   Every babel pass runs on all cores, largest modules first; a release carries in about a
+   minute and a half.
 3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and
    its assert. Gates: no brand terms left anywhere, every patch asserted, patched modules parse.
 4. **build**: one self-contained binary. Every file the code reads at runtime is embedded at the
