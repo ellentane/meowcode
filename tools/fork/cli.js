@@ -136,7 +136,8 @@ async function produce(version, { label }) {
   const id = `${version}-${forkHash(named.commit)}`;
   const bin = buildBin(id);
   const tree = at("work", id, "src");
-  if (!(fs.existsSync(bin) && readState().verified?.[id])) {
+  // a verified build is reused only with its tree (installing copies it to src/)
+  if (!(fs.existsSync(bin) && readState().verified?.[id] && fs.existsSync(tree))) {
     stage("customize", label);
     await customize(named.dir, tree);
     stage("build", label);
@@ -262,7 +263,9 @@ function cmdDoctor() {
 function cmdGc(args) {
   const apply = args.includes("--apply");
   const st = readState();
-  const keepIds = new Set([...(st.history ?? []).slice(-3), st.installed?.id].filter(Boolean));
+  // every build still in builds/ keeps its tree: installing it copies that tree to src/
+  const built = fs.existsSync(at("builds")) ? fs.readdirSync(at("builds")) : [];
+  const keepIds = new Set([...(st.history ?? []).slice(-3), st.installed?.id, ...built].filter(Boolean));
   const keepVersions = new Set([...keepIds].map((id) => id.split("-")[0]));
   const head = (() => { try { return git(["rev-parse", BRANCH]).slice(0, 12); } catch { return ""; } })();
   const headVersion = head && fs.existsSync(at("trees", `git-${head}`)) ? treeVersion(at("trees", `git-${head}`)) : null;
