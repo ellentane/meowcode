@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 
 const STORE = process.env.MEOWCODE_FORK_STORE ?? path.join(os.homedir(), ".local/share/meowcode/fork");
 const STATE = path.join(STORE, "state.json");
@@ -25,6 +25,7 @@ const ago = (iso) => { const s = Math.max(0, (Date.now() - Date.parse(iso)) / 10
 // this binary's build (defined at build time; absent when run from source)
 const RUNNING = typeof MEOWCODE_BUILD_ID === "string" ? MEOWCODE_BUILD_ID : null;
 
+// the CLI, awaited without blocking the TUI (a release check on a slow network can take seconds)
 function cli(st, args, { detached = false, timeout = 30_000 } = {}) {
   const script = st.repo && path.join(st.repo, "tools/fork/cli.js");
   if (!script || !fs.existsSync(script)) return { error: "the meowcode-src checkout (tools/fork) wasn't found; run `bun fork update` there once" };
@@ -35,11 +36,18 @@ function cli(st, args, { detached = false, timeout = 30_000 } = {}) {
     const log = fs.openSync(LOG, "a");
     fs.writeSync(log, `\n=== ${args.join(" ")} @ ${new Date().toISOString()}\n`);
     const child = spawn("bun", [script, ...args], { cwd: st.repo, detached: true, stdio: ["ignore", log, log], env });
+    fs.closeSync(log); // the child has its own copy
     child.unref();
     return { pid: child.pid };
   }
-  const r = spawnSync("bun", [script, ...args], { cwd: st.repo, encoding: "utf8", timeout, env });
-  return { status: r.status, out: (r.stdout || "").trim(), err: (r.stderr || "").trim() };
+  return new Promise((resolve) => {
+    const child = spawn("bun", [script, ...args], { cwd: st.repo, env, stdio: ["ignore", "pipe", "pipe"], timeout });
+    let out = "", err = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.stderr.on("data", (d) => { err += d; });
+    child.on("error", (e) => resolve({ status: 1, out: "", err: e.message }));
+    child.on("close", (status) => resolve({ status: status ?? 1, out: out.trim(), err: err.trim() }));
+  });
 }
 
 function status(st) {
@@ -70,7 +78,7 @@ export const call = async (args) => {
   let st = readState();
 
   if (sub === "check" || (sub === "status" && (!st.latest || Date.now() - Date.parse(st.latest.at) > DAY))) {
-    const r = cli(st, ["latest"], { timeout: 20_000 });
+    const r = await cli(st, ["latest"], { timeout: 20_000 });
     if (r.error) return text(r.error);
     if (r.status !== 0 && sub === "check") return text(`Couldn't reach the release channel. ${r.err.split("\n").pop() ?? ""}`.trim());
     st = readState();
@@ -83,7 +91,7 @@ export const call = async (args) => {
     return text("Updating in the background: fetch, build, verify, install. You'll get a notification; `/update` shows progress. Open sessions keep running; restart to switch.");
   }
   if (sub === "rollback") {
-    const r = cli(st, ["rollback"]);
+    const r = await cli(st, ["rollback"]);
     if (r.error) return text(r.error);
     return text(r.status === 0 ? `${r.out}\nRestart this session to use it.` : `Rollback failed: ${(r.err || r.out).split("\n").pop()}`);
   }
