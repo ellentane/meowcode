@@ -1,6 +1,9 @@
 // Build the cross-module symbol index.
 //
-//   bun index.js [srcDir] [out.json]
+//   bun index.js [srcDir] [out.json]                  whole tree, one process
+//   bun index.js --part <part-dir> <module...>         some modules (relative to DEMINIFY_SRC)
+//   bun index.js --merge <part-dir> [out.json]         parts -> the index (tools/fork runs the
+//                                                      parts on every core, then merges)
 //
 // For each module: its exports (exported name -> local binding), static
 // imports, re-exports, and every runtime load (import.meta.require / import())
@@ -12,13 +15,12 @@ import path from "node:path";
 import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, WORK, writeJSON } from "./lib.js";
 import { namespaceUse } from "./nsuse.js";
 
-const dir = path.resolve(process.argv[2] ?? SRC);
-const outFile = process.argv[3] ?? path.join(WORK, "index.json");
+const t0 = Date.now();
+const mode = ["--part", "--merge"].includes(process.argv[2]) ? process.argv[2] : null;
+const dir = mode ? SRC : path.resolve(process.argv[2] ?? SRC);
 const rel = (f) => path.relative(dir, f);
 
-const modules = {};
-const t0 = Date.now();
-for (const file of listModules(dir)) {
+function analyze(file) {
   const code = fs.readFileSync(file, "utf8");
   const ast = parseFile(code, file);
   const m = { size: code.length, exports: {}, imports: [], reexports: [], loads: [], topBindings: 0 };
@@ -69,7 +71,32 @@ for (const file of listModules(dir)) {
       m.loads.push({ from: src(arg.value), via: "import", names: u.names, opaque: u.opaque, use: u.kind, line: p.node.loc.start.line });
     },
   });
-  modules[rel(file)] = m;
+  return m;
+}
+
+if (mode === "--part") {
+  const [, , , partDir, ...mods] = process.argv;
+  const out = {};
+  for (const mod of mods) out[mod] = analyze(path.join(dir, mod));
+  writeJSON(path.join(partDir, `${process.pid}-${Math.random().toString(36).slice(2)}.json`), out);
+  process.exit(0);
+}
+const modules = {};
+let outFile;
+if (mode === "--merge") {
+  const partDir = process.argv[3];
+  outFile = process.argv[4] ?? path.join(WORK, "index.json");
+  const parts = {};
+  for (const f of fs.readdirSync(partDir)) Object.assign(parts, JSON.parse(fs.readFileSync(path.join(partDir, f), "utf8")));
+  // same key order as a whole-tree run (listModules order): the index is byte-identical
+  for (const file of listModules(dir)) {
+    const m = parts[rel(file)];
+    if (!m) throw new Error(`index part missing for ${rel(file)}`);
+    modules[rel(file)] = m;
+  }
+} else {
+  outFile = process.argv[3] ?? path.join(WORK, "index.json");
+  for (const file of listModules(dir)) modules[rel(file)] = analyze(file);
 }
 
 // Consistency: every statically imported / runtime-read name must exist.

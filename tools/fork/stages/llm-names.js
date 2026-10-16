@@ -19,8 +19,8 @@ const opt = (args, k) => { const i = args.indexOf(`--${k}`); return i < 0 ? null
 
 // bindings the names files leave without a name (the idx of the pristine tree lists them all);
 // modules with a direct eval are skipped: their bindings can never be renamed
-function unnamed(version, work) {
-  const tree = pristine(version), idx = indexOf(tree);
+async function unnamed(version, work) {
+  const tree = await pristine(version), idx = await indexOf(tree);
   let n = 0;
   const walk = (d, rel = "") => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -42,15 +42,17 @@ function unnamed(version, work) {
 
 export async function nameRest(args) {
   const model = opt(args, "model") ?? process.env.MEOWCODE_NAMES_MODEL ?? "claude:claude-haiku-5-5";
-  const head = commitTree(BRANCH);
+  const head = await commitTree(BRANCH);
   const rel = readJSON(path.join(head, ".release.json"), {});
   const version = rel.version;
   const from = (opt(args, "from")?.split(",") ?? rel.sources ?? []).filter(Boolean);
   if (!version || !from.length) throw new Error(`${BRANCH} head doesn't record the commits it was carried from; pass --from <commit>[,<commit>]`);
   const out = at("trees", version, `named-llm-${Date.now()}`);
   try {
-    carry(version, from.map((c) => commitTree(c)), { out, llm: { model } });
-    const left = unnamed(version, `${out}.meta`);
+    const sources = [];
+    for (const c of from) sources.push(await commitTree(c));
+    await carry(version, sources, { out, llm: { model } });
+    const left = await unnamed(version, `${out}.meta`);
     if (left) throw new Error(`${left} binding(s) still unnamed (failed windows are listed above); rerun to retry, answers so far are cached`);
     fs.writeFileSync(path.join(out, ".release.json"), JSON.stringify({ ...rel, sources: from, named: { model, at: new Date().toISOString() } }) + "\n");
     const commit = commitDir(out, { branch: BRANCH, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})` });

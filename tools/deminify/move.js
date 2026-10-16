@@ -1,6 +1,11 @@
 // Move files inside src/ and fix every reference.
 //
-//   bun move.js <moves.json>      {"old/rel/path.js": "new/rel/path.js", ...}
+//   bun move.js <moves.json>                   {"old/rel/path.js": "new/rel/path.js", ...}
+//   bun move.js <moves.json> --check           only validate the moves
+//   bun move.js <moves.json> --refs <mod...>   only rewrite the references in these modules
+//   bun move.js <moves.json> --rename          only move the files (after every --refs)
+//
+// tools/fork checks, rewrites references on every core, then renames.
 //
 // References to program files are absolute path strings (`<src>/<rel>` inside
 // a quote) or, in a few hand-written files, relative import specifiers. Both
@@ -11,14 +16,19 @@ import path from "node:path";
 import { listModules, parseFile, traverse, isImportMetaRequire, SRC, readJSON } from "./lib.js";
 
 const moves = readJSON(path.resolve(process.argv[2]));
-for (const [a, b] of Object.entries(moves)) {
-  if (!fs.existsSync(path.join(SRC, a))) throw new Error(`missing: ${a}`);
-  if (a !== b && fs.existsSync(path.join(SRC, b)) && !moves[b]) throw new Error(`target exists: ${b}`);
+const mode = process.argv[3] ?? null;
+if (mode !== "--refs") {
+  for (const [a, b] of Object.entries(moves)) {
+    if (!fs.existsSync(path.join(SRC, a))) throw new Error(`missing: ${a}`);
+    if (a !== b && fs.existsSync(path.join(SRC, b)) && !moves[b]) throw new Error(`target exists: ${b}`);
+  }
+  const targets = Object.values(moves);
+  if (new Set(targets).size !== targets.length) throw new Error("two files moved to the same path");
+  if (mode === "--check") process.exit(0);
 }
-const targets = Object.values(moves);
-if (new Set(targets).size !== targets.length) throw new Error("two files moved to the same path");
 
-const program = [...new Set([...listModules(), ...["audio-capture.js", "clipboard-napi.js"].map((f) => path.join(SRC, f)).filter((f) => fs.existsSync(f))])];
+const program = mode === "--refs" ? process.argv.slice(4).map((m) => path.join(SRC, m))
+  : mode === "--rename" ? [] : [...new Set([...listModules(), ...["audio-capture.js", "clipboard-napi.js"].map((f) => path.join(SRC, f)).filter((f) => fs.existsSync(f))])];
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const keys = Object.keys(moves).sort((a, b) => b.length - a.length);
 // absolute references: the checkout path (old trees) or upstream's canonical /$bunfs/root (normalized)
@@ -51,6 +61,7 @@ for (const f of program) {
   }
   if (out !== code) fs.writeFileSync(f, out);
 }
+if (mode === "--refs") process.exit(0);
 // two-phase rename so swaps and chains work
 const tmp = {};
 for (const [a, b] of Object.entries(moves)) {
@@ -68,4 +79,4 @@ const prune = (d) => {
   if (d !== SRC && !fs.readdirSync(d).length) fs.rmdirSync(d);
 };
 prune(SRC);
-console.log(`move: ${Object.keys(moves).length} files, ${abs} absolute and ${rel} relative references rewritten`);
+console.log(`move: ${Object.keys(moves).length} files${mode ? "" : `, ${abs} absolute and ${rel} relative references rewritten`}`);

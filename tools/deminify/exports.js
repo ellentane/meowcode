@@ -2,7 +2,10 @@
 // name and respell it everywhere it is used: import specifiers, and the
 // member reads / destructuring keys of runtime-loaded namespaces.
 //
-//   bun exports.js            whole tree, one process; edits text in place
+//   bun exports.js                    whole tree, one process; edits text in place
+//   bun exports.js --plan             only decide the renames (work/export-renames.json)
+//   bun exports.js --files <mod...>   only edit these modules, by that plan (tools/fork runs
+//                                     the plan once, then the edits on every core)
 //
 // Exports of modules reached by an opaque runtime load (namespace escapes
 // where we cannot follow it, e.g. `load: () => import(x)` command thunks)
@@ -13,34 +16,44 @@ import path from "node:path";
 import { listModules, parseFile, traverse, resolveSpec, isImportMetaRequire, SRC, WORK, readJSON, writeJSON, assertIndexFresh } from "./lib.js";
 import { namespaceUse } from "./nsuse.js";
 
-const index = readJSON(path.join(WORK, "index.json"));
-assertIndexFresh(index);
-const M = index.modules;
+const mode = ["--plan", "--files"].includes(process.argv[2]) ? process.argv[2] : null;
+const PLAN = path.join(WORK, "export-renames.json");
 
-const pinned = new Set();
-for (const m of Object.values(M)) for (const l of m.loads) if (l.opaque && l.from && M[l.from]) pinned.add(l.from);
-
-// module -> Map(oldExportName -> newExportName)
-const renames = {};
-let nRen = 0, nPinned = 0;
-for (const [mod, m] of Object.entries(M)) {
-  const map = new Map();
-  const used = new Set(Object.keys(m.exports));
-  for (const [exp, local] of Object.entries(m.exports)) {
-    if (exp === "default" || !local || exp === local) continue;
-    if (pinned.has(mod)) { nPinned++; continue; }
-    if (used.has(local)) continue; // would clash with another export name
-    used.delete(exp);
-    used.add(local);
-    map.set(exp, local);
-    nRen++;
+// module -> Map(oldExportName -> newExportName), from the index
+function plan() {
+  const index = readJSON(path.join(WORK, "index.json"));
+  assertIndexFresh(index);
+  const M = index.modules;
+  const pinned = new Set();
+  for (const m of Object.values(M)) for (const l of m.loads) if (l.opaque && l.from && M[l.from]) pinned.add(l.from);
+  const renames = {};
+  let nRen = 0, nPinned = 0;
+  for (const [mod, m] of Object.entries(M)) {
+    const map = new Map();
+    const used = new Set(Object.keys(m.exports));
+    for (const [exp, local] of Object.entries(m.exports)) {
+      if (exp === "default" || !local || exp === local) continue;
+      if (pinned.has(mod)) { nPinned++; continue; }
+      if (used.has(local)) continue; // would clash with another export name
+      used.delete(exp);
+      used.add(local);
+      map.set(exp, local);
+      nRen++;
+    }
+    if (map.size) renames[mod] = map;
   }
-  if (map.size) renames[mod] = map;
+  writeJSON(PLAN, Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, Object.fromEntries(v)])));
+  console.log(`exports: ${nRen} exports to rename (${nPinned} kept: opaque loads)`);
+  return renames;
 }
-writeJSON(path.join(WORK, "export-renames.json"), Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, Object.fromEntries(v)])));
+
+const renames = mode === "--files"
+  ? Object.fromEntries(Object.entries(readJSON(PLAN)).map(([mod, map]) => [mod, new Map(Object.entries(map))]))
+  : plan();
+if (mode === "--plan") process.exit(0);
 
 let files = 0, edits = 0;
-for (const file of listModules()) {
+for (const file of mode === "--files" ? process.argv.slice(3).map((m) => path.join(SRC, m)) : listModules()) {
   const mod = path.relative(SRC, file);
   const code = fs.readFileSync(file, "utf8");
   if (!/export|import/.test(code)) continue;
@@ -101,4 +114,4 @@ for (const file of listModules()) {
   files++;
   edits += uniq.length;
 }
-console.log(`exports: ${nRen} exports renamed (${nPinned} kept: opaque loads), ${edits} edits in ${files} files`);
+if (!mode) console.log(`exports: ${edits} edits in ${files} files`);

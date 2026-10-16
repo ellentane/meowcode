@@ -25,11 +25,11 @@ function copyTree(from, to) {
   if (sh("cp", ["-a", "--reflink=auto", from, to], { allowFail: true }).status !== 0) fs.cpSync(from, to, { recursive: true });
 }
 // build into <dir>.tmp and rename: a cached tree is either complete or absent
-function cached(dir, make) {
+async function cached(dir, make) {
   if (fs.existsSync(path.join(dir, ".complete"))) return dir;
   const tmp = `${dir}.tmp`;
   fs.rmSync(tmp, { recursive: true, force: true });
-  make(tmp);
+  await make(tmp);
   fs.writeFileSync(path.join(tmp, ".complete"), new Date().toISOString() + "\n");
   fs.rmSync(dir, { recursive: true, force: true });
   fs.renameSync(tmp, dir);
@@ -43,19 +43,19 @@ export function releaseBinary(version) {
 }
 
 export function pristine(version) {
-  return cached(tree(version, "pristine"), (dir) => {
+  return cached(tree(version, "pristine"), async (dir) => {
     log(`extract ${version}`);
     sh("python3", [path.join(HERE, "extract.py"), releaseBinary(version), dir]);
     const mods = listModules(dir);
     log(`unminify ${mods.length} modules`);
-    overFiles(path.join(DEMINIFY, "unminify.js"), [], dir, mods);
+    await overFiles(path.join(DEMINIFY, "unminify.js"), [], dir, mods);
     const n = normalize(dir, BUNFS);
     log(`normalize: ${n.specifiers} specifiers relative, ${n.textAssets} text assets, ${n.addons} addons`);
   });
 }
 
 // a committed tree (old trees carry an absolute checkout path where /$bunfs/root belongs)
-export function commitTree(ref) {
+export async function commitTree(ref) {
   const sha = git(["rev-parse", `${ref}^{commit}`]);
   return cached(tree(`git-${sha.slice(0, 12)}`), (dir) => {
     fs.mkdirSync(dir, { recursive: true });
@@ -67,16 +67,27 @@ export function commitTree(ref) {
 }
 
 // idx of a tree, cached next to it (keyed by the tree's own completion stamp)
-export function indexOf(dir) {
+export async function indexOf(dir) {
   const out = `${dir}.idx`;
   // keyed by the tree and by the indexer itself: a changed idx.js must not reuse old indexes
   const stamp = fs.readFileSync(path.join(dir, ".complete"), "utf8") + Bun.hash(fs.readFileSync(path.join(NAMES, "idx.js"))).toString(36);
   if (fs.existsSync(path.join(out, ".complete")) && fs.readFileSync(path.join(out, ".complete"), "utf8") === stamp) return out;
   fs.rmSync(out, { recursive: true, force: true });
   log(`index ${path.relative(STORE, dir)}`);
-  overFiles(path.join(NAMES, "idx.js"), [dir, out], dir, listModules(dir));
+  await overFiles(path.join(NAMES, "idx.js"), [dir, out], dir, listModules(dir));
   fs.writeFileSync(path.join(out, ".complete"), stamp);
   return out;
+}
+
+// tools/deminify/index.js (the cross-module index apply and exports read), its per-module part
+// on every core
+async function symbolIndex(dir, work, env) {
+  const parts = path.join(work, "index-parts");
+  fs.rmSync(parts, { recursive: true, force: true });
+  fs.mkdirSync(parts, { recursive: true });
+  await overFiles(path.join(DEMINIFY, "index.js"), ["--part", parts], dir, listModules(dir), { env });
+  sh("bun", [path.join(DEMINIFY, "index.js"), "--merge", parts], { env });
+  fs.rmSync(parts, { recursive: true, force: true });
 }
 
 // where each new file goes: an old location goes to the new file holding most of the old file's
@@ -155,42 +166,47 @@ function placement(matches, sourceTrees, newRels, newTree, idxN) {
 
 // llm: {model} also names, with name.js, the bindings carry-over leaves unnamed (only those: a
 // rerun of the same carry reproduces exactly that set). Answers are cached in the store.
-export function carry(version, sources, { out = tree(version, "named"), llm = null } = {}) {
-  const N = pristine(version);
-  const srcTrees = sources.map((s) => (fs.existsSync(s) ? s : commitTree(s)));
-  return cached(out, (dir) => {
+export async function carry(version, sources, { out = tree(version, "named"), llm = null } = {}) {
+  const N = await pristine(version);
+  const srcTrees = [];
+  for (const s of sources) srcTrees.push(fs.existsSync(s) ? s : await commitTree(s));
+  return cached(out, async (dir) => {
     const work = `${out}.meta`;
     fs.rmSync(work, { recursive: true, force: true });
     fs.mkdirSync(work, { recursive: true });
     copyTree(N, dir);
     fs.rmSync(path.join(dir, ".complete"), { force: true });
-    const idxN = indexOf(N);
+    const idxN = await indexOf(N);
     const matches = [];
-    srcTrees.forEach((R, i) => {
-      const idxR = indexOf(R);
+    for (const [i, R] of srcTrees.entries()) {
+      const idxR = await indexOf(R);
       log(`match ${version} against ${path.relative(STORE, R)}`);
       const mf = path.join(work, `match-${i}.json`);
       sh("bun", [path.join(NAMES, "match.js"), idxR, idxN, mf, path.join(R, ".chunks.json")], { inherit: true });
       matches.push({ file: mf, idx: idxR, ...readJSON(mf) });
-    });
+    }
     log("transfer names");
     sh("bun", [path.join(NAMES, "transfer.js"), idxN, path.join(work, "names"), path.join(work, "transfer.json"),
       ...matches.map((m) => `${m.file}=${m.idx}`)], { inherit: true });
     const env = { DEMINIFY_SRC: dir, DEMINIFY_WORK: work, INDEX_CHECKED: "1", DEMINIFY_LLM_CACHE: path.join(STORE, "llm-cache") };
-    sh("bun", [path.join(DEMINIFY, "index.js"), dir], { env });
+    log("symbol index");
+    await symbolIndex(dir, work, env);
     if (llm) {
       log(`name what carry-over left unnamed (${llm.model})`);
       const r = sh("bun", [path.join(DEMINIFY, "name.js"), "--model-t", llm.model, "--model-l", llm.model, "--concurrency", "8", "--max", "12"], { env, allowFail: true, inherit: true });
       if (r.status !== 0) throw new Error(`name.js failed (exit ${r.status})`);
     }
-    log("apply names");
     const mods = listModules(dir).filter((m) => fs.existsSync(path.join(work, "names", m.replaceAll("/", "__") + ".json")));
-    overFiles(path.join(NAMES, "publish.js"), [], dir, mods, { env });
+    log("publish module-level names");
+    await overFiles(path.join(NAMES, "publish.js"), [], dir, mods, { env });
+    log("apply names");
     const failures = [];
-    overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
+    await overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
     if (failures.length) throw new Error(`apply failed for ${failures.length} module(s):\n${failures.slice(0, 5).join("\n")}`);
-    sh("bun", [path.join(DEMINIFY, "index.js"), dir], { env });
-    sh("bun", [path.join(DEMINIFY, "exports.js")], { env, inherit: true });
+    log("rename exports");
+    await symbolIndex(dir, work, env);
+    sh("bun", [path.join(DEMINIFY, "exports.js"), "--plan"], { env, inherit: true });
+    await overFiles(path.join(DEMINIFY, "exports.js"), ["--files"], dir, listModules(dir), { env });
     log("layout");
     const all = [];
     const walk = (d, rel = "") => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (e.name !== ".complete") all.push(r); } };
@@ -199,7 +215,10 @@ export function carry(version, sources, { out = tree(version, "named"), llm = nu
     const moves = Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b));
     writeJSON(path.join(work, "moves.json"), moves);
     writeJSON(path.join(work, "new-files.json"), fresh);
-    sh("bun", [path.join(DEMINIFY, "move.js"), path.join(work, "moves.json")], { env, inherit: true });
+    const movesFile = path.join(work, "moves.json");
+    sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--check"], { env });
+    await overFiles(path.join(DEMINIFY, "move.js"), [movesFile, "--refs"], dir, listModules(dir), { env });
+    sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--rename"], { env, inherit: true });
     // where each upstream chunk went: the next release's matcher uses it to pair files whose
     // chunk name (a content hash) did not change
     writeJSON(path.join(dir, ".chunks.json"), Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b && /^chunk-/.test(path.posix.basename(a))).map(([a, b]) => [b, path.posix.basename(a)]).sort()));
@@ -209,8 +228,8 @@ export function carry(version, sources, { out = tree(version, "named"), llm = nu
 
 if (import.meta.main) {
   const [cmd, version, ...rest] = process.argv.slice(2);
-  if (cmd === "pristine") console.log(pristine(version));
-  else if (cmd === "tree") console.log(commitTree(version));
-  else if (cmd === "carry") console.log(carry(version, rest));
+  if (cmd === "pristine") console.log(await pristine(version));
+  else if (cmd === "tree") console.log(await commitTree(version));
+  else if (cmd === "carry") console.log(await carry(version, rest));
   else { console.error("usage: names.js pristine <v> | tree <ref> | carry <v> <source>..."); process.exit(2); }
 }

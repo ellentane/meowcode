@@ -42,6 +42,7 @@ Open sessions keep their binary; new sessions get the new one.
    result is committed to `upstream`: one commit per release, pristine (no fork changes), so
    `git diff upstream~1 upstream` is the readable upstream changelog. Bindings nothing matched
    keep their minified names; `bun fork names` fills them in with an LLM in the background.
+   Every babel pass runs on all cores, largest modules first.
 3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and
    its assert. Gates: no brand terms left anywhere, every patch asserted, patched modules parse.
 4. **build**: one self-contained binary. Every file the code reads at runtime is embedded at the

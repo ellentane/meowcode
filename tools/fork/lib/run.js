@@ -1,5 +1,6 @@
 // Process helpers shared by the stages.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -25,21 +26,37 @@ export function sh(cmd, args, opts = {}) {
 }
 export const git = (args, opts = {}) => sh("git", args, opts).stdout.trim();
 
-// Run `bun <script> ...pre <files...>` over many files in parallel batches: small files 40 per
-// process, big ones alone (the babel passes are memory-hungry on the multi-MB modules).
-export function overFiles(script, pre, root, rels, opts = {}) {
-  const sized = rels.map((r) => [fs.statSync(path.join(root, r)).size, r]);
-  const small = sized.filter(([s]) => s < 1_500_000).map(([, r]) => r), big = sized.filter(([s]) => s >= 1_500_000).map(([, r]) => r);
-  let failed = 0;
-  const xargs = (list, n, p, smol) => {
-    if (!list.length) return;
-    const r = sh("sh", ["-c", `xargs -0 -P ${p} -n ${n} bun ${smol ? "--smol " : ""}"$0" "$@"`, script, ...pre],
-      { input: Buffer.from(list.join("\0")), cwd: opts.cwd ?? root, env: opts.env, allowFail: true });
-    if (r.status !== 0) { failed++; if (opts.onError) opts.onError(r); }
-  };
-  xargs(small, 40, 14, true);
-  xargs(big, 1, 3, false);
-  if (failed && !opts.allowFail) throw new Error(`${path.basename(script)} failed on some files`);
+// Run `bun <script> ...pre <files...>` over many files on every core: small files 40 per process,
+// big ones alone and at most 3 at a time (the babel passes are memory-hungry on the multi-MB
+// modules). Largest work starts first, so a big module never runs alone at the end.
+const BIG = 1_500_000;
+export async function overFiles(script, pre, root, rels, opts = {}) {
+  const sized = rels.map((r) => [fs.statSync(path.join(root, r)).size, r]).sort((a, b) => b[0] - a[0]);
+  const queue = sized.filter(([s]) => s >= BIG).map(([, r]) => ({ files: [r], big: true }));
+  const small = sized.filter(([s]) => s < BIG).map(([, r]) => r);
+  for (let i = 0; i < small.length; i += 40) queue.push({ files: small.slice(i, i + 40), big: false });
+  const slots = Math.max(2, os.availableParallelism());
+  let running = 0, bigRunning = 0, failed = 0, firstError = "";
+  const env = { ...process.env, NODE_PATH, ...opts.env };
+  await new Promise((done, fail) => {
+    const next = () => {
+      if (!queue.length && !running) return done();
+      while (running < slots && queue.length) {
+        const i = queue.findIndex((b) => !b.big || bigRunning < 3);
+        if (i < 0) break;
+        const [b] = queue.splice(i, 1);
+        running++; if (b.big) bigRunning++;
+        const child = Bun.spawn(["bun", ...(b.big ? [] : ["--smol"]), script, ...pre, ...b.files], { cwd: opts.cwd ?? root, env, stdout: "pipe", stderr: "pipe" });
+        Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]).then(([stdout, stderr, status]) => {
+          running--; if (b.big) bigRunning--;
+          if (status !== 0) { failed++; firstError ||= (stderr || stdout).trim().split("\n").slice(-8).join("\n"); opts.onError?.({ status, stdout, stderr }); }
+          next();
+        }, fail);
+      }
+    };
+    next();
+  });
+  if (failed && !opts.allowFail) throw new Error(`${path.basename(script)} failed on ${failed} batch(es)${firstError ? `:\n${firstError}` : ""}`);
   return failed;
 }
 

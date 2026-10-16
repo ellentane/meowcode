@@ -121,12 +121,12 @@ function syncSrc(tree) {
 // The named tree for `version`: the upstream branch head if it already holds that release,
 // else carried from it and committed as the branch's next commit.
 async function namedTree(version) {
-  const head = commitTree(BRANCH);
+  const head = await commitTree(BRANCH);
   const have = treeVersion(head);
   if (have === version) return { dir: head, commit: git(["rev-parse", BRANCH]), carried: false };
   if (have && cmp(version, have) < 0) throw new Error(`${BRANCH} is at ${have}, newer than ${version}`);
   const source = git(["rev-parse", BRANCH]);
-  const dir = carry(version, [head]);
+  const dir = await carry(version, [head]);
   // the sources make the carry reproducible: `bun fork names` reruns it with naming added
   fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have, sources: [source] }) + "\n");
   const commit = commitDir(dir, { branch: BRANCH, message: `upstream ${version}: pristine release, names carried from ${have}` });
@@ -198,7 +198,7 @@ async function cmdUpdate(args) {
 
 async function cmdBuild() {
   lockRun();
-  const version = treeVersion(commitTree(BRANCH));
+  const version = treeVersion(await commitTree(BRANCH));
   const r = await produce(version, { label: `build ${version}` });
   console.log(`verified ${r.id}: ${r.bin}\n  install it with: bun fork update ${version} --force`);
 }
