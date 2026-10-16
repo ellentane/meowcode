@@ -20,7 +20,7 @@ import { STORE, HOME, CURRENT, at } from "./lib/store.js";
 import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
 import { latest, fetchRelease } from "./stages/fetch.js";
-import { carry, commitTree } from "./stages/names.js";
+import { carry, commitTree, adopt } from "./stages/names.js";
 import { customize, checkTree } from "./stages/customize.js";
 import { build } from "./stages/build.js";
 import { verify } from "./stages/verify.js";
@@ -126,7 +126,7 @@ async function namedTree(version) {
   fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have, sources: [source] }) + "\n");
   const commit = commitDir(dir, { branch: BRANCH, parent: source, message: `upstream ${version}: pristine release, names carried from ${have}` });
   log(`${BRANCH} ${version} committed: ${commit.slice(0, 10)}`);
-  return { dir, commit, carried: true };
+  return { dir: adopt(dir, commit), commit, carried: true };
 }
 
 async function produce(version, { label }) {
@@ -264,6 +264,7 @@ function cmdGc(args) {
   const keepIds = new Set([...(st.history ?? []).slice(-3), st.installed?.id].filter(Boolean));
   const keepVersions = new Set([...keepIds].map((id) => id.split("-")[0]));
   const head = (() => { try { return git(["rev-parse", BRANCH]).slice(0, 12); } catch { return ""; } })();
+  const headVersion = head && fs.existsSync(at("trees", `git-${head}`)) ? treeVersion(at("trees", `git-${head}`)) : null;
   const cand = [];
   const consider = (p, why) => { if (fs.existsSync(p)) cand.push([p, why]); };
   for (const id of fs.existsSync(at("work")) ? fs.readdirSync(at("work")) : []) if (!keepIds.has(id)) consider(at("work", id), "work tree of a build no longer kept");
@@ -271,6 +272,13 @@ function cmdGc(args) {
     if (t.startsWith("git-") && !t.startsWith(`git-${head}`) && !t.endsWith(".idx")) consider(at("trees", t), "named tree of an old upstream commit");
     if (t.startsWith("git-") && t.endsWith(".idx") && !t.startsWith(`git-${head}`)) consider(at("trees", t), "index of an old upstream commit");
     if (/^\d+\.\d+\.\d+$/.test(t) && !keepVersions.has(t)) consider(at("trees", t), "trees of a release not installed");
+    else if (/^\d+\.\d+\.\d+$/.test(t)) {
+      // a carried tree is adopted as its commit's tree once committed; older runs left copies
+      for (const d of fs.readdirSync(at("trees", t))) {
+        if (d.endsWith(".meta") || d.endsWith(".tmp")) consider(at("trees", t, d), "scratch of a finished carry");
+        else if (/^named/.test(d) && headVersion && cmp(t, headVersion) <= 0) consider(at("trees", t, d), `a named tree ${BRANCH} already holds`);
+      }
+    }
   }
   for (const v of fs.existsSync(at("releases")) ? fs.readdirSync(at("releases")) : []) if (!keepVersions.has(v) && v !== st.latest?.version) consider(at("releases", v), "release binary not needed");
   consider(path.join(HOME, "upstream"), "the old pipeline's store (tools/upstream), incl. its worktree");

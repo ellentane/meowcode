@@ -66,6 +66,17 @@ export async function commitTree(ref) {
   });
 }
 
+// a carried tree just committed as `commit` becomes that commit's cached tree (what commitTree
+// would extract from git), and its scratch goes: nothing is stored twice
+export function adopt(dir, commit) {
+  const to = tree(`git-${commit.slice(0, 12)}`);
+  fs.rmSync(`${dir}.meta`, { recursive: true, force: true });
+  if (fs.existsSync(path.join(to, ".complete"))) { fs.rmSync(dir, { recursive: true, force: true }); return to; }
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.renameSync(dir, to);
+  return to;
+}
+
 // idx of a tree, cached next to it (keyed by the tree's own completion stamp)
 export async function indexOf(dir) {
   const out = `${dir}.idx`;

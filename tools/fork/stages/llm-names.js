@@ -15,7 +15,7 @@ import { git, log, readJSON, sh, REPO } from "../lib/run.js";
 import { at } from "../lib/store.js";
 import { commitDir } from "../lib/git.js";
 import { claimRun, releaseRun, updateState } from "../lib/state.js";
-import { carry, commitTree, pristine, indexOf } from "./names.js";
+import { carry, commitTree, pristine, indexOf, adopt } from "./names.js";
 
 const BRANCH = "upstream";
 const opt = (args, k) => { const i = args.indexOf(`--${k}`); return i < 0 ? null : args[i + 1]; };
@@ -54,6 +54,7 @@ export async function nameRest(args) {
   if (!version || !from.length) throw new Error(`${BRANCH} head doesn't record the commits it was carried from; pass --from <commit>[,<commit>]`);
   updateState((s) => ({ run: { ...s.run, label: `names ${version}`, stageAt: new Date().toISOString() } }));
   const out = at("trees", version, `named-llm-${Date.now()}`);
+  let named = null;
   try {
     const sources = [];
     for (const c of from) sources.push(await commitTree(c));
@@ -63,10 +64,13 @@ export async function nameRest(args) {
     fs.writeFileSync(path.join(out, ".release.json"), JSON.stringify({ ...rel, sources: from, named: { model, at: new Date().toISOString() } }) + "\n");
     const commit = commitDir(out, { branch: BRANCH, parent: headSha, message: `upstream ${version}: name the bindings carry-over left unnamed (${model})` });
     log(`${BRANCH} ${version} named: ${commit.slice(0, 10)}`);
+    named = adopt(out, commit);
   } finally {
-    fs.rmSync(`${out}.meta`, { recursive: true, force: true });
-    fs.rmSync(out, { recursive: true, force: true }); // committed: the branch has it now
+    if (!named) { fs.rmSync(`${out}.meta`, { recursive: true, force: true }); fs.rmSync(out, { recursive: true, force: true }); }
   }
+  // the next release is matched against this tree: index it now, at this pass's idle priority,
+  // instead of during that update
+  await indexOf(named);
   releaseRun();
   // the new names change the build; install it like any update
   const r = sh("bun", [path.join(REPO, "tools/fork/cli.js"), "update", version, "--notify"], { inherit: true, allowFail: true });
