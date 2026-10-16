@@ -197,6 +197,24 @@ async function askWindows(mod, stage, windows, info, mk, model) {
   return result;
 }
 
+// All targets of one stage. The validator accepts a window whose answer names 90% of its targets,
+// and that answer is cached under the window's prompt, so asking the same window again changes
+// nothing: whatever is left is asked again in new windows of only those targets (new prompts,
+// fresh answers), up to three asks in all.
+async function askAll(mod, stage, model, targets, info, mk, modelName, winSize, maxTargets) {
+  const got = new Map();
+  let todo = targets, failed = 0;
+  for (let round = 0; round < 3 && todo.length; round++) {
+    const res = await askWindows(mod, round ? `${stage}+${round}` : stage, buildWindows(model, todo, winSize, maxTargets), info, mk, modelName);
+    for (const [k, v] of res) got.set(k, v);
+    failed += res.failed ?? 0;
+    if (res.failed) break;
+    todo = todo.filter((t) => !got.has(t.ph));
+  }
+  got.failed = failed;
+  return got;
+}
+
 // Module with every import renamed to its dependency's final export name.
 function modelWithImports(mod, renameTop) {
   const code = fs.readFileSync(path.join(SRC, mod), "utf8");
@@ -222,8 +240,7 @@ async function stageT(mod) {
     info.set(ph, kindOf(b) + (exp.has(b.orig) ? `, exported (module has ${users} importers)` : ""));
   }
   if (targets.length) {
-    const wins = buildWindows(model, targets, WIN_T, MAX_T);
-    const got = await askWindows(mod, "T", wins, info, promptT, MODEL_T);
+    const got = await askAll(mod, "T", model, targets, info, promptT, MODEL_T, WIN_T, MAX_T);
     for (const { b, ph } of targets) if (got.has(ph)) names[mod].top[b.orig] = got.get(ph);
     if (got.failed) { save(mod); throw new Error(`${got.failed} window(s) failed; module stays pending`); }
   }
@@ -274,8 +291,7 @@ async function stageN(mod) {
     info.set(ph, "local " + kindOf(b));
   }
   if (targets.length) {
-    const wins = buildWindows(model, targets, WIN_N, MAX_N);
-    const got = await askWindows(mod, "N", wins, info, promptN, MODEL_T);
+    const got = await askAll(mod, "N", model, targets, info, promptN, MODEL_T, WIN_N, MAX_N);
     for (const { b, ph, top } of targets) {
       if (!got.has(ph)) continue;
       if (top) names[mod].top[b.orig] = got.get(ph);
@@ -304,8 +320,7 @@ async function stageL(mod) {
     info.set(ph, kindOf(b));
   }
   if (targets.length) {
-    const wins = buildWindows(model, targets, WIN_L, MAX_L);
-    const got = await askWindows(mod, "L", wins, info, promptL, MODEL_L);
+    const got = await askAll(mod, "L", model, targets, info, promptL, MODEL_L, WIN_L, MAX_L);
     for (const { b, ph } of targets) if (got.has(ph)) names[mod].locals[b.key] = got.get(ph);
     if (got.failed) { save(mod); throw new Error(`${got.failed} window(s) failed; module stays pending`); }
   }
