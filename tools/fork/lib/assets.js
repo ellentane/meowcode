@@ -29,7 +29,9 @@ function readAsset(file) {
   return { zst, text: (zst ? Bun.zstdDecompressSync(buf) : buf).toString("utf8") };
 }
 
-export function rebrandAssets(root, { check = false } = {}) {
+// `tree`: the openTree the caller edits code through; .mjs assets are code files, so they are
+// written through it to keep its copy current
+export function rebrandAssets(root, { check = false, tree = null } = {}) {
   let files = 0, edits = 0;
   const left = [];
   for (const rel of walk(root)) {
@@ -48,8 +50,8 @@ export function rebrandAssets(root, { check = false } = {}) {
       continue;
     }
     if (!n) continue;
-    const out = Buffer.from(next, "utf8");
-    fs.writeFileSync(file, a.zst ? Bun.zstdCompressSync(out, { level: 19 }) : out);
+    if (tree && !a.zst && looksLikeCode(rel)) tree.write(rel, next);
+    else fs.writeFileSync(file, a.zst ? Bun.zstdCompressSync(Buffer.from(next, "utf8"), { level: 19 }) : Buffer.from(next, "utf8"));
     files++; edits += n;
   }
   return { files, edits, left };

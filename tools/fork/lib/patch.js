@@ -11,10 +11,29 @@ export class AnchorMissing extends Error {}
 // strict decoder: some vendor "*.min.js" are compressed blobs; a lossy read + write would corrupt them
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-// ---- tree: a thin wrapper over a src root -----------------------------------
+// ---- tree: a src root, its code held in memory -------------------------------
+// Every code file (.js/.mjs/cli that is UTF-8 text) is read once, on first use; writes go to disk
+// and to memory, so a search never rereads the tree. Everything that edits a tree it opened goes
+// through `write` (the rebrand, added files, patches), or the copy in memory goes stale.
+const isCodeName = (name) => /\.(m?js)$/.test(name) || name === "cli";
 export function openTree(root) {
-  const written = new Set(); // files patches wrote: the customize gate re-parses each one
-  const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+  const written = new Set(); // files written since the last written.clear(): the customize gate re-parses them
+  let code = null; // rel -> text, in directory-walk order
+  const load = () => {
+    if (code) return code;
+    code = new Map();
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) { if (e.name !== "node_modules") walk(p); continue; }
+        if (!isCodeName(e.name)) continue;
+        try { code.set(path.relative(root, p), UTF8.decode(fs.readFileSync(p))); } catch {} // binary (e.g. zstd *.min.js): never touch
+      }
+    };
+    walk(root);
+    return code;
+  };
+  const read = (rel) => load().get(rel) ?? fs.readFileSync(path.join(root, rel), "utf8");
   const write = (rel, text) => {
     written.add(rel);
     // Bun reads `// @bun` modules as Latin-1: a raw non-ASCII character would turn into mojibake
@@ -22,26 +41,19 @@ export function openTree(root) {
       const at = text.search(/[^\x00-\x7f]/);
       throw new Error(`${rel}: refusing to write non-ASCII into a @bun module (${JSON.stringify(text.slice(Math.max(0, at - 30), at + 10))}); use \\u escapes`);
     }
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
+    if (isCodeName(path.basename(rel))) load().set(rel, text);
   };
-  const exists = (rel) => fs.existsSync(path.join(root, rel));
-  // files whose text contains `needle` (literal), scanning src/*.{js,cli}
+  const exists = (rel) => load().has(rel) || fs.existsSync(path.join(root, rel));
+  // code files whose text contains `needle` (literal)
   const grepFiles = (needle) => {
     const out = [];
-    const walk = (d) => {
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        const p = path.join(d, e.name);
-        if (e.isDirectory()) { if (e.name !== "node_modules") walk(p); continue; }
-        if (!/\.(m?js)$/.test(e.name) && e.name !== "cli") continue;
-        let text;
-        try { text = UTF8.decode(fs.readFileSync(p)); } catch { continue; } // binary (e.g. zstd *.min.js): never touch
-        if (text.includes(needle)) out.push(path.relative(root, p));
-      }
-    };
-    walk(root);
+    for (const [rel, text] of load()) if (text.includes(needle)) out.push(rel);
     return out;
   };
-  return { root, read, write, exists, grepFiles, written };
+  const files = () => [...load().keys()];
+  return { root, read, write, exists, grepFiles, files, written };
 }
 
 // ---- function-body replacement ----------------------------------------------
@@ -186,10 +198,15 @@ export function setVarLine(tree, file, name, literal) {
 }
 
 // ---- literal substring replacement (string-safe: callers pass space-bearing text)
+// returns the number of occurrences replaced
 export function replaceEverywhere(tree, from, to) {
-  const files = tree.grepFiles(from);
-  for (const f of files) tree.write(f, tree.read(f).split(from).join(to));
-  return files.length;
+  let n = 0;
+  for (const f of tree.grepFiles(from)) {
+    const parts = tree.read(f).split(from);
+    n += parts.length - 1;
+    tree.write(f, parts.join(to));
+  }
+  return n;
 }
 
 // ---- ensure an import is present at the top of a file -----------------------
@@ -220,12 +237,29 @@ export const count = (tree, needle) => tree.grepFiles(needle).reduce((n, f) => n
 // the function does), so a patch survives upstream renaming or moving it. Throws AnchorMissing
 // unless exactly one function in the tree contains it.
 let babelParse;
-export async function functionContaining(tree, needle) {
+const PARSE = { sourceType: "module", errorRecovery: true, allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true, plugins: ["jsx", "importAttributes", "explicitResourceManagement", "topLevelAwait"] };
+// The last few parses, by file and exact text: patches look up several anchors in the same
+// multi-MB module, assert them, and the customize gate parses what they wrote; each would
+// otherwise parse it again.
+const parsed = [];
+// a module's AST; strict: throw its first syntax error instead of recovering
+export async function parseModule(tree, file, { strict = false } = {}) {
   babelParse ??= (await import(path.join(path.resolve(import.meta.dirname, "../../deminify/node_modules"), "@babel/parser/lib/index.js"))).parse;
+  const key = path.join(tree.root, file), text = tree.read(file);
+  let hit = parsed.find((p) => p.key === key && p.text === text);
+  if (!hit) {
+    hit = { key, text, ast: babelParse(text, PARSE) };
+    parsed.unshift(hit);
+    parsed.length = Math.min(parsed.length, 4);
+  }
+  if (strict && hit.ast.errors?.length) throw hit.ast.errors[0];
+  return hit.ast;
+}
+export async function functionContaining(tree, needle) {
   const hits = [];
   for (const file of tree.grepFiles(needle)) {
     const text = tree.read(file);
-    const ast = babelParse(text, { sourceType: "module", errorRecovery: true, plugins: ["jsx", "importAttributes", "explicitResourceManagement", "topLevelAwait"] });
+    const ast = await parseModule(tree, file);
     for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
       let best = null;
       const visit = (node) => {

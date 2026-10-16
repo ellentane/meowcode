@@ -5,6 +5,7 @@
 //
 // Every patch runs even when one fails, so a release that moved one anchor reports exactly
 // that patch. The result is checked: no brand terms in code or assets, every patch asserted.
+// All steps share one tree (lib/patch.js openTree): the code is read once and held in memory.
 //
 //   bun tools/fork/stages/customize.js <named-tree> <out>
 //   bun tools/fork/stages/customize.js --check <tree>
@@ -13,11 +14,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { applyRebrand } from "../lib/rebrand.js";
 import { rebrandAssets } from "../lib/assets.js";
-import { openTree, AnchorMissing } from "../lib/patch.js";
-import { REPO, NODE_PATH, sh, log } from "../lib/run.js";
+import { openTree, parseModule, AnchorMissing } from "../lib/patch.js";
+import { REPO, sh, log } from "../lib/run.js";
 
-const { parse } = await import(path.join(NODE_PATH, "@babel/parser/lib/index.js"));
-const PARSE = { sourceType: "module", allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true, plugins: ["jsx", "importAttributes", "explicitResourceManagement", "topLevelAwait"] };
 
 const CUSTOMIZE = path.join(REPO, "customize");
 const ADDED = path.join(CUSTOMIZE, "added/src");
@@ -30,14 +29,13 @@ export async function loadPatches() {
   return out;
 }
 
-function copyAdded(root) {
+function copyAdded(tree) {
   const copied = [];
   const rec = (rel) => {
     for (const e of fs.readdirSync(path.join(ADDED, rel), { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) { rec(r); continue; }
-      fs.mkdirSync(path.dirname(path.join(root, r)), { recursive: true });
-      fs.copyFileSync(path.join(ADDED, r), path.join(root, r));
+      tree.write(r, fs.readFileSync(path.join(ADDED, r), "utf8"));
       copied.push(r);
     }
   };
@@ -45,8 +43,10 @@ function copyAdded(root) {
   return copied;
 }
 
-export async function runPatches(root, { check = false, written } = {}) {
-  const tree = openTree(root);
+const asTree = (t) => (typeof t === "string" ? openTree(t) : t);
+
+export async function runPatches(target, { check = false, written } = {}) {
+  const tree = asTree(target);
   const results = [];
   for (const p of await loadPatches()) {
     try {
@@ -61,11 +61,12 @@ export async function runPatches(root, { check = false, written } = {}) {
   return results;
 }
 
-// the gate: what verify and `fork diff` rely on
-export async function checkTree(root) {
-  const brand = applyRebrand(root, { check: true, quiet: true });
-  const assets = rebrandAssets(root, { check: true });
-  const patches = await runPatches(root, { check: true });
+// the gate: what verify and `fork diff` rely on (`settled`: see applyRebrand)
+export async function checkTree(target, { settled = null } = {}) {
+  const tree = asTree(target);
+  const brand = await applyRebrand(tree, { check: true, quiet: true, settled });
+  const assets = rebrandAssets(tree.root, { check: true });
+  const patches = await runPatches(tree, { check: true });
   const problems = [
     ...brand.remaining.map(([f, n]) => `brand: ${n}x ${f}`),
     ...assets.left.map((a) => `asset brand: ${a}`),
@@ -79,22 +80,25 @@ export async function customize(named, out) {
   fs.mkdirSync(path.dirname(out), { recursive: true });
   if (sh("cp", ["-a", "--reflink=auto", named, out], { allowFail: true }).status !== 0) fs.cpSync(named, out, { recursive: true });
   fs.rmSync(path.join(out, ".complete"), { force: true });
-  applyRebrand(out, { quiet: false });
-  const a = rebrandAssets(out);
+  const tree = openTree(out);
+  const { settled } = await applyRebrand(tree, { quiet: false });
+  const a = rebrandAssets(out, { tree });
   log(`assets: ${a.edits} edits in ${a.files} files`);
-  const added = copyAdded(out);
+  const added = copyAdded(tree);
   log(`added ${added.length} file(s): ${added.join(", ")}`);
+  tree.written.clear();
   const written = new Set();
-  const results = await runPatches(out, { written });
+  const results = await runPatches(tree, { written });
   for (const r of results) log(`  ${r.ok ? "✓" : "✗"} ${r.id}${r.ok ? "" : ` — ${r.why}`}`);
   // a patch that leaves a module unparseable must fail here, not in the bundler or at runtime
   const broken = [];
-  for (const f of written) {
-    try { parse(fs.readFileSync(path.join(out, f), "utf8"), PARSE); }
+  // largest last: those parses stay cached for the gate's patch asserts below
+  for (const f of [...written].sort((x, y) => tree.read(x).length - tree.read(y).length)) {
+    try { await parseModule(tree, f, { strict: true }); }
     catch (e) { broken.push(`${f}: ${e.message}`); }
   }
   if (broken.length) throw new Error(`customize: patches left ${broken.length} module(s) unparseable:\n  ${broken.join("\n  ")}`);
-  const gate = await checkTree(out);
+  const gate = await checkTree(tree, { settled });
   if (!gate.ok) throw Object.assign(new Error(`customize: ${gate.problems.length} problem(s):\n  ${gate.problems.slice(0, 12).join("\n  ")}`), { gate });
   log(`customize: ${results.length} patches applied, brand clean (code + assets)`);
   return { results };
