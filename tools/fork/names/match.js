@@ -4,8 +4,8 @@
 //    each N file then gets affinity to the R files its paired code came from.
 // 2. Repeated hashes, then literal-insensitive hashes, pair inside those files.
 // 3. Changed statements pair by declared binding (learned from references so
-//    far) or by position between paired neighbours, then align token by token
-//    (unique-token anchors, then Myers inside the gaps).
+//    far), by position between paired neighbours, or (large ones) by content,
+//    then align token by token (unique-token anchors, then Myers inside the gaps).
 // 4. Every aligned bound token votes N binding -> R binding; bindings are
 //    assigned one to one, strongest votes first.
 // Output: {files: {nRel: {rel: rRel, cover, binds: [[nb, rRel, rb, votes, total, rName, rTop]]}}, stats}
@@ -126,9 +126,13 @@ const alignPair = (nf, s, rf, r) => {
 };
 
 const declOf = new Map(); for (const f of R) for (const s of f.stmts) for (const d of s.decl) declOf.set(id(f.fi, d), s);
-const keyBag = (f, s) => { const m = new Map(); for (let k = s.a; k < s.b; k++) if (f.tb[k] < 0) m.set(f.tk[k], (m.get(f.tk[k]) ?? 0) + 1); return m; };
+const bags = new WeakMap(); // statement -> its unbound token keys (a bag: order and names ignored)
+const keyBag = (f, s) => { let m = bags.get(s); if (m) return m; m = new Map(); for (let k = s.a; k < s.b; k++) if (f.tb[k] < 0) m.set(f.tk[k], (m.get(f.tk[k]) ?? 0) + 1); bags.set(s, m); return m; };
 const jacc = (x, y) => { let i = 0, u = 0; for (const [k, v] of x) { const w = y.get(k) ?? 0; i += Math.min(v, w); u += Math.max(v, w); } for (const [k, w] of y) if (!x.has(k)) u += w; return u ? i / u : 0; };
 const take = (f, s, r, how) => { pair(s, r, how); alignPair(f, s, R[r.fi], r); };
+// c) below: a bag of tokens says little about a short statement (syntax dominates it), so only
+// statements of 2 KB and more pair by content
+const CONTENT_MIN = 2000;
 for (let pass = 0; pass < 3; pass++) {
   let got = 0;
   for (const f of N) {
@@ -152,6 +156,23 @@ for (let pass = 0; pass < 3; pass++) {
       let bo = null, bj = 0.3;
       for (let j = lo; j < hi; j++) { const r = list[j]; if (usedR.has(r)) continue; const v = jacc(ks, keyBag(R[rfi], r)); if (v > bj) { bj = v; bo = r; } }
       if (bo) { take(f, s, bo, "position"); got++; }
+    }
+    // c) by content. A vendored CommonJS module is one top-level statement (`var x = C(function
+    // (exports) {...})`, up to ~70 KB); a library upgrade changes a whole run of them, too long
+    // for b)'s neighbour window, so none paired and none of their bindings were named. A large
+    // statement pairs with the unused statement of similar size in the files its code came from
+    // whose bag of tokens is clearly the most alike (not merely the best of several look-alikes).
+    const aff = affinity(f).slice(0, 3);
+    for (const s of st) {
+      if (s.pair || s.bytes < CONTENT_MIN) continue;
+      const ks = keyBag(f, s);
+      let bo = null, bj = 0, second = 0;
+      for (const rfi of aff) for (const r of R[rfi].stmts) {
+        if (usedR.has(r) || r.bytes < s.bytes / 2 || r.bytes > s.bytes * 2) continue;
+        const v = jacc(ks, keyBag(R[rfi], r));
+        if (v > bj) { second = bj; bj = v; bo = r; } else if (v > second) second = v;
+      }
+      if (bo && bj >= 0.6 && bj - second >= 0.1) { take(f, s, bo, "content"); got++; }
     }
   }
   log(`changed-statement pass ${pass}: ${got} paired`);
