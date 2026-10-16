@@ -8,12 +8,14 @@
 //   visual        the mascot is drawn in the pink/purple gradient (upstream's is orange), and
 //                 no "Claude Code"/"Clawd" anywhere on screen
 //   tests         bun test, against the tree this binary was built from
+//
+// The TUI runs against a throwaway config (onboarding done, its directory trusted, nobody logged
+// in): what it shows can't depend on your settings, hooks, MCP servers or which folders you
+// trust, and verifying never touches your real config.
 import fs from "node:fs";
 import path from "node:path";
 import { REPO, sh, log } from "../lib/run.js";
-import { STORE, HOME, at } from "../lib/store.js";
-
-const CONFIG = process.env.MEOWCODE_CONFIG_DIR ?? path.join(HOME, "config");
+import { STORE, at } from "../lib/store.js";
 
 function python() {
   const venv = at("venv");
@@ -24,9 +26,15 @@ function python() {
   return py;
 }
 
-function screen(bin, cwd) {
-  const r = sh(python(), [path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "10", "--", bin],
-    { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: CONFIG } });
+// the first screen, as soon as it shows the banner and the prompt (30s at most)
+function screen(bin, dir, version) {
+  const cwd = path.join(dir, "cwd"), config = path.join(dir, "config");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, theme: "dark", projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+  const r = sh(python(), [path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
+    "--until", `Meowcode v${version}`, "--until", "❯", "--", bin],
+  { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "" } });
   try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
@@ -64,7 +72,7 @@ export function verify(bin, { version, buildId, tree }) {
       const leaks = [REPO, STORE].filter((p) => buf.includes(Buffer.from(p)));
       return [leaks.length === 0, leaks.length ? `binary names ${leaks.join(", ")}` : ""];
     });
-    const cells = screen(bin, empty);
+    const cells = screen(bin, path.join(empty, "tui"), version);
     const text = cells ? cells.map((row) => row.map((c) => c[0]).join("")).join("\n") : "";
     check("tui", () => [text.includes(`Meowcode v${version}`) && text.includes("❯"), cells ? text.split("\n").filter((l) => l.trim()).slice(0, 4).join(" | ") : "no screen"]);
     check("visual", () => {

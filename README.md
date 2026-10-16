@@ -47,7 +47,8 @@ Open sessions keep their binary; new sessions get the new one.
    binary runs from anywhere. `--version` names the build: `2.1.296 (Meowcode 3319a807)`.
 5. **verify** that exact binary: version, help, boots without login, no checkout or store path
    inside, TUI renders, the mascot is drawn in the pink/purple gradient and no upstream brand is
-   on screen, tests pass against the tree it was built from.
+   on screen, tests pass against the tree it was built from. The TUI runs against a throwaway
+   config (onboarding done, its folder trusted, logged out), never yours.
 6. **install**: `~/.local/share/meowcode/meowcode-current` (what the `meowcode` launcher runs)
    is pointed at it with an atomic symlink flip. The last three builds stay for rollback.
    `src/` is regenerated; anything you had edited there that generation does not reproduce is

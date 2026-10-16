@@ -131,7 +131,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cols", type=int, default=100)
     ap.add_argument("--rows", type=int, default=30)
-    ap.add_argument("--seconds", type=float, default=8, help="how long to run before dumping")
+    ap.add_argument("--seconds", type=float, default=8, help="how long to run before dumping (with --until: at most)")
+    ap.add_argument("--until", action="append", default=[], metavar="TEXT",
+                    help="dump as soon as the screen shows every TEXT and output has been quiet for --settle seconds")
+    ap.add_argument("--settle", type=float, default=0.6)
     ap.add_argument("--keys", action="append", default=[], metavar="DELAY:TEXT",
                     help="send TEXT (python escapes allowed) DELAY seconds after start; repeatable")
     ap.add_argument("--raw", help="write the raw output stream here")
@@ -161,6 +164,7 @@ def main():
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", args.rows, args.cols, args.cols * 8, args.rows * 16))
     start = time.monotonic()
     deadline = start + args.seconds
+    last_output = start
     exited = False
     try:
         while True:
@@ -169,6 +173,10 @@ def main():
                 os.write(fd, keys.pop(0)[1])
             if now >= deadline:
                 break
+            if args.until and not keys and now - last_output >= args.settle:
+                shown = "\n".join(h.screen.display)
+                if all(t in shown for t in args.until):
+                    break
             timeout = min(deadline - now, (keys[0][0] - (now - start)) if keys else 1.0, 0.25)
             r, _, _ = select.select([fd], [], [], max(timeout, 0))
             if fd in r:
@@ -180,6 +188,7 @@ def main():
                 if not data:
                     exited = True
                     break
+                last_output = time.monotonic()
                 h.raw.extend(data)
                 h.respond(fd, data)
                 h.feed()
