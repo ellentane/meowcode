@@ -140,6 +140,8 @@ def main():
     ap.add_argument("--raw", help="write the raw output stream here")
     ap.add_argument("--replies", action="store_true", help="print the queries answered")
     ap.add_argument("--env", action="append", default=[], metavar="K=V")
+    ap.add_argument("--snap", action="append", default=[], type=float, metavar="SECONDS",
+                    help="also print the screen this many seconds after start (to stderr); repeatable")
     ap.add_argument("--cells", action="store_true",
                     help="print the screen as JSON rows of [char, fg, bg] cells (colours as pyte gives them: "
                          "a hex string for truecolor, a name for palette colours, 'default')")
@@ -151,6 +153,7 @@ def main():
 
     h = Harness(args)
     keys = sorted(parse_keys(k) for k in args.keys)
+    snaps = sorted(args.snap)
 
     pid, fd = pty.fork()
     if pid == 0:
@@ -171,13 +174,16 @@ def main():
             now = time.monotonic()
             while keys and now - start >= keys[0][0]:
                 os.write(fd, keys.pop(0)[1])
+            while snaps and now - start >= snaps[0]:
+                print("== %.1fs\n%s" % (snaps.pop(0), h.dump()), file=sys.stderr)
             if now >= deadline:
                 break
             if args.until and not keys and now - last_output >= args.settle:
                 shown = "\n".join(h.screen.display)
                 if all(t in shown for t in args.until):
                     break
-            timeout = min(deadline - now, (keys[0][0] - (now - start)) if keys else 1.0, 0.25)
+            timeout = min(deadline - now, (keys[0][0] - (now - start)) if keys else 1.0,
+                          (snaps[0] - (now - start)) if snaps else 1.0, 0.25)
             r, _, _ = select.select([fd], [], [], max(timeout, 0))
             if fd in r:
                 try:
