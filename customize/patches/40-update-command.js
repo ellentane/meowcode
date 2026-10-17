@@ -3,16 +3,17 @@
 // first `return [` of the function that pulls in the "fleetFork" command group (a literal
 // upstream keeps), and the set is the first `new Set([` after that function. Binding names
 // around it come from naming and do change between releases (addDirJsxCommandAlias did).
-import { functionContaining, AnchorMissing } from "../../tools/fork/lib/patch.js";
+import { functionContaining, specifier, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const NEEDLE = 'getCommandsForGroup("fleetFork")';
-const DEF = `var updateCommand = {
+// the lazy import is relative to wherever upstream keeps the command registry
+const DEF = (file) => `var updateCommand = {
   type: "local",
   name: "update",
   description: "Check for and install Meowcode updates",
   argumentHint: "[now|rollback|log]",
   supportsNonInteractive: true,
-  load: () => import("./commands/update-command.js")
+  load: () => import("${specifier(file, "commands/update-command.js")}")
 };
 `;
 
@@ -36,12 +37,12 @@ export default {
     text = text.slice(0, at.set) + "updateCommand, " + text.slice(at.set);
     text = text.slice(0, at.list) + "updateCommand, " + text.slice(at.list);
     const fnStart = text.lastIndexOf("\n", fn.start) + 1; // the line the function starts on
-    tree.write(fn.file, text.slice(0, fnStart) + DEF + text.slice(fnStart));
+    tree.write(fn.file, text.slice(0, fnStart) + DEF(fn.file) + text.slice(fnStart));
   },
   async assert(tree) {
     const fn = await functionContaining(tree, NEEDLE);
     const text = tree.read(fn.file);
-    if (!text.includes("var updateCommand = {")) throw new AnchorMissing("updateCommand definition missing");
+    if (!text.includes(DEF(fn.file))) throw new AnchorMissing("updateCommand definition missing (or importing the command from the wrong path)");
     const at = locate(text, fn);
     if (!text.startsWith("updateCommand, ", at.list)) throw new AnchorMissing("updateCommand not in the command list");
     if (!text.startsWith("updateCommand, ", at.set)) throw new AnchorMissing("updateCommand not in the interactive commands set");

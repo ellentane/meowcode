@@ -2,7 +2,7 @@
 // (`meow_body`, which src/meow-mascot.js reads), message backgrounds and the dark theme's
 // subagent colours. Keys are set by name inside each theme object, so new keys upstream
 // adds keep their stock values and a re-ordered object still patches cleanly.
-import { setObjectStrings, objectStringsDiffer, AnchorMissing } from "../../tools/fork/lib/patch.js";
+import { setObjectStrings, objectStringsDiffer, fileWith, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 export const PALETTE = {
   LIGHT_THEME_COLORS: {
@@ -151,6 +151,6 @@ export default {
       const wrong = objectStringsDiffer(tree, name, props);
       if (wrong.length) throw new AnchorMissing(`${name}: ${wrong.length} colour(s) not applied (${wrong.slice(0, 4).join(", ")})`);
     }
-    if (!tree.read("ui/theme/terminal-colors.js").includes("meow_body:")) throw new AnchorMissing("meow_body theme key missing (mascot would render uncoloured)");
+    if (!tree.read(fileWith(tree, "LIGHT_THEME_COLORS = {", "ui/theme/terminal-colors.js")).includes("meow_body:")) throw new AnchorMissing("meow_body theme key missing (mascot would render uncoloured)");
   },
 };

@@ -2,9 +2,10 @@
 // commands/ file of the same name share an id and leave stale rows in the menu
 // (the duplicating /decompose bug). Dedupe suggestions by id, preferring the
 // skill. Anchored by getCommandId (where the ids come from) and the call site.
-import { insertAfterFunction, AnchorMissing } from "../../tools/fork/lib/patch.js";
+import { insertAfterFunction, fileWith, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
-const FILE = "ui/screens/main-session.js";
+// found by content, last release's path first
+const target = (tree) => fileWith(tree, "function getCommandId(", "ui/screens/main-session.js");
 const CALL_FROM = "commands = dedupeBundledSkills(commands);";
 const CALL_TO = "commands = dedupeCommandsById(dedupeBundledSkills(commands));";
 const DEDUPE_FN = `var commandIdDedupeCache = new WeakMap();
@@ -40,19 +41,19 @@ function dedupeCommandsById(commands) {
 export default {
   id: "decompose-dedupe",
   description: "dedupe slash suggestions by id (fixes duplicating /decompose)",
-  files: [FILE],
   apply(tree) {
-    let text = tree.read(FILE);
+    const file = target(tree);
+    let text = tree.read(file);
     if (!text.includes(CALL_TO)) {                       // idempotent: skip if already wrapped
-      if (!text.includes(CALL_FROM)) throw new AnchorMissing(`${FILE}: call site ${JSON.stringify(CALL_FROM)} not found`);
+      if (!text.includes(CALL_FROM)) throw new AnchorMissing(`${file}: call site ${JSON.stringify(CALL_FROM)} not found`);
       text = text.replace(CALL_FROM, CALL_TO);
-      tree.write(FILE, text);
+      tree.write(file, text);
     }
-    if (!tree.read(FILE).includes("function dedupeCommandsById("))
-      insertAfterFunction(tree, FILE, "getCommandId", DEDUPE_FN);
+    if (!tree.read(file).includes("function dedupeCommandsById("))
+      insertAfterFunction(tree, file, "getCommandId", DEDUPE_FN);
   },
   assert(tree) {
-    const t = tree.read(FILE);
+    const t = tree.read(target(tree));
     if (!t.includes("function dedupeCommandsById(")) throw new AnchorMissing("dedupe function missing");
     if (!t.includes(CALL_TO)) throw new AnchorMissing("dedupe call site missing");
   },

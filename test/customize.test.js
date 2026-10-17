@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { openTree } from "../tools/fork/lib/patch.js";
+import { openTree, fileWith, specifier, AnchorMissing } from "../tools/fork/lib/patch.js";
 import { resolveAddedImports } from "../tools/fork/stages/customize.js";
 
 const tree = (files) => {
@@ -40,3 +40,26 @@ describe("added-file imports", () => {
     expect(() => resolveAddedImports(two, ["meow.js"])).toThrow(/2 modules export useState, useEffect/);
   });
 });
+
+describe("patch helpers that survive moved files", () => {
+  test("fileWith takes last release's path while it still holds the needle, else the one file that does", () => {
+    const t = tree({ "ui/old/footer.js": "function Mascot() {}\n", "ui/new/footer.js": "function Other() {}\n" });
+    expect(fileWith(t, "function Mascot(", "ui/old/footer.js")).toBe("ui/old/footer.js");
+    const moved = tree({ "ui/new/place/footer.js": "function Mascot() {}\n" });
+    expect(fileWith(moved, "function Mascot(", "ui/old/footer.js")).toBe("ui/new/place/footer.js");
+  });
+
+  test("fileWith refuses to guess between files, or when nothing matches", () => {
+    const t = tree({ "a.js": "function Mascot() {}\n", "b/c.js": "function Mascot() {}\n" });
+    expect(() => fileWith(t, "function Mascot(")).toThrow(AnchorMissing);
+    expect(() => fileWith(t, "function Missing(")).toThrow(/0 files contain/);
+  });
+
+  test("specifier gives the import path between two tree files", () => {
+    expect(specifier("ui/components/input/footer.js", "meow-mascot.js")).toBe("../../../meow-mascot.js");
+    expect(specifier("meowcode-engine.js", "commands/update-command.js")).toBe("./commands/update-command.js");
+    expect(specifier("drill/moved/x.js", "commands/update-command.js")).toBe("../../commands/update-command.js");
+    expect(specifier("cli", "cell-segmenter.js")).toBe("./cell-segmenter.js");
+  });
+});
+

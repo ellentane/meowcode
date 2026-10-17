@@ -56,6 +56,25 @@ export function openTree(root) {
   return { root, read, write, exists, grepFiles, files, written };
 }
 
+// ---- finding the file to edit -------------------------------------------------
+// The file a patch edits, by what it contains: `hint` (where it was last release) when it still
+// contains `needle`, else the one file that does. The carry decides where files live, and
+// upstream moves and splits them; a patch that names only a path breaks on that, one that names
+// content does not. The needle must be in the file both before and after the patch.
+export function fileWith(tree, needle, hint = null) {
+  if (hint && tree.exists(hint) && tree.read(hint).includes(needle)) return hint;
+  const files = tree.grepFiles(needle);
+  if (files.length !== 1) throw new AnchorMissing(`${files.length} files contain ${JSON.stringify(needle)}${hint ? ` (last release: ${hint})` : ""}${files.length ? `: ${files.slice(0, 4).join(", ")}` : ""}`);
+  return files[0];
+}
+
+// The module specifier that imports tree file `to` from tree file `from` ("../../meow-mascot.js"):
+// computed, never written by hand, so a moved file still imports what it should.
+export function specifier(from, to) {
+  const r = path.posix.relative(path.posix.dirname(from), to);
+  return r.startsWith(".") ? r : `./${r}`;
+}
+
 // ---- function-body replacement ----------------------------------------------
 // Replace the body of `function <name>(...) { ... }` wholesale. Matches the
 // balanced braces so it is robust to whatever upstream put inside. `signature`
