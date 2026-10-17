@@ -9,7 +9,7 @@ customize/            the fork itself
   rebrand.js            brand rules: phrases, words (string/comment text only), renames
   rebrand-exact.js      whole-literal swaps (docs links, brand spellings in prose)
   patches/NN-*.js       anchored patches: apply + assert, run in order after the rebrand
-  added/src/            files the fork adds (mascot, cell segmenter, /update)
+  added/src/            files the fork adds (mascot, cell segmenter, /update and its dialog)
 tools/fork/           the pipeline (`bun fork ...`)
 tools/deminify/       the naming toolchain it reuses (index, plan, apply, exports, move, name)
 test/                 tests, run against the generated tree
@@ -21,16 +21,26 @@ src/                  GENERATED, not tracked: the readable tree the installed bu
 
 ```
 bun fork status          what is installed, what is latest, what is running
+bun fork notes           what changed upstream since the installed release, with a summary
 bun fork update          newest release: fetch, name, customize, build, verify, install
 bun fork rollback        back to the previous build (instant)
 bun fork doctor          launcher, current binary, store
 ```
 
-Inside Meowcode, `/update` shows the same status; `/update now` runs the update in the background
-and notifies when done; `/update rollback` and `/update log` do what they say. The statusline
-shows `⬆ <version>` when a newer release exists (it checks hourly, in the background, a few
-bytes), `⟳ 3/6 customize` while one is building and `⟳ 1/2 names` during the naming pass.
-Open sessions keep their binary; new sessions get the new one.
+Inside Meowcode, `/update` first shows what is new: upstream's release notes from the installed
+release up to the newest one, in a popup over the faded session. A summary written by a model
+comes first (cached per range of notes; written as soon as the statusline sees a new release, so
+the popup usually opens at once), then what is worth knowing, then every note by kind, and last
+the ones about other surfaces (VS Code, Windows, the web). Update builds and installs that
+release in the background; a chat message with the cat follows it stage by stage and a second one
+says how it ended. Skip leaves that release out of the statusline until a newer one comes. When
+an update is installed, `/restart` restarts the session on it and keeps the conversation.
+
+`/update now` updates without the review; `/update status`, `/update rollback` and `/update log`
+do what they say. The statusline starts with `⬆ <version> /update` when a newer release exists (it
+checks hourly, in the background, a few bytes), `⟳ 3/6 customize` while one is building and
+`⟳ 1/2 names` during the naming pass. An update stops a naming pass that is still running (its
+answers are cached). Open sessions keep their binary until `/restart`; new sessions get the new one.
 
 ## How a release becomes a build
 
@@ -105,8 +115,9 @@ keys, package ids, folder names) are left alone.
 
 `~/.local/share/meowcode/fork/` is a cache; deleting it only costs time.
 `releases/` verified upstream binaries, `trees/` extracted and named trees with their indexes,
-`work/` customized trees, `builds/` installed builds, `llm-cache/` naming answers, `drift/`
-saved `src/` edits, `state.json` (read by `/update` and the statusline), `update.log`.
+`work/` customized trees, `builds/` installed builds, `llm-cache/` naming answers, `notes/`
+upstream's changelog and the release summaries, `drift/` saved `src/` edits, `state.json` (read
+by `/update` and the statusline), `update.log`.
 `bun fork gc` lists what is no longer needed; `bun fork gc --apply` deletes it.
 
 ## Notes
@@ -116,6 +127,11 @@ saved `src/` edits, `state.json` (read by `/update` and the statusline), `update
 - `DEBUG=*` logs contain a live OAuth token. Never leave them lying around; shred them, and if
   one persisted, `/login` again to rotate.
 - Upstream's own self-updater is disabled in code (patch 43); updates only come from here.
+  Upstream's `/restart` is switched on and relaunches `meowcode-current` (patch 44), so it lands
+  on the newest installed build, as upstream's lands on its newest installed version.
+- The faded screen behind `/update`'s popup is a pass over each finished frame in the renderer
+  (patch 45, `meow-scrim.js`): only rows still in the terminal are touched, and a frame drawn
+  with it is never reused as the base of the next one.
 - The build rewrites `import.meta.require(` to `require(` on its staging copy: the bundler only
   follows the latter, and without it ~235 modules load from disk as a second module graph with
   duplicate singletons (missing skills, startup hangs).

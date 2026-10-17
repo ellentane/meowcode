@@ -24,7 +24,7 @@ truth. `src/.chunks.json` maps each file back to the upstream chunk it came from
 | Settings | `settings/store/settings-manager.js`, managed/remote policy in `settings/policy/` |
 | Hooks | `hooks/hook-runner.js`, `hooks/hooks-worker.js` |
 | Theme colours | `ui/theme/terminal-colors.js` |
-| Your mods | `customize/` in the repo: patches, rebrand rules, and the added files (`meow-mascot.js`, `cell-segmenter.js`, `commands/update-command.js`, copied to the src/ root) |
+| Your mods | `customize/` in the repo: patches, rebrand rules, and the added files (`meow-mascot.js`, `cell-segmenter.js`, `meow-current.js`, `meow-scrim.js`, `meow-update.js`, `commands/update-command.js`, copied to the src/ root) |
 
 ## Directories
 
