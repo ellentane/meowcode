@@ -1,7 +1,9 @@
 // bun fork <command>: the fork's whole update pipeline.
 //
 //   status                 installed build, latest release, what is running
-//   latest                 check the newest release (a few bytes)
+//   latest [--notes]       check the newest release (a few bytes); --notes also readies its notes
+//   notes [<from> <to>]    what changed upstream since the installed release (--json for /update)
+//   skip <version>         don't offer this release again (the statusline stops showing it)
 //   update [<version>]     fetch -> names -> customize -> build -> verify -> install
 //   build                  customize + build + verify the current upstream tree, then drill; no install
 //   drill                  move every file the fork touches; it must still customize, build, start
@@ -27,6 +29,7 @@ import { build } from "./stages/build.js";
 import { verify } from "./stages/verify.js";
 import { install, rollback, buildBin, prune } from "./stages/install.js";
 import { normalize, BUNFS } from "./stages/normalize.js";
+import { releaseNotes, formatNotes } from "./stages/notes.js";
 
 const BRANCH = "upstream";
 const SRC = path.join(REPO, "src");
@@ -208,6 +211,29 @@ async function cmdBuild() {
   console.log(`  install it with: bun fork update ${version} --force`);
 }
 
+async function cmdLatest(args) {
+  const v = await latest();
+  const st = updateState({ latest: { version: v, at: new Date().toISOString() } });
+  console.log(v);
+  // a new release: write its notes and summary now, so /update opens on them without waiting
+  if (args.includes("--notes") && st.installed && cmp(v, st.installed.version) > 0) await releaseNotes(st.installed.version, v).catch(() => {});
+}
+
+// /update reads --json; from and to default to the installed release and the latest one
+async function cmdNotes(args) {
+  const st = readState();
+  const [from = st.installed?.version, to = st.latest?.version ?? await latest()] = args.filter((a) => /^\d+\.\d+\.\d+$/.test(a));
+  const n = await releaseNotes(from, to, { summary: !args.includes("--no-summary") });
+  console.log(args.includes("--json") ? JSON.stringify(n) : formatNotes(n));
+}
+
+function cmdSkip(args) {
+  const v = args.find((a) => /^\d+\.\d+\.\d+$/.test(a));
+  if (!v) throw new Error("usage: bun fork skip <version>");
+  updateState({ skipped: v });
+  console.log(`skipping ${v}: /update still offers it; a newer release shows up as usual`);
+}
+
 function cmdStatus() {
   const st = readState();
   const cur = (() => { try { return fs.realpathSync(CURRENT); } catch { return null; } })();
@@ -312,7 +338,9 @@ function cmdGc(args) {
 const [cmd = "status", ...args] = process.argv.slice(2);
 try {
   if (cmd === "status") cmdStatus();
-  else if (cmd === "latest") { const v = await latest(); updateState({ latest: { version: v, at: new Date().toISOString() } }); console.log(v); }
+  else if (cmd === "latest") await cmdLatest(args);
+  else if (cmd === "notes") await cmdNotes(args);
+  else if (cmd === "skip") cmdSkip(args);
   else if (cmd === "update") await cmdUpdate(args);
   else if (cmd === "build") await cmdBuild();
   else if (cmd === "drill") { lockRun("drill"); const { drill } = await import("./stages/drill.js"); await drill(BRANCH); }
@@ -323,7 +351,7 @@ try {
   else if (cmd === "gc") cmdGc(args);
   else if (cmd === "doctor") cmdDoctor();
   else if (cmd === "check") { const g = await checkTree(SRC); console.log(g.ok ? "src/ is clean" : g.problems.join("\n")); process.exitCode = g.ok ? 0 : 1; }
-  else { console.error("usage: bun fork status|latest|update [<v>]|build|drill|rollback|dev|diff|names|gc [--apply]|doctor|check"); process.exit(2); }
+  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names|gc [--apply]|doctor|check"); process.exit(2); }
 } catch (e) {
   console.error(`fork: ${e.message}`);
   process.exit(1);
