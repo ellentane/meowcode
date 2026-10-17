@@ -70,17 +70,26 @@ version, so an unchanged fork is never rebuilt and every edit or Bun upgrade get
 
 ## Changing the fork
 
-Edit `customize/`, then `bun fork build` (customize + build + verify, no install), then
-`bun fork update <version> --force` to install it. Experiments in `src/` are fine
+Edit `customize/`, then `bun fork build` (customize + build + verify, then the drill; no
+install), then `bun fork update <version> --force` to install it. Experiments in `src/` are fine
 (`bun fork dev` runs it from source, `bun fork diff` shows your edits), but only `customize/`
 survives the next update.
 
 Writing a patch: export `{ id, description, apply(tree), assert(tree) }` (either may be async).
 Anchor on what upstream keeps (string literals, property keys, structure: see
 `functionContaining` in `tools/fork/lib/patch.js`) rather than on binding names, which come
-from naming and can change between releases. `apply` must be idempotent and `assert` must hold
-after it. A release that moves an anchor fails that one patch with a precise message; the
-others still run.
+from naming and can change between releases. Never on a path alone: the carry decides where
+files live and upstream re-chunks its bundle, so find the file with `fileWith(tree, needle,
+lastPath)`, and import an added file with `specifier(file, "meow-mascot.js")`, never a
+hand-written `../../`. Added files import upstream modules by path too; customize finds a moved
+one by the names imported from it. `apply` must be idempotent and `assert` must hold after it.
+A release that moves an anchor fails that one patch with a precise message; the others still
+run.
+
+`bun fork drill` (part of `bun fork build`) proves it: on a copy of the current tree it moves
+every file a patch edits or an added file imports to another directory, rewriting every
+reference, and the copy must still customize, compile and start. The patches before this rule
+failed it seven times over.
 
 Not carried over from the old fork, on purpose: the patch that rewrote the safety-classifier
 messages the model sees, the change that hid classifier stops from the model, and the learned

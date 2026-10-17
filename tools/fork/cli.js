@@ -3,7 +3,8 @@
 //   status                 installed build, latest release, what is running
 //   latest                 check the newest release (a few bytes)
 //   update [<version>]     fetch -> names -> customize -> build -> verify -> install
-//   build                  customize + build + verify the current upstream tree, no install
+//   build                  customize + build + verify the current upstream tree, then drill; no install
+//   drill                  move every file the fork touches; it must still customize, build, start
 //   rollback               back to the previous build (instant)
 //   dev [args...]          generate src/ and run it from source
 //   diff                   edits in src/ that the pipeline would not reproduce
@@ -195,11 +196,16 @@ async function cmdUpdate(args) {
   }
 }
 
+// `build` is what you run after changing customize/: it also drills, so a patch that only works
+// while upstream keeps a file where it is fails now, not in some later update
 async function cmdBuild() {
   lockRun("build");
   const version = treeVersion(await commitTree(BRANCH));
   const r = await produce(version, { label: `build ${version}` });
-  console.log(`verified ${r.id}: ${r.bin}\n  install it with: bun fork update ${version} --force`);
+  console.log(`verified ${r.id}: ${r.bin}`);
+  const { drill } = await import("./stages/drill.js");
+  await drill(BRANCH);
+  console.log(`  install it with: bun fork update ${version} --force`);
 }
 
 function cmdStatus() {
@@ -309,6 +315,7 @@ try {
   else if (cmd === "latest") { const v = await latest(); updateState({ latest: { version: v, at: new Date().toISOString() } }); console.log(v); }
   else if (cmd === "update") await cmdUpdate(args);
   else if (cmd === "build") await cmdBuild();
+  else if (cmd === "drill") { lockRun("drill"); const { drill } = await import("./stages/drill.js"); await drill(BRANCH); }
   else if (cmd === "rollback") { const r = rollback(); console.log(`rolled back ${r.from} -> ${r.to}. New sessions use it.`); }
   else if (cmd === "dev") cmdDev(args);
   else if (cmd === "diff") cmdDiff();
@@ -316,7 +323,7 @@ try {
   else if (cmd === "gc") cmdGc(args);
   else if (cmd === "doctor") cmdDoctor();
   else if (cmd === "check") { const g = await checkTree(SRC); console.log(g.ok ? "src/ is clean" : g.problems.join("\n")); process.exitCode = g.ok ? 0 : 1; }
-  else { console.error("usage: bun fork status|latest|update [<v>]|build|rollback|dev|diff|names|gc [--apply]|doctor|check"); process.exit(2); }
+  else { console.error("usage: bun fork status|latest|update [<v>]|build|drill|rollback|dev|diff|names|gc [--apply]|doctor|check"); process.exit(2); }
 } catch (e) {
   console.error(`fork: ${e.message}`);
   process.exit(1);

@@ -139,7 +139,11 @@ export async function customize(named, out) {
   const gate = await checkTree(tree, { settled });
   if (!gate.ok) throw Object.assign(new Error(`customize: ${gate.problems.length} problem(s):\n  ${gate.problems.slice(0, 12).join("\n  ")}`), { gate });
   log(`customize: ${results.length} patches applied, brand clean (code + assets)`);
-  return { results };
+  // what the fork depends on finding: the upstream files patches edited, and the ones the added
+  // files import (the drill moves exactly these)
+  const imported = added.flatMap((f) => [...tree.read(f).matchAll(/^import [^"]*"(\.\.?\/[^"]+)";$/gm)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]))));
+  const touched = [...new Set([...written, ...imported])].filter((f) => !added.includes(f) && tree.exists(f)).sort();
+  return { results, touched };
 }
 
 if (import.meta.main) {
