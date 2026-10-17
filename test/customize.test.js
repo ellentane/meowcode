@@ -34,6 +34,15 @@ describe("added-file imports", () => {
     expect(fs.readFileSync(path.join(t.root, "meow.js"), "utf8")).toBe(t.read("meow.js"));
   });
 
+  test("a module that only passes the names on loses to the one that defines them", () => {
+    const t = tree({
+      "ink/renderer.js": 'import { useTheme, Box } from "../theme/provider.js";\nfunction Text() {}\nexport { Box, Text, useTheme };\n',
+      "theme/provider.js": "function useTheme() {}\nfunction Box() {}\nexport { Box, useTheme };\n",
+      "meow.js": 'import { useTheme } from "./ui/theme/provider.js";\n',
+    });
+    expect(resolveAddedImports(t, ["meow.js"])).toEqual(["meow.js: ./ui/theme/provider.js -> ./theme/provider.js"]);
+  });
+
   test("no module, or more than one, is an error", () => {
     expect(() => resolveAddedImports(tree({ "meow.js": MASCOT }), ["meow.js"])).toThrow(/0 modules export useState, useEffect/);
     const two = tree({ "a.js": "export { useState, useEffect };\n", "b.js": "export { useEffect, useState };\n", "meow.js": MASCOT });

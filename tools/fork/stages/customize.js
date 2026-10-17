@@ -54,10 +54,29 @@ function exportsOf(text) {
   return names;
 }
 
+// the exported names a module defines itself, not ones it imports and passes on (vendor/ink's
+// renderer re-exports the theme hooks, for one)
+function ownExportsOf(text) {
+  const imported = new Set();
+  for (const m of text.matchAll(/^import \{([^}]*)\} from/gm))
+    for (const part of m[1].split(",")) { const p = part.trim(); if (p) imported.add(p.split(/\s+as\s+/).pop()); }
+  const names = new Set();
+  for (const m of text.matchAll(/^export \{([^}]*)\}(?! from)/gm))
+    for (const part of m[1].split(",")) {
+      const p = part.trim();
+      if (!p) continue;
+      const [local, as = local] = p.split(/\s+as\s+/);
+      if (!imported.has(local)) names.add(as);
+    }
+  for (const m of text.matchAll(/^export (?:async )?(?:function\*?|const|let|var|class) ([\w$]+)/gm)) names.add(m[1]);
+  return names;
+}
+
 // Added files import carried modules by path, and carry decides the paths: a release can move a
 // module (2.1.301 split React out of the file that was vendor/react/react.js). An import whose
-// path is missing or doesn't export what it asks for is pointed at the one module that does;
-// none or several is an error here, not a bundler failure later.
+// path is missing or doesn't export what it asks for is pointed at the one module that does,
+// preferring the one that defines the names over modules that only pass them on; none or several
+// is an error here, not a bundler failure later.
 export function resolveAddedImports(tree, files) {
   const fixed = [], problems = [];
   let index = null; // rel -> export names, built only if some import needs it
@@ -69,7 +88,11 @@ export function resolveAddedImports(tree, files) {
       const has = (r) => { const t = tree.exists(r) ? tree.read(r) : null; return t != null && want.every((w) => exportsOf(t).has(w)); };
       if (has(target)) return line;
       index ??= new Map(tree.files().map((f) => [f, exportsOf(tree.read(f))]));
-      const hits = [...index].filter(([f, names]) => !files.includes(f) && want.every((w) => names.has(w))).map(([f]) => f);
+      let hits = [...index].filter(([f, names]) => !files.includes(f) && want.every((w) => names.has(w))).map(([f]) => f);
+      if (hits.length > 1) {
+        const own = hits.filter((f) => { const names = ownExportsOf(tree.read(f)); return want.every((w) => names.has(w)); });
+        if (own.length === 1) hits = own;
+      }
       if (hits.length !== 1) { problems.push(`${rel}: ${hits.length} modules export ${want.join(", ")} (${spec} doesn't)${hits.length ? `: ${hits.join(", ")}` : ""}`); return line; }
       let to = path.posix.relative(path.posix.dirname(rel), hits[0]);
       if (!to.startsWith(".")) to = `./${to}`;
