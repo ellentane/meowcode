@@ -142,7 +142,11 @@ export async function ask({ prompt, schema, model, validate, tag = "", acceptPar
   const cfile = path.join(CACHE, h.slice(0, 2), h + ".json");
   try {
     const hit = JSON.parse(fs.readFileSync(cfile, "utf8"));
-    validate?.(hit.out);
+    // A cached answer that fails validation was taken as partial (nothing else is cached), so
+    // where partial answers are allowed it is taken again: asking anew would get a different
+    // answer, which changes the names other modules' prompts show, and a rerun would pay for all
+    // of those instead of replaying the cache.
+    try { validate?.(hit.out); } catch (e) { if (!acceptPartial) throw e; }
     stats.cached++;
     return hit.out;
   } catch {}
