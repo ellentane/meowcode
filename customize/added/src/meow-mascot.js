@@ -454,8 +454,11 @@ function SpriteRow({ cells, row, paint, eyeColor }) {
   });
 }
 
+// shimmer: a shimmer pass's progress in [0,1] (or null for none) from a caller that animates the
+// cat itself, such as /update's chat messages; the cat then runs no timers of its own.
 export function MeowMascot(props = {}) {
-  const { pose = "default", color = "meow_body", paint, animate = true } = props;
+  const { pose = "default", color = "meow_body", paint, animate = true, shimmer } = props;
+  const scripted = shimmer !== undefined;
   const hidden = useIsHidden();
   const theme = useResolvedTheme();
   const reducedMotion = usePrefersReducedMotion();
@@ -465,14 +468,14 @@ export function MeowMascot(props = {}) {
   const ansi = !truecolor && typeof themeValue === "string" && themeValue.startsWith("ansi:");
   // Only animate the resting cat. Scripted sequences (jumps, turns, the ultra
   // wand glow) pass their own pose/paint and stay in charge.
-  const live = animate && (truecolor || ansi) && !reducedMotion && !paint && !hidden;
+  const live = animate && !scripted && (truecolor || ansi) && !reducedMotion && !paint && !hidden;
   const { progress, fidget } = useIdleAnimation(live);
   if (hidden) return null;
 
   let shownPose = pose;
   if (live && fidget && isDefaultPose(pose)) shownPose = { ...NAMED_POSES.default, ...fidget };
 
-  const shown = reducedMotion ? null : progress;
+  const shown = reducedMotion ? null : scripted ? shimmer : progress;
   const painter =
     paint ??
     (truecolor ? shimmerPaint(base, shown) : ansi ? ansiShimmerPaint(themeValue, shown) : () => color);

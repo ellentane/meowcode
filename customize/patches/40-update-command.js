@@ -7,12 +7,13 @@ import { functionContaining, specifier, AnchorMissing } from "../../tools/fork/l
 
 const NEEDLE = 'getCommandsForGroup("fleetFork")';
 // the lazy import is relative to wherever upstream keeps the command registry
+// local-jsx: plain /update opens the release review dialog; its subcommands answer in text
 const DEF = (file) => `var updateCommand = {
-  type: "local",
+  type: "local-jsx",
   name: "update",
-  description: "Check for and install Meowcode updates",
-  argumentHint: "[now|rollback|log]",
-  supportsNonInteractive: true,
+  description: "See what's new in Meowcode and update",
+  argumentHint: "[now|status|check|rollback|log]",
+  requires: { ink: true },
   load: () => import("${specifier(file, "commands/update-command.js")}")
 };
 `;
