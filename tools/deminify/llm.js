@@ -132,9 +132,21 @@ async function runClaude(model, prompt, schemaStr, timeoutMs) {
   return { answer, usage, tools: 0, cost: j?.total_cost_usd ?? 0, err: answer ? null : (j?.result ?? (err || out).slice(-300)) };
 }
 
+// Model "fake:<anything>": no model at all. Every TARGETS id gets a name hashed from the prompt,
+// so the same prompt always gets the same names: for checking that a naming run is reproducible
+// (two runs, same tree) without paying for one. Answers take a random 0-3 s, as real ones take
+// varying time (longer than building a module's model), or a run would not show what depends
+// on which answer comes first.
+// Nothing is cached.
+function fakeAnswer(prompt) {
+  const ids = [...prompt.matchAll(/^(_\$\d+): /gm)].map((m) => m[1]);
+  return { names: ids.map((id) => ({ id, name: "n" + crypto.createHash("sha1").update(prompt + "\0" + id).digest("hex").slice(0, 10) })) };
+}
+
 // ask({ prompt, schema, model, validate? }) -> structured_output
 // `validate(out)` may throw to reject an answer (counts as a retryable failure).
 export async function ask({ prompt, schema, model, validate, tag = "", acceptPartial = false }) {
+  if (model.startsWith("fake:")) { stats.calls++; await sleep(Math.random() * 3000); return fakeAnswer(prompt); }
   const codex = model.startsWith("codex:") || model.startsWith("opencode:") || model.startsWith("claude:");
   if (!codex && Buffer.byteLength(prompt) > MAX_ARG) throw new Error(`prompt too large (${Buffer.byteLength(prompt)} bytes)`);
   const schemaStr = JSON.stringify(schema);
