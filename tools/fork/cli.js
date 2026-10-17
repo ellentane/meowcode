@@ -68,8 +68,8 @@ function stage(name, label) {
   log(`── ${step}/${STAGES.length} ${name}`);
 }
 
-function lockRun(label) {
-  claimRun({ label });
+function lockRun(label, opts) {
+  claimRun({ label }, opts);
   updateState({ repo: REPO });
 }
 
@@ -166,7 +166,7 @@ function startNamesPass() {
 async function cmdUpdate(args) {
   const quiet = args.includes("--notify");
   const want = args.find((a) => /^\d+\.\d+\.\d+$/.test(a));
-  lockRun("update");
+  lockRun("update", { preempt: ["names"] });
   let version;
   try {
     stage("fetch", "update");

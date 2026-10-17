@@ -42,7 +42,14 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 
 // One pipeline run at a time (update, build, the naming pass): the check and the claim happen
 // under the state lock, so two runs started together can't both get in. Released on exit.
-export function claimRun(fields = {}) {
+// `preempt`: labels of runs this one stops and replaces (an update doesn't wait for the background
+// naming pass of the release before it: its answers are cached, so a later pass picks them up).
+export function claimRun(fields = {}, { preempt = [] } = {}) {
+  const holder = readState().run;
+  if (holder?.pid && holder.pid !== process.pid && alive(holder.pid) && preempt.some((p) => (holder.label ?? "").split(" ")[0] === p)) {
+    try { process.kill(holder.pid, "SIGTERM"); } catch {}
+    for (let i = 0; i < 300 && alive(holder.pid); i++) Bun.sleepSync(50);
+  }
   updateState((s) => {
     if (s.run?.pid && s.run.pid !== process.pid && alive(s.run.pid)) throw new Error(`${s.run.label ?? "an update"} is already running (pid ${s.run.pid})`);
     return { run: { pid: process.pid, at: new Date().toISOString(), ...fields } };
