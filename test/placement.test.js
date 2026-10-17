@@ -70,4 +70,43 @@ describe("placement", () => {
     expect(loc["chunk-b.js"]).toBe("services/artifacts/index.js");
     expect(loc["chunk-a.js"]).toBe("services/mcp/index.js");
   });
+
+  test("a new file that only shares boilerplate with React goes where its neighbours are", () => {
+    // 2.1.301: a consent dialog landed in vendor/react/ because two React-runtime statements paired
+    const R = tree({ "vendor/react/react.js": "export { useState };\n", "ui/components/select.js": "export { Select };\n", "ui/components/hint.js": "export { Hint };\n", "ui/hooks/timeout.js": "export { useTimeout };\n" });
+    const files = { "chunk-dialog01.js": `import { useState } from "./chunk-reactrt1.js";\nimport { Select } from "./chunk-selectx1.js";\nimport { Hint } from "./chunk-hintxxx1.js";\nimport { useTimeout } from "./chunk-timeout1.js";\nfunction ConsentDialog() {}\nexport { ConsentDialog };\n`,
+      "chunk-reactrt1.js": "", "chunk-selectx1.js": "", "chunk-hintxxx1.js": "", "chunk-timeout1.js": "" };
+    for (let i = 0; i < 30; i++) files[`chunk-user${String(i).padStart(4, "0")}.js`] = `import { useState } from "./chunk-reactrt1.js";\n`; // React: imported everywhere
+    const N = tree(files, Object.fromEntries(Object.keys(files).map((f) => [f, 1])));
+    const loc = place(R, N, {
+      "chunk-reactrt1.js": { binds: [], rbytes: [["vendor/react/react.js", 1000, 1000]] },
+      "chunk-selectx1.js": { binds: [], rbytes: [["ui/components/select.js", 1000, 1000]] },
+      "chunk-hintxxx1.js": { binds: [], rbytes: [["ui/components/hint.js", 1000, 1000]] },
+      "chunk-timeout1.js": { binds: [], rbytes: [["ui/hooks/timeout.js", 1000, 1000]] },
+      "chunk-dialog01.js": { rel: "vendor/react/react.js", cover: 0.05, binds: [], rbytes: [["vendor/react/react.js", 50, 1000]] },
+    });
+    expect(loc["chunk-dialog01.js"]).toBe("ui/components/consent-dialog.js");
+  });
+
+  test("a file is named after what it defines, never after what it re-exports", () => {
+    const R = tree({ "ui/dialog.js": "export { Dialog };\n" });
+    const N = tree({ "chunk-dialog01.js": "function ConsentDialog() {}\nexport { ConsentDialog };\n",
+      "chunk-aggreg01.js": 'import { ConsentDialog } from "./chunk-dialog01.js";\nimport "./chunk-dialog01.js";\nexport { ConsentDialog };\n' },
+    { "chunk-dialog01.js": 1, "chunk-aggreg01.js": 1 });
+    const loc = place(R, N, { "chunk-dialog01.js": { rel: "ui/dialog.js", cover: 1, binds: [], rbytes: [] } });
+    expect(loc["chunk-dialog01.js"]).toBe("ui/consent-dialog.js");
+    expect(loc["chunk-aggreg01.js"]).not.toContain("consent-dialog");
+  });
+
+  test("a root-level chunk an earlier release left gets a name and its neighbourhood's directory", () => {
+    const R = tree({ "chunk-oldroot1.js": "export { a };\n", "widgets/render.js": "export { renderWidget };\n", "widgets/layout.js": "export { layoutWidget };\n" });
+    const N = tree({ "chunk-newroot1.js": 'import { renderWidget } from "./chunk-render01.js";\nimport { layoutWidget } from "./chunk-layout01.js";\nfunction parseWidgetConfig() {}\nexport { parseWidgetConfig };\n', "chunk-render01.js": "", "chunk-layout01.js": "" },
+      { "chunk-newroot1.js": 1, "chunk-render01.js": 1, "chunk-layout01.js": 1 });
+    const loc = place(R, N, {
+      "chunk-newroot1.js": { binds: [], rbytes: [["chunk-oldroot1.js", 1000, 1000]] },
+      "chunk-render01.js": { binds: [], rbytes: [["widgets/render.js", 1000, 1000]] },
+      "chunk-layout01.js": { binds: [], rbytes: [["widgets/layout.js", 1000, 1000]] },
+    });
+    expect(loc["chunk-newroot1.js"]).toBe("widgets/parse-widget-config.js");
+  });
 });

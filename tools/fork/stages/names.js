@@ -235,14 +235,18 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
     if (want && !taken.has(want)) { loc[nrel] = want; taken.add(want); }
   }
   // A file whose location would be a bundler chunk name (a new file, or one an earlier release
-  // left with its chunk name) is named after what it exports: the export most of the tree
-  // imports, in kebab case (AgentTranscriptFetchError -> agent-transcript-fetch-error.js). One
-  // that exports nothing with a real name keeps the chunk name. A new file goes next to its
-  // closest relative: the old file most of its code came from, else the directory most of the
-  // files it imports and is imported by ended up in.
+  // left with its chunk name) is named after what it defines and exports: the export most of
+  // the tree imports, in kebab case (AgentTranscriptFetchError -> agent-transcript-fetch-error.js),
+  // never one it merely re-exports. One that defines nothing with a real name keeps the chunk
+  // name. A new file goes where its code came from when a good part of it did (30%: a few shared
+  // boilerplate statements put a new dialog in vendor/react), else to its neighbourhood: the
+  // directory the modules it imports and is imported by ended up in, each counting by how
+  // specific it is (React, imported by hundreds, says almost nothing). A renamed file the root or
+  // new/ held goes to its neighbourhood too.
   const CHUNK = /^chunk-[a-z0-9]{8}\.m?js$/;
   const code = newRels.filter((r) => /\.m?js$/.test(r));
   const uses = new Map(), near = new Map(); // rel -> Map(export -> importers); rel -> related files
+  const importerCount = new Map(); // rel -> modules that import it
   const relate = (a, b) => { if (!near.has(a)) near.set(a, []); near.get(a).push(b); };
   for (const rel of code) {
     let text = ""; try { text = fs.readFileSync(path.join(newTree, rel), "utf8"); } catch {}
@@ -251,11 +255,40 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
       if (!uses.has(to)) uses.set(to, new Map());
       for (const part of m[1].split(",")) { const n = part.trim().split(/\s+as\s+/)[0]; if (n) uses.get(to).set(n, (uses.get(to).get(n) ?? 0) + 1); }
     }
-    for (const to of signature(newTree, rel).files) { relate(rel, to); relate(to, rel); }
+    for (const to of signature(newTree, rel).files) { relate(rel, to); relate(to, rel); importerCount.set(to, (importerCount.get(to) ?? 0) + 1); }
   }
+  // Each related module votes for its directory and every directory above it; the answer is
+  // found from the top down: the area with the most weight (ui/ over vendor/ for a dialog that
+  // imports a dozen ui modules and React), then its child as long as that child holds at least
+  // half of it.
+  const neighbourhood = (rel) => {
+    const score = new Map();
+    for (const r of near.get(rel) ?? []) {
+      const d = loc[r] && path.posix.dirname(loc[r]);
+      if (!d || d === "." || d === "new") continue;
+      const w = 1 / Math.log2(2 + (importerCount.get(r) ?? 0));
+      const parts = d.split("/");
+      for (let i = 1; i <= parts.length; i++) { const a = parts.slice(0, i).join("/"); score.set(a, (score.get(a) ?? 0) + w); }
+    }
+    const childrenOf = (dir) => [...score].filter(([d]) => (dir ? d.startsWith(dir + "/") && !d.slice(dir.length + 1).includes("/") : !d.includes("/")));
+    let dir = "";
+    for (;;) {
+      const best = childrenOf(dir).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0];
+      if (!best || (dir && best[1] < score.get(dir) * 0.5)) break;
+      dir = best[0];
+    }
+    return dir || null;
+  };
+  // the names a module exports for bindings it declares itself (not imports passed on)
   const exported = (rel) => {
     let text = ""; try { text = fs.readFileSync(path.join(newTree, rel), "utf8"); } catch {}
-    const out = [...signature(newTree, rel).names];
+    const imported = new Set();
+    for (const m of text.matchAll(/^import \{([^}]*)\} from/gm)) for (const part of m[1].split(",")) { const l = part.trim().split(/\s+as\s+/).pop(); if (l) imported.add(l); }
+    for (const m of text.matchAll(/^import (?:\* as )?([\w$]+)(?:,|\s+from)/gm)) imported.add(m[1]);
+    const out = [];
+    for (const m of text.matchAll(/^export \{([^}]*)\}(?!\s*from)/gm)) {
+      for (const part of m[1].split(",")) { const [l, e = l] = part.trim().split(/\s+as\s+/); if (l && !imported.has(l)) out.push(e); }
+    }
     for (const m of text.matchAll(/^export (?:async )?(?:function\*?|const|let|var|class) ([\w$]+)/gm)) out.push(m[1]);
     return out;
   };
@@ -283,7 +316,8 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
     if (!l || !CHUNK.test(path.posix.basename(l))) continue;
     const n = nameFor(rel);
     if (!n) continue;
-    const dir = path.posix.dirname(l);
+    let dir = path.posix.dirname(l);
+    if (dir === "." || dir === "new") dir = neighbourhood(rel) ?? dir;
     loc[rel] = unique(dir === "." ? "" : dir, n); taken.add(loc[rel]); renamed.push([l, loc[rel]]);
   }
   const fresh = [];
@@ -291,13 +325,9 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
     if (loc[nrel]) continue;
     const isCode = /\.m?js$/.test(nrel);
     const f = matches.map((m) => m.files[nrel]).find((x) => x?.rel);
-    let dir = f ? path.posix.dirname(f.rel) : null;
-    if (dir == null && isCode) {
-      const count = new Map();
-      for (const r of near.get(nrel) ?? []) { const d = loc[r] && path.posix.dirname(loc[r]); if (d && d !== "new") count.set(d, (count.get(d) ?? 0) + 1); }
-      dir = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? "new";
-    }
-    dir ??= "assets";
+    let dir = f && f.cover >= 0.3 ? path.posix.dirname(f.rel) : null;
+    if (dir == null && isCode) dir = neighbourhood(nrel) ?? (f ? path.posix.dirname(f.rel) : "new");
+    dir ??= f ? path.posix.dirname(f.rel) : "assets";
     if (dir === ".") dir = "";
     const base = (isCode && CHUNK.test(path.posix.basename(nrel)) && nameFor(nrel)) || path.posix.basename(nrel);
     loc[nrel] = unique(dir, base); taken.add(loc[nrel]); fresh.push([nrel, loc[nrel]]);
