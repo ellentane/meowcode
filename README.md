@@ -48,7 +48,11 @@ Open sessions keep their binary; new sessions get the new one.
    (`find-git-repository-root.js`), next to the code it belongs with. The result is committed
    to `upstream`: one commit per release, pristine (no fork changes), so
    `git diff upstream~1 upstream` is the readable upstream changelog. Bindings nothing matched
-   keep their minified names; `bun fork names` fills them in with an LLM in the background.
+   keep their minified names; `bun fork names` fills them in with an LLM in the background
+   (2.1.301: 22,521 bindings, about $5 of Haiku). Its answers are cached and import cycles are
+   named in a fixed order, so the same release always gets the same prompts: a rerun (after a
+   placement fix, say) replays the cache for free, and the `fake:` model checks that without
+   any model.
    Every babel pass runs on all cores, largest modules first; a release carries in about a
    minute and a half.
 3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and

@@ -215,12 +215,18 @@ async function askAll(mod, stage, model, targets, info, mk, modelName, winSize, 
   return got;
 }
 
+// The names `mod` may see of other modules: all but those of import-cycle mates after it in the
+// cycle's order (see scheduling), which may or may not be done when it runs.
+const visibleTo = (mod) => new Proxy(names, {
+  get: (o, dep) => (typeof dep === "string" && dep !== mod && sccOf[dep] === sccOf[mod] && !(rank[dep] < rank[mod]) ? { ...o[dep], final: {} } : o[dep]),
+});
+
 // Module with every import renamed to its dependency's final export name.
 function modelWithImports(mod, renameTop) {
   const code = fs.readFileSync(path.join(SRC, mod), "utf8");
   const model = new ModuleModel(code, mod);
   if (renameTop) finalTopNames(model, names[mod].top, carriedOf(mod));
-  for (const [b, desired] of importDesired(model, mod, names, index, carriedOf(mod))) model.rename(b, desired);
+  for (const [b, desired] of importDesired(model, mod, visibleTo(mod), index, carriedOf(mod))) model.rename(b, desired);
   return model;
 }
 
@@ -360,7 +366,29 @@ const sccOf = {};
     }
   }
 }
-const blockers = (m) => deps[m].filter((d) => sccOf[d] !== sccOf[m]);
+// Inside an import cycle no order is right, and naming its modules concurrently made a module's
+// prompt show a cycle-mate's new names or not depending on which finished first: a rerun asked
+// different questions (and paid for them) and its names were not reproducible. Each cycle gets a
+// fixed order (fewest imports inside the cycle first, then by path); a module waits for the
+// cycle-mates it imports that come before it, and sees nothing of those after it (visibleTo).
+const rank = {};
+{
+  const members = {};
+  for (const m of mods) (members[sccOf[m]] ??= []).push(m);
+  for (const list of Object.values(members)) {
+    const left = new Set(list);
+    for (let r = 0; left.size; r++) {
+      let best = null, fewest = Infinity;
+      for (const m of [...left].sort()) {
+        const n = deps[m].filter((d) => d !== m && left.has(d)).length;
+        if (n < fewest) { fewest = n; best = m; }
+      }
+      rank[best] = r;
+      left.delete(best);
+    }
+  }
+}
+const blockers = (m) => deps[m].filter((d) => sccOf[d] !== sccOf[m] || rank[d] < rank[m]);
 // longest chain of dependents above each module: schedule tall ones first
 const dependents = {};
 for (const m of mods) for (const d of blockers(m)) (dependents[d] ??= []).push(m);
