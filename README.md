@@ -9,7 +9,7 @@ customize/            the fork itself
   rebrand.js            brand rules: phrases, words (string/comment text only), renames
   rebrand-exact.js      whole-literal swaps (docs links, brand spellings in prose)
   patches/NN-*.js       anchored patches: apply + assert, run in order after the rebrand
-  added/src/            files the fork adds (mascot, cell segmenter, /update and its dialog)
+  added/src/            files the fork adds (mascot, cell segmenter, /update and its dialog, yolo mode)
 tools/fork/           the pipeline (`bun fork ...`)
 tools/deminify/       the naming toolchain it reuses (index, plan, apply, exports, move, name)
 test/                 tests, run against the generated tree
@@ -41,6 +41,26 @@ do what they say. The statusline starts with `⬆ <version> /update` when a newe
 checks hourly, in the background, a few bytes), `⟳ 3/6 customize` while one is building and
 `⟳ 1/2 names` during the naming pass. An update stops a naming pass that is still running (its
 answers are cached). Open sessions keep their binary until `/restart`; new sessions get the new one.
+
+## Yolo mode
+
+Upstream's bypass-permissions mode, renamed (the footer shows `⏵⏵ yolo mode on`; set it as the
+default with `"permissions": {"defaultMode": "bypassPermissions"}` in settings). Nothing asks and
+no model judges anything. Shell commands (Bash, Monitor) go through a guard,
+`customize/added/src/meow-yolo.js`. It reads the command the way the shell would: through sudo, env,
+`bash -c`, eval, heredocs fed to a shell and scripts run with bash, sh, source or `./`, including
+one written earlier in the same command, and it follows cd. It refuses only what would wreck the
+machine:
+- recursive deletes, chmod/chown or moves of `/`, system directories, your home or anything
+  directly in it, the session's directory or anything above it, or a git repository outside
+  the temp directories;
+- writes to disk devices, mkfs, wipefs and repartitioning;
+- fork bombs and `kill -9 -1`.
+
+A refused command comes back to the model with the reason. Upstream's own dangerous-removal
+question, which bypass mode would still stop to ask, is answered by the guard instead. Other
+upstream hard stops (sandbox and peer-isolation restrictions, deny and ask rules) stay. The guard
+does not see what Python or Node code does, nor the Write and Edit tools.
 
 ## How a release becomes a build
 
