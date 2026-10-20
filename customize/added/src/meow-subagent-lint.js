@@ -1,0 +1,152 @@
+// The subagent prompt check: a model-written Agent prompt that breaks the prompting guide is sent
+// back to it before anything launches. Four rules (too short, no deliverable, pressure emphasis,
+// written-out reasoning) are errors; a few habits that do nothing on current models are notes.
+// Text the model only quotes (code fences, `backtick spans`, XML-tagged blocks such as
+// <pasted_content>, and lines starting with ">") is not read by the last three rules; the length
+// rule measures the whole prompt. Pure: no imports, no I/O.
+
+const DASH = "\u2014";
+
+// ---- what is not read ---------------------------------------------------------------------
+// Everything quoted is replaced by a space, so the words around it don't run together.
+export function stripExempt(text) {
+  return String(text ?? "")
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")                                  // fences; an unclosed one runs to the end
+    .replace(/<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\b[^>]*>/g, " ")        // <tag ...>...</tag ...>
+    .replace(/`[^`\n]*`/g, " ")                                             // `spans`
+    .replace(/^[ \t]*>.*$/gm, " ");                                         // > quoted lines
+}
+
+// ---- rule 1: too short --------------------------------------------------------------------
+const MIN_CHARS = 200, MIN_CHARS_INHERITED = 40;
+
+// ---- rule 2: no deliverable ---------------------------------------------------------------
+const LONG_ENOUGH = 600;
+const DELIVERABLE = /\b(?:report|return|list|find|finding|summar|verdict|answer|fix|implement|write|writing|written|wrote|change|output)\w*|\bdone when\b/i;
+// A prompt in another language has result words this list can't see, so the rule only applies to
+// text that is clearly English: 20 words or more, at least 3 of them common English function words.
+const ENGLISH = new Set(("the and of in that is for it with this are you your will from have not each which when " +
+  "then should what how all any if be can into").split(" "));
+function looksEnglish(text) {
+  const words = text.toLowerCase().match(/[a-z']+/g) ?? [];
+  if ((text.match(/\S+/g) ?? []).length < 20) return false;
+  return words.filter((w) => ENGLISH.has(w)).length >= 3;
+}
+
+// ---- rule 3: pressure emphasis ------------------------------------------------------------
+const PRESSURE = /\b(?:CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS|MANDATORY|REQUIRED|ABSOLUTELY|DO NOT)\b/g;
+// All-caps words that are names, not shouting. Words of 4 letters or fewer, and words with "_" or
+// a digit, are never counted; neither is a word directly followed by a file extension (CHANGELOG.md).
+const ACRONYMS = new Set(("README FIXME FALSE ENOENT EACCES EEXIST EPERM ENOTDIR EISDIR EBUSY ENOTEMPTY EMFILE " +
+  "ECONNRESET ECONNREFUSED ETIMEDOUT EADDRINUSE HTTPS STDIN STDOUT STDERR ASCII POSIX SIGINT SIGTERM SIGKILL " +
+  "SIGHUP LICENSE CHANGELOG GITHUB OAUTH REGEX LINUX MACOS UNIX").split(" "));
+const SHOUTED_WORDS = 3;
+function shoutedWords(text) {
+  const out = [];
+  for (const m of text.matchAll(/[A-Za-z0-9_]+/g)) {
+    const w = m[0];
+    if (w.length < 5 || !/^[A-Z]+$/.test(w) || ACRONYMS.has(w)) continue;
+    if (/^\.[a-z][a-z0-9]{0,4}\b/.test(text.slice(m.index + w.length))) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+// ---- rule 4: written-out reasoning --------------------------------------------------------
+const REASONING = /show your reasoning|explain your (?:thought|thinking) process|write out your (?:reasoning|chain of thought)|chain of thought|think out loud|show your work/i;
+
+// ---- notes --------------------------------------------------------------------------------
+const NOTES = [
+  [/think step by step/i, "current models already reason before they answer; the instruction adds nothing"],
+  [/\bbe (?:very |extra |really )?thorough\b/i, "current models are thorough already; effort sets how deep the agent goes"],
+  [/think less/i, "asking a model to think less does nothing; lower the effort instead"],
+  [/\bbe brief\b/i, "lower the effort instead; the agent then starts working quickly"],
+];
+const SONNET_NOTE = [/minimi[sz]e (?:the number of )?tool calls/i, "Sonnet takes it literally and under-explores; say what to find instead"];
+
+const clip = (s, n = 80) => { s = s.replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 3) + "..." : s; };
+
+// -> { errors: { rule, quote, fix }[], notes: string[] }
+export function lintSubagentPrompt({ prompt, inheritContext, model } = {}) {
+  const whole = String(prompt ?? "");
+  const text = stripExempt(whole);
+  const errors = [], notes = [];
+
+  const min = inheritContext ? MIN_CHARS_INHERITED : MIN_CHARS;
+  if (whole.trim().length < min) {
+    errors.push({
+      rule: "short",
+      quote: clip(whole, 60),
+      fix: inheritContext
+        ? `say what to do and what to report back; ${min} characters is the least that does that`
+        : `the agent starts with no context, so say the goal, what you know, and what to report back (at least ${min} characters)`,
+    });
+  }
+
+  if (text.length < LONG_ENOUGH && looksEnglish(text) && !DELIVERABLE.test(text)) {
+    errors.push({
+      rule: "deliverable",
+      quote: clip(text),
+      fix: "state what the agent should hand back (findings with file:line, a diff, a verdict with evidence, an answer) and when it is done",
+    });
+  }
+
+  const pressure = [...new Set(text.match(PRESSURE) ?? [])];
+  const shouted = shoutedWords(text);
+  if (pressure.length || shouted.length >= SHOUTED_WORDS || text.includes("!!")) {
+    errors.push({
+      rule: "pressure",
+      quote: pressure.length ? pressure.join(", ") : shouted.length >= SHOUTED_WORDS ? [...new Set(shouted)].join(", ") : "!!",
+      fix: "drop the capitals and exclamation marks and give the reason for the rule instead; current models follow instructions closely, and pressure makes them over-apply",
+    });
+  }
+
+  const reasoning = text.match(REASONING);
+  if (reasoning) {
+    errors.push({
+      rule: "reasoning",
+      quote: reasoning[0],
+      fix: "ask for a short explanation of the result instead; written-out reasoning in the reply can be refused on Opus and Sonnet",
+    });
+  }
+
+  for (const [re, why] of [...NOTES, ...(/sonnet/i.test(String(model ?? "")) ? [SONNET_NOTE] : [])]) {
+    const m = text.match(re);
+    if (m) notes.push(`"${m[0]}": ${why}`);
+  }
+  return { errors, notes };
+}
+
+// ---- the check the Agent tool calls ---------------------------------------------------------
+// description -> the rules that failed the last time for it. A model that fails the same rule
+// twice in a row for the same task gets through the second time, with the problem as a note.
+const lastFailed = new Map();
+export const resetPromptCheckGuard = () => lastFailed.clear();
+
+const line = (e) => `${e.rule}: "${e.quote}" ${DASH} ${e.fix}`;
+
+// mode: "on" | "warn" | "off" -> { ok, message?, notes }
+export function checkSubagentPrompt({ prompt, inheritContext, model, description, mode = "on" } = {}) {
+  if (mode === "off") return { ok: true, notes: [] };
+  const { errors, notes } = lintSubagentPrompt({ prompt, inheritContext, model });
+  if (!errors.length) {
+    if (typeof description === "string") lastFailed.delete(description);
+    return { ok: true, notes };
+  }
+  if (mode === "warn") return { ok: true, notes: [...errors.map(line), ...notes] };
+
+  const before = typeof description === "string" ? lastFailed.get(description) : undefined;
+  const repeated = errors.filter((e) => before?.has(e.rule));
+  const blocking = errors.filter((e) => !before?.has(e.rule));
+  if (!blocking.length) {
+    // the same problem a second time in a row: let it launch
+    lastFailed.delete(description);
+    return { ok: true, notes: [...repeated.map((e) => `${line(e)} (flagged on the last call too; launched anyway)`), ...notes] };
+  }
+  if (typeof description === "string") lastFailed.set(description, new Set(errors.map((e) => e.rule)));
+  return {
+    ok: false,
+    message: "The subagent prompt was not launched. Rewrite it and call Agent again:\n" + blocking.map((e) => `- ${line(e)}`).join("\n"),
+    notes,
+  };
+}

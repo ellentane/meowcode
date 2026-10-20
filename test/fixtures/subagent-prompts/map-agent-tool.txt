@@ -1,0 +1,5 @@
+In /home/alice/meowcode (a deminified CLI agent harness, "meowcode"), map how the Agent (subagent) tool works. Very thorough. Report with file:line references:
+1. Where the Agent tool is defined: its input schema and the tool description text shown to the model.
+2. How subagent_type "fork" works: how the parent's conversation context is inherited, and how it forces the parent model/effort.
+3. How model is resolved for a subagent (input `model` override vs agent definition frontmatter vs default subagent model setting vs inherit).
+Keep excerpts short; I need the conclusions and locations.
