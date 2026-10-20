@@ -1,0 +1,79 @@
+// The subagent guide module (meow-subagent-guide.js): the model lineup, the clamp that applies the
+// user's caps, the per-model paragraphs, the guide text and the launch line.
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+// the tree under test: the generated src/ by default, or the one verify just built
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+// src/ is the installed build's tree: until a build with this module is installed it lacks it
+const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
+const suite = present ? describe : describe.skip;
+const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
+const { EFFORTS, MODELS, modelFamily, clampSubagentChoice, paragraphsFor, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
+
+suite("subagent guide", () => {
+  test("the lineup", () => {
+    expect(EFFORTS).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(MODELS).toEqual(["haiku", "sonnet", "opus", "fable"]);
+  });
+
+  test("max becomes xhigh with a note", () => {
+    expect(clampSubagentChoice({ model: "opus", effort: "max" }, {})).toEqual({ model: "opus", effort: "xhigh", notes: ["max is not available"] });
+  });
+  test("caps lower model and effort", () => {
+    expect(clampSubagentChoice({ model: "fable", effort: "xhigh" }, { maxModel: "sonnet", maxEffort: "high" }))
+      .toEqual({ model: "sonnet", effort: "high", notes: ["capped from fable", "effort capped from xhigh"] });
+  });
+  test("full and provider ids clamp by family", () => {
+    expect(clampSubagentChoice({ model: "claude-opus-5-5[1m]", effort: "low" }, { maxModel: "sonnet" }).model).toBe("sonnet");
+    expect(modelFamily("anthropic.claude-sonnet-5-5")).toBe("sonnet");
+    expect(clampSubagentChoice({ model: "my-custom-model", effort: "low" }, { maxModel: "haiku" }))
+      .toEqual({ model: "my-custom-model", effort: "low", notes: ["unknown model, not capped"] });
+  });
+  test("under the caps nothing changes", () => {
+    expect(clampSubagentChoice({ model: "haiku", effort: "medium" }, { maxModel: "opus", maxEffort: "xhigh" }).notes).toEqual([]);
+  });
+
+  test("paragraph conditions", () => {
+    const edit = ["Read", "Edit", "Bash"], read = ["Read", "Grep"];
+    const p = (model, effort, toolNames) => paragraphsFor({ model, effort, toolNames, today: "2026-10-20" });
+    expect(p("haiku", "low", read)).toHaveLength(1);          // keep working (haiku)
+    expect(p("haiku", "medium", edit)).toHaveLength(1);       // verification
+    expect(p("sonnet", "medium", edit)).toHaveLength(2);      // keep working (sonnet) + verification
+    expect(p("sonnet", "medium", read)).toEqual([]);
+    expect(p("sonnet", "xhigh", edit)[0]).toStartWith("When the work the user asked for is done and its checks pass");
+    expect(p("opus", "low", [...read, "WebSearch"])).toEqual(["The current date is 2026-10-20."]);
+  });
+
+  test("guide text keeps its measured figures", () => {
+    expect(GUIDE_TEXT).toStartWith("### Choosing a subagent");
+    expect(GUIDE_TEXT).toContain("xhigh 41 / 29.3 / 36.0 ($0.12)");
+    // the old explicit-request-only rule is gone; max is stated as unavailable
+    expect(GUIDE_TEXT).not.toContain("Set this ONLY when");
+    expect(GUIDE_TEXT).toContain("`max` is not available");
+  });
+
+  test("parameter one-liners", () => {
+    expect(MODEL_PARAM_TEXT).toStartWith("Choose by task, within the user's caps.");
+    expect(MODEL_PARAM_TEXT).toEndWith("See Choosing a subagent.");
+    expect(EFFORT_PARAM_TEXT).toStartWith("Choose by task, up to xhigh (max is not available).");
+    expect(EFFORT_PARAM_TEXT).toEndWith("See Choosing a subagent.");
+  });
+
+  test("route guide is short and calm", () => {
+    expect(ROUTE_GUIDE_TEXT.split(/\s+/).filter(Boolean).length).toBeLessThan(250);
+    expect(ROUTE_GUIDE_TEXT).not.toMatch(/\bmax\b/i);
+    expect(ROUTE_GUIDE_TEXT).not.toMatch(/\b(CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS|MANDATORY|REQUIRED|ABSOLUTELY)\b/);
+    expect(ROUTE_GUIDE_TEXT).toContain("start of a turn");
+    expect(ROUTE_GUIDE_TEXT).toContain("one short sentence");
+  });
+
+  test("launch line", () => {
+    expect(launchLine({ model: "sonnet", effort: "medium", context: "briefing", briefingTokens: 38400, notes: ["capped from opus"] }))
+      .toBe("model: sonnet (capped from opus) · effort: medium · context: briefing (38k tokens)");
+    expect(launchLine({ model: "sonnet", effort: "xhigh", context: "fresh", notes: ["capped from opus", "max is not available"] }))
+      .toBe("model: sonnet (capped from opus) · effort: xhigh (max is not available) · context: fresh");
+    // no token count unless the context is a briefing
+    expect(launchLine({ model: "opus", effort: "high", context: "fork", briefingTokens: 9000, notes: [] }))
+      .toBe("model: opus · effort: high · context: fork");
+  });
+});
