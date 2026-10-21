@@ -114,10 +114,13 @@ export default {
     const text = tree.read(file);
     if (!text.includes(sessionImport(file))) throw new AnchorMissing(`${file}: missing ${sessionImport(file)}`);
     const { run, isMain } = runRange(text, file);
-    const begin = run.indexOf(`if (${isMain}) {\n`, run.indexOf(MARK));
+    // the mark, then `if (isMainTurn) { beginRouteTurn(); }`, all before the turn's model override
+    const mark = run.indexOf(MARK);
+    const begin = mark < 0 ? -1 : run.indexOf(`if (${isMain}) {\n`, mark);
+    const call = begin < 0 ? -1 : run.indexOf("beginRouteTurn();", begin);
     const reset = run.indexOf(".some(isHumanUserMessage)) {"); // patch 62's
     const ov = run.search(OVERRIDE_RE);
-    if (begin < 0 || !run.slice(begin).startsWith(`if (${isMain}) {\n`) || run.indexOf("beginRouteTurn();", begin) > ov || begin > ov) throw new AnchorMissing(`${file}: run does not start the turn's log line as the turn starts`);
+    if (mark < 0 || begin < 0 || call < 0 || ov < 0 || call > ov || !/^\s*beginRouteTurn\(\);/.test(run.slice(begin + `if (${isMain}) {\n`.length))) throw new AnchorMissing(`${file}: run does not start the turn's log line as the turn starts`);
     if (reset < 0 || reset > begin) throw new AnchorMissing(`${file}: the turn's log starts before patch 62's reset`);
     // right after `if (started) { markTurnDone(); }`, before the guard is released
     const logged = new RegExp(`^ *if \\((\\w+)\\) \\{\\n *\\w+\\(\\);\\n *\\}\\n *if \\(${escapeRe(isMain)} && \\1\\) \\{\\n *endRouteTurn\\(\\); [^\\n]*\\n *\\}\\n *let (\\w+) = false;\\n *let \\w+ = \\2 \\|\\| this\\.guard\\.end\\(`, "m");

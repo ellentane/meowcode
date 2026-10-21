@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 
@@ -200,3 +200,35 @@ const { routeStatsText, call: routeCall } = cmdPresent ? await import(`${SRC}/co
   });
 });
 
+suite("Route refuses in call() too (a runner path can skip validateInput)", () => {
+  const input = { effort: "low", reason: "a lookup" };
+  test("a non-main context: call refuses with the same text and nothing is routed", async () => {
+    const ctx = { agentContext: { agentType: "subagent" } };
+    expect(routeRefusal(ctx)).toBe(MAIN_ONLY);
+    expect(await RouteTool.create(ctx).validateInput(input)).toEqual({ result: false, message: MAIN_ONLY, errorCode: 1 });
+    await expect(RouteTool.create(ctx).call(input)).rejects.toThrow(MAIN_ONLY);
+    expect(routedEffort()).toBeNull();
+  });
+  test("under CLAUDE_CODE_EFFORT_LEVEL, call refuses with the env text", async () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = "medium";
+    try {
+      expect(routeRefusal({})).toBe("effort is set by CLAUDE_CODE_EFFORT_LEVEL");
+      await expect(RouteTool.create({}).call(input)).rejects.toThrow("effort is set by CLAUDE_CODE_EFFORT_LEVEL");
+      expect(routedEffort()).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL; else process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
+  test("the main session (no agent context, or the main one) may route", () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    try {
+      expect(routeRefusal({})).toBeUndefined();
+      expect(routeRefusal({ agentContext: { agentType: "main" } })).toBeUndefined();
+    } finally {
+      if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+    routeEvent({ type: "user_turn" });
+  });
+});

@@ -75,7 +75,17 @@ export function mainTurnEffort(level) {
 }
 
 // ---- the Route tool -------------------------------------------------------------------------
-const MAIN_ONLY = "Route sets the main session's own effort; a subagent's effort is set when it is launched";
+export const MAIN_ONLY = "Route sets the main session's own effort; a subagent's effort is set when it is launched";
+
+// Why `context` (a tool context, or the view wrapTool gives create()) can't route, or undefined.
+// Only the main session's own requests read the routed level. A fork's tool list is the parent's
+// (it shares the parent's cache), so it carries Route too and is turned away here. Under
+// CLAUDE_CODE_EFFORT_LEVEL every request's effort is the env's: nothing to change.
+export function routeRefusal(context) {
+  if (context?.agentContext !== undefined && !isMainAgentContext(context.agentContext)) return MAIN_ONLY;
+  if (getEffortLevelFromEnvironment() !== undefined) return EFFORT_SET_BY_ENV;
+  return undefined;
+}
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
@@ -122,15 +132,14 @@ export const RouteTool = wrapTool({
   },
   create(context) {
     return {
-      // Only the main session's own requests read the routed level. A fork's tool list is the
-      // parent's (it shares the parent's cache), so it carries Route too and is turned away here.
-      // Under CLAUDE_CODE_EFFORT_LEVEL every request's effort is the env's: nothing to change.
       async validateInput() {
-        if (context.agentContext !== undefined && !isMainAgentContext(context.agentContext)) return { result: false, message: MAIN_ONLY, errorCode: 1 };
-        if (getEffortLevelFromEnvironment() !== undefined) return { result: false, message: EFFORT_SET_BY_ENV, errorCode: 2 };
-        return { result: true };
+        const refused = routeRefusal(context);
+        return refused === undefined ? { result: true } : { result: false, message: refused, errorCode: refused === MAIN_ONLY ? 1 : 2 };
       },
+      // again here: a call that runs elsewhere (a session tool runner) skips validateInput
       async call({ effort, reason }) {
+        const refused = routeRefusal(context);
+        if (refused !== undefined) throw Error(refused);
         const { effort: level, notes } = clampSubagentChoice({ effort }, { maxEffort: readSubagentSettings().maxEffort });
         const why = oneLine(reason);
         const from = baseline;
