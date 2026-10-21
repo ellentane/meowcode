@@ -15,6 +15,13 @@ export function setOwnTurnEffort(agentId, effort) {
   else own.delete(agentId);
 }
 
+// A new agent under an id an earlier one had starts at its own effort, not at what was set for the
+// earlier one: a teammate's id is its name in its team (`name@team`), so a team made again (after
+// /clear, say) brings back the same ids. Each spawn clears the ids it starts under.
+export function clearOwnTurnEffort(...agentIds) {
+  for (const id of agentIds) if (typeof id === "string" && id) own.delete(id);
+}
+
 export function ownTurnEffort(agentId) {
   return typeof agentId === "string" ? own.get(agentId) : undefined;
 }

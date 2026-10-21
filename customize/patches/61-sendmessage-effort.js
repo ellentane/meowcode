@@ -11,15 +11,22 @@
 //     wakes it), or a running in-process teammate (effortTarget, meow-send-effort.js), refuses the
 //     whole call with
 //     EFFORT_ONLY_RUNNING, a tool error. Otherwise the level goes through the user's effort cap
-//     (clampSubagentChoice), is recorded on the recipient's task by replacing the task in the
-//     task registry the way upstream updates tasks (a new object, so the footer row's memo sees
-//     the new text, patch 58), and becomes the recipient's own turn effort (setOwnTurnEffort,
+//     (clampSubagentChoice) and becomes the recipient's own turn effort (setOwnTurnEffort,
 //     meow-turn-effort.js): its next request states it in the per-message effort marker and keeps
 //     its cache, or, where per-message effort is unavailable, sends it top-level (patch 54);
-//   - deliver's result, whatever route it took, ends with `effort now: <level>` (withEffortNow);
+//   - the effort counts only for a message that was delivered: the own turn effort goes in before
+//     the delivery (a route that resumes an idle agent runs it inside the delivery, inline to its
+//     end, so set afterwards it would come too late) and is put back as it was when the delivery
+//     throws or returns `success: false`; the recipient's task and the result change only after a
+//     delivery that went through. The task is replaced in the task registry the way upstream
+//     updates tasks (a new object, so the footer row's memo sees the new text, patch 58);
+//   - deliver's result, whatever route delivered it, ends with `effort now: <level>` (withEffortNow);
 //   - an idle agent the message wakes is resumed (resumeAgent), which builds its task record again:
 //     the record takes the agent's own turn effort when it has one (patch 52 falls back to the
 //     definition's effort), so the row keeps the level SendMessage set.
+// A teammate's id is its name in its team, so a team made again (after /clear) reuses it: an
+// in-process teammate's spawn (handleSpawnInProcess) clears what was set for its ids before it
+// starts (clearOwnTurnEffort). A subagent's spawn already sets its own (patch 54).
 // The model of a running agent does not change. Every upstream local the inserted code uses is
 // captured from deliver's own text; module-level names are checked to be bound at module level.
 import { fileWith, specifier, ensureImport, parseModule, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
@@ -31,7 +38,7 @@ const ZOD_RE = /^import \{[^}]*\bobject\b[^}]*\} from "([^"]*zod[^"]*)";$/m;
 const CONTEXT_RE = /^ *let (\w+) = createToolContextView\(\w+, (\w+)\);\n/m;
 const RECIPIENT_RE = /^ *let (\w+) = \(isProtocolResponse\(\w+\) \? \w+ : undefined\) \?\? \(await resolveMessageRecipient\(/m;
 const NOT_FOUND_RE = (recipient) => new RegExp(`^( *)if \\(${escapeRe(recipient)}\\.kind === "not-found"\\) \\{\\n`, "m");
-const MODULE_NAMES = ["parseSocketAddress", "isLocalTopLevelSession", "isLocalAgent", "isInProcessTeammate", "isCompletedAgentWaitingOnBackgroundWork", "meowEffortEnum", "EFFORTS", "SEND_EFFORT_PARAM_TEXT", "clampSubagentChoice", "readSubagentSettings", "setOwnTurnEffort", "effortTarget", "withEffortNow", "EFFORT_ONLY_RUNNING", "EFFORT_SET_BY_ENV", "getEffortLevelFromEnvironment"];
+const MODULE_NAMES = ["parseSocketAddress", "isLocalTopLevelSession", "isLocalAgent", "isInProcessTeammate", "isCompletedAgentWaitingOnBackgroundWork", "meowEffortEnum", "EFFORTS", "SEND_EFFORT_PARAM_TEXT", "clampSubagentChoice", "readSubagentSettings", "setOwnTurnEffort", "ownTurnEffort", "effortTarget", "withEffortNow", "EFFORT_ONLY_RUNNING", "EFFORT_SET_BY_ENV", "getEffortLevelFromEnvironment"];
 
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
@@ -39,6 +46,10 @@ const target = (tree) => fileWith(tree, "broadcast (to: \"*\") is no longer supp
 const resumeFile = (tree) => fileWith(tree, "subagent_resume_fork_prompt_missing", "agent/subagents/subagent-resume.js");
 const RESUME_ID_RE = /^ *let (\w+) = \w+\.get\((\w+)\);\n *let \w+ = isLocalAgent\(\1\) \? \1\.result : undefined;\n/m;
 const RESUME_TASK_RE = /^( *)let \w+ = createBackgroundedLocalAgentTask\(\{\n( *)/m;
+const spawnFile = (tree) => fileWith(tree, "[handleSpawnInProcess] Started agent execution for", "agent/teams/spawn-teammate.js");
+const SPAWN_START_RE = /^( *)startInProcessAgent\(\{\n *identity: (\w+)\.identity,\n/m;
+const spawnImport = (file) => `import { clearOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
+const MARK_SPAWN = "// meowcode: effort on a running agent: a new teammate";
 // patch 55's import, the same statement, so ensureImport adds nothing twice
 const resumeImport = (file) => `import { ownTurnEffort, setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
 const importsOf = (file, text, tree) => {
@@ -48,7 +59,7 @@ const importsOf = (file, text, tree) => {
     `import { enumSchema as meowEffortEnum } from "${zod[1]}";`,
     `import { EFFORTS, SEND_EFFORT_PARAM_TEXT, clampSubagentChoice } from "${specifier(file, "meow-subagent-guide.js")}";`,
     `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
-    `import { setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`,
+    `import { ownTurnEffort, setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`,
     `import { effortTarget, withEffortNow, EFFORT_ONLY_RUNNING, EFFORT_SET_BY_ENV } from "${specifier(file, "meow-send-effort.js")}";`,
     `import { getEffortLevelFromEnvironment } from "${specifier(file, fileWith(tree, "function getEffortLevelFromEnvironment(", "agent/models/permission-effort-config.js"))}";`,
     `import { isCompletedAgentWaitingOnBackgroundWork } from "${specifier(file, fileWith(tree, "function isCompletedAgentWaitingOnBackgroundWork(", "meowcode-engine.js"))}";`,
@@ -123,19 +134,39 @@ ${i}  if (meowTarget === undefined) {
 ${i}    throw Error(EFFORT_ONLY_RUNNING);
 ${i}  }
 ${i}  let meowLevel = clampSubagentChoice({ effort: ${input}.effort }, { maxEffort: readSubagentSettings().maxEffort }).effort;
-${i}  ${pc}.taskRegistry.update(meowTarget.taskId, task => ({
-${i}    ...task,
-${i}    effort: meowLevel
-${i}  }));
+${i}  // in before the delivery, which may run a resumed agent to its end; put back if it is not delivered
+${i}  meowEffortSent = {
+${i}    target: meowTarget,
+${i}    level: meowLevel,
+${i}    before: ownTurnEffort(meowTarget.agentId),
+${i}    taskRegistry: ${pc}.taskRegistry
+${i}  };
 ${i}  setOwnTurnEffort(meowTarget.agentId, meowLevel);
-${i}  meowEffortNow = meowLevel;
 ${i}}
 ${m}`);
       const indent = /^( *)\S/m.exec(body)[1];
       body = `
-${indent}${MARK}: every route's result says the effort now in force
+${indent}${MARK}: it counts once the message is delivered, and the result says the effort now in force
 ${indent}let meowEffortNow;
-${indent}let meowDelivered = await (async () => {${body}})();
+${indent}let meowEffortSent;
+${indent}let meowDelivered;
+${indent}try {
+${indent}  meowDelivered = await (async () => {${body}})();
+${indent}} catch (meowError) {
+${indent}  if (meowEffortSent) {
+${indent}    setOwnTurnEffort(meowEffortSent.target.agentId, meowEffortSent.before);
+${indent}  }
+${indent}  throw meowError;
+${indent}}
+${indent}if (meowEffortSent && meowDelivered?.data?.success === false) {
+${indent}  setOwnTurnEffort(meowEffortSent.target.agentId, meowEffortSent.before);
+${indent}} else if (meowEffortSent) {
+${indent}  meowEffortSent.taskRegistry.update(meowEffortSent.target.taskId, task => ({
+${indent}    ...task,
+${indent}    effort: meowEffortSent.level
+${indent}  }));
+${indent}  meowEffortNow = meowEffortSent.level;
+${indent}}
 ${indent}return withEffortNow(meowDelivered, meowEffortNow);
 ${indent.slice(2)}`;
       text = text.slice(0, d.start) + body + text.slice(d.end);
@@ -168,6 +199,23 @@ ${vi}}${text.slice(v.start)}`;
       tree.write(resume, rtext);
     }
     ensureImport(tree, resume, resumeImport(resume));
+
+    // an in-process teammate's spawn: nothing set for an earlier agent under its ids
+    const spawn = spawnFile(tree);
+    let stext = tree.read(spawn);
+    if (!stext.includes(MARK_SPAWN)) {
+      const fn = stext.indexOf("async function handleSpawnInProcess(");
+      const end = fn < 0 ? -1 : stext.indexOf("\n}\n", fn);
+      const start = end < 0 ? null : SPAWN_START_RE.exec(stext.slice(fn, end));
+      if (!start) throw new AnchorMissing(`${spawn}: handleSpawnInProcess: startInProcessAgent({ identity: <spawn result>.identity, ... })`);
+      const [m, i, result] = start;
+      const at = fn + start.index;
+      stext = stext.slice(0, at) + `${i}${MARK_SPAWN} starts at its own effort, not one set for an earlier agent under its ids
+${i}clearOwnTurnEffort(${result}.identity.agentId, ${result}.identity.resumableAgentId);
+` + stext.slice(at);
+      tree.write(spawn, stext);
+    }
+    ensureImport(tree, spawn, spawnImport(spawn));
   },
   async assert(tree) {
     const file = target(tree);
@@ -180,7 +228,12 @@ ${vi}}${text.slice(v.start)}`;
       if (!body.includes(s)) throw new AnchorMissing(`${file}: deliver: missing ${s}`);
     }
     if (body.indexOf("throw Error(EFFORT_SET_BY_ENV);") > body.indexOf("let meowTarget = effortTarget(")) throw new AnchorMissing(`${file}: deliver: the env level is checked after the recipient's effort is touched`);
-    if (!/\.taskRegistry\.update\(meowTarget\.taskId, task => \(\{\n *\.\.\.task,\n *effort: meowLevel\n/.test(body)) throw new AnchorMissing(`${file}: deliver: the task is not replaced with the new effort`);
+    // the task and the result change only after the delivery, which an undelivered message undoes
+    const after = body.indexOf("meowDelivered = await (async () => {");
+    const done = body.indexOf("\n", body.lastIndexOf("})();"));
+    if (after < 0 || done < after || (body.slice(done).match(/setOwnTurnEffort\(meowEffortSent\.target\.agentId, meowEffortSent\.before\);/g) ?? []).length !== 2 || !/meowDelivered\?\.data\?\.success === false/.test(body.slice(done))) throw new AnchorMissing(`${file}: deliver: an undelivered message does not put the effort back`);
+    if (!/\.taskRegistry\.update\(meowEffortSent\.target\.taskId, task => \(\{\n *\.\.\.task,\n *effort: meowEffortSent\.level\n/.test(body.slice(done)) || /\.taskRegistry\.update\(meowTarget\./.test(body)) throw new AnchorMissing(`${file}: deliver: the task is not replaced with the new effort after the delivery`);
+    if (!/meowEffortNow = meowEffortSent\.level;/.test(body.slice(done))) throw new AnchorMissing(`${file}: deliver: the result's effort is set before the delivery`);
     const v = await validateBody(tree, file);
     if (!/^\s*\/\/ meowcode: effort on a running agent: not for another session[^\n]*\n *if \(\w+\.effort !== undefined && \(getEffortLevelFromEnvironment\(\) !== undefined \|\| parseSocketAddress\(/.test(text.slice(v.start, v.end))) throw new AnchorMissing(`${file}: validateInput does not first refuse an effort for another session`);
     // the effort is applied after the recipient is resolved and before the first route
@@ -192,5 +245,12 @@ ${vi}}${text.slice(v.start)}`;
     const rtext = tree.read(resume);
     if (!/= createBackgroundedLocalAgentTask\(\{\n *effort: ownTurnEffort\(\w+\), /.test(rtext)) throw new AnchorMissing(`${resume}: the resumed task does not record the agent's own turn effort`);
     if (!moduleBound(rtext, "ownTurnEffort")) throw new AnchorMissing(`${resume}: ownTurnEffort is not bound at module level`);
+    const spawn = spawnFile(tree);
+    const stext = tree.read(spawn);
+    const fn = stext.indexOf("async function handleSpawnInProcess(");
+    const clear = stext.indexOf(MARK_SPAWN, fn);
+    const start = stext.slice(fn).search(SPAWN_START_RE);
+    if (fn < 0 || clear < 0 || start < 0 || clear > fn + start || !/clearOwnTurnEffort\((\w+)\.identity\.agentId, \1\.identity\.resumableAgentId\);\n *startInProcessAgent\(\{\n *identity: \1\.identity,/.test(stext)) throw new AnchorMissing(`${spawn}: an in-process teammate does not start with its ids cleared`);
+    if (!stext.includes(spawnImport(spawn)) || !moduleBound(stext, "clearOwnTurnEffort")) throw new AnchorMissing(`${spawn}: missing ${spawnImport(spawn)}`);
   },
 };
