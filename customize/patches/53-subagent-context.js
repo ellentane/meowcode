@@ -41,6 +41,7 @@ const MESSAGE_RE = /(= \[\.\.\.\w+\.copies, createUserMessage\(\{\n *content: )(
 const TEAMMATE_RE = /(\n *prompt: )(\w+)(,\n *description: \w+,\n *use_splitpane: true,\n)/;
 const TEAMMATE_SPAWN_RE = /^( *)let \{\n *spawnTeammate\n *\} = import\.meta\.require\(/m;
 const LINE_RE = /^( *)\/\/ meowcode: the launch line's context is the fork flag until the briefing exists\n( *)let meowLaunchLine = launchLine\(\{ ([^\n]*?), context: \w+ \? "fork" : "fresh", ([^\n]*)\}\);\n/m;
+const TEAM_LINE_RE = /^( *)\/\/ meowcode: the teammate launch line's context is fresh until the briefing exists\n( *)let meowTeamLaunchLine = launchLine\(\{ ([^\n]*?), context: "fresh", ([^\n]*)\}\);\n/m;
 const REMOTE_RE = /^( *)let \{\n *effectiveIsolation,\n *(\w+),\n *shouldRunAsync\n *\} = resolveLaunchMode\(/m;
 // module level: upstream's fork availability check (fork in fork, remote)
 const FORK_REASON_RE = /^function (\w+)\(\{\n *isolation,\n *querySource,\n *messages\n *\}\) \{/m;
@@ -100,7 +101,7 @@ export default {
       const [a, b] = enclosing(text, forkAt, file);
       let body = text.slice(a, b);
       const c = captures(body, text, file);
-      for (const [re, what] of [[MESSAGE_RE, "the prompt message"], [TEAMMATE_RE, "the teammate spawn prompt"], [TEAMMATE_SPAWN_RE, "the teammate spawn (spawnTeammate)"], [LINE_RE, "patch 52's launch line placeholder"]]) {
+      for (const [re, what] of [[MESSAGE_RE, "the prompt message"], [TEAMMATE_RE, "the teammate spawn prompt"], [TEAMMATE_SPAWN_RE, "the teammate spawn (spawnTeammate)"], [LINE_RE, "patch 52's launch line placeholder"], [TEAM_LINE_RE, "patch 52's teammate launch line placeholder"]]) {
         if (!re.test(body)) throw new AnchorMissing(`${file}: launchAgent: ${what}`);
       }
       const i = c.ind;
@@ -166,6 +167,8 @@ ${i1}  logFeatureFailure("subagent_launch", "subagent_inherit_context_refused");
 ${i1}  throw new AgentPreconditionError(REMOTE_REFUSAL);
 ${i1}}
 ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefingTokens: meowBriefing?.tokens, ${after}});
+`)
+        .replace(TEAM_LINE_RE, (m, i1, i2, before, after) => `${i2}let meowTeamLaunchLine = launchLine({ ${before}, context: meowContext, briefingTokens: meowBriefing?.tokens, ${after}});
 `);
       text = text.slice(0, a) + body + text.slice(b);
       tree.write(file, text);
@@ -175,6 +178,8 @@ ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefing
   async assert(tree) {
     const file = target(tree);
     const text = tree.read(file);
+    if ((text.match(/context: meowContext, briefingTokens: meowBriefing\?\.tokens,/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the launch line and the teammate's do not both get the context`);
+    if (text.includes("the teammate launch line's context is fresh")) throw new AnchorMissing(`${file}: patch 52's placeholder teammate context is still there`);
     for (const s of [MARK, "chooseContextPath({ inheritContext: true,", "context: meowContext, briefingTokens: meowBriefing?.tokens,", "throw new AgentPreconditionError(REMOTE_REFUSAL);", importOf(file)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }

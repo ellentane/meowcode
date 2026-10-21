@@ -25,6 +25,7 @@ const DESC_RE = /^ *let \{\n *prompt(?:: (\w+))?,\n *description(?:: (\w+))?,\n/
 const CONTEXT_RE = /^ *let \w+ = getEffectiveToolPermissionContext\((\w+)\);\n/m; // the tool use context
 const PERMS_RE = /^( *)async checkPermissions\((\w+), (\w+)\) \{\n/m;
 const LINE_RE = /(let meowLaunchLine = launchLine\(\{[^\n]*notes: \[\.\.\.meowModelClamp\.notes, \.\.\.meowEffortClamp\.notes)(\] \}\);\n)/;
+const TEAM_LINE_RE = /(let meowTeamLaunchLine = launchLine\(\{[^\n]*notes: \[\.\.\.meowTeamNotes)(\] \}\);\n)/;
 
 const MODULE_NAMES = ["normalizeAgentType", "FORK_AGENT_TYPE", "readSubagentSettings"];
 const moduleBound = (text, name) =>
@@ -63,6 +64,7 @@ export default {
       if (!ctx) throw new AnchorMissing(`${file}: launchAgent's tool use context (getEffectiveToolPermissionContext(...))`);
       const tuc = ctx[1];
       if (!LINE_RE.test(body)) throw new AnchorMissing(`${file}: the launch line`);
+      if (!TEAM_LINE_RE.test(body)) throw new AnchorMissing(`${file}: the teammate launch line`);
       for (const n of MODULE_NAMES) if (!moduleBound(text, n)) throw new AnchorMissing(`${file}: ${n} is not bound at module level`);
       const [, i, , inputVar] = model;
       // the same question, asked the same way in both places
@@ -77,7 +79,8 @@ ${ind}})`;
       body = body.replace(MODEL_RE, (m) => `${m}${i}${MARK}
 ${i}// the verdict validateInput already reached for this call; read back for its notes
 ${i}let meowPromptCheck = ${ask(i, inputVar, `${tuc}.toolUseId ?? JSON.stringify(${inputVar})`)};
-`).replace(LINE_RE, (m, head, tail) => `${head}, ...meowPromptCheck.notes${tail}`);
+`).replace(LINE_RE, (m, head, tail) => `${head}, ...meowPromptCheck.notes${tail}`)
+        .replace(TEAM_LINE_RE, (m, head, tail) => `${head}, ...meowPromptCheck.notes${tail}`);
       tree.write(file, text.slice(0, a) + body + text.slice(b));
       text = tree.read(file);
       const perms = PERMS_RE.exec(text);
@@ -113,6 +116,7 @@ ${pm}`);
     if (/throw new AgentPreconditionError\(meowPromptCheck/.test(body)) throw new AnchorMissing(`${file}: launchAgent still throws the check's message`);
     const tuc = CONTEXT_RE.exec(body)?.[1];
     if (!tuc || !new RegExp(`callId: ${tuc}\\.toolUseId \\?\\? JSON\\.stringify\\(\\w+\\),`).test(body)) throw new AnchorMissing(`${file}: launchAgent does not read the verdict back by the tool-use id`);
+    if (!/\.\.\.meowTeamNotes, \.\.\.meowPromptCheck\.notes\]/.test(body)) throw new AnchorMissing(`${file}: the notes are not on the teammate launch line`);
     if (!/\.\.\.meowEffortClamp\.notes, \.\.\.meowPromptCheck\.notes\]/.test(body)) throw new AnchorMissing(`${file}: the notes are not on the launch line`);
     if (body.indexOf("meowPromptCheck = ") > body.indexOf("launchStartedAt")) throw new AnchorMissing(`${file}: the notes are read after launch has started`);
     for (const s of importOf(file)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
