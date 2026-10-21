@@ -12,7 +12,10 @@
 //     paragraphs, for the parent's exact tools, go in front of the directive handed to
 //     createForkToolResultMessages. The prompt the result and the task show stays the caller's;
 //   - either way the launch records what chose them (launchRecord: model, effort, the deciding tool
-//     names, the date) in the agent's sidecar (`meowLaunch`, through the runner's extraMetadata).
+//     names, the date) in the agent's sidecar (`meowLaunch`, through a runner option of its own,
+//     `meowSidecar`, spread into the sidecar the runner writes: not upstream's extraMetadata, whose
+//     mere presence makes the runner treat the launch as a continuation and skip its first-spawn
+//     bookkeeping).
 // On resume (resumeAgent, the SendMessage path) the runner rebuilds a fresh agent's system prompt
 // from its definition: the recorded launch gives it the same paragraphs again (resumeParagraphs),
 // so the prompt matches its earlier requests byte for byte (a changed system prompt drops the cache
@@ -37,6 +40,10 @@ const RUN_OPTIONS_RE = (selected) => new RegExp(`^( *)let \\w+ = \\{\\n( *)agent
 const MODULE_NAMES = ["resolveTools", "getSubagentMemoryMode", "paragraphsFor", "promptWithParagraphs", "directiveWithParagraphs", "launchRecord", "getSessionDate", "createForkToolResultMessages"];
 
 // the runner: where it builds a subagent's system prompt from its definition when no override is given
+// the runner's continuation test, which must stay as upstream wrote it, its options and its sidecar write
+const CONTINUATION = "let isContinuation = recordedUuids !== undefined || extraMetadata !== undefined;";
+const RUNNER_PARAM_RE = /\n( *)extraMetadata,\n/;
+const RUNNER_SIDECAR_RE = /^( *)\.\.\.extraMetadata\n( *)\}, (\w+)\.storageV5\)\.catch\(/m;
 const RUNNER_RE = /^( *)let (\w+) = (\w+)\?\.systemPrompt \? \3\.systemPrompt : (\w+)\(await (\w+)\((\w+), ([^\n]*)\)\);\n/m;
 // the resume: the effort it restores (sidecar, fork flag), the task record (agent id), the runner options (definition)
 const RESUME_EFFORT_RE = /^ *let \w+ = (\w+)\?\.isObserver \|\| (\w+) \? undefined : \w+;\n/m;
@@ -120,7 +127,7 @@ ${i}    };
 ${i}  }
 ${i}}
 `)
-      .replace(RUN_OPTIONS_RE(selected), (m, i, ii) => `${m}${ii}extraMetadata: meowLaunch ? { meowLaunch } : undefined, ${MARK}: the launch record goes to the sidecar\n`);
+      .replace(RUN_OPTIONS_RE(selected), (m, i, ii) => `${m}${ii}meowSidecar: meowLaunch ? { meowLaunch } : undefined, ${MARK}: the launch record goes to the sidecar\n`);
     tree.write(file, text.slice(0, a) + body + text.slice(b));
   }
   for (const s of importsOf(file, tree)) ensureImport(tree, file, s);
@@ -133,10 +140,18 @@ function patchRunner(tree) {
   if (!text.includes(MARK)) {
     const at = text.search(RUNNER_RE);
     if (at < 0) throw new AnchorMissing(`${file}: the runner's system prompt (override?.systemPrompt ? ... : (await getAgentMemoryPrompt(...)))`);
+    const fn = text.lastIndexOf("\nasync function* ", at);
+    const open = text.indexOf(") {\n", fn);
+    const params = text.slice(fn, open);
+    const param = RUNNER_PARAM_RE.exec(params);
+    const sidecar = RUNNER_SIDECAR_RE.exec(text.slice(at));
+    if (fn < 0 || !param || !sidecar) throw new AnchorMissing(`${file}: the runner's extraMetadata option and its sidecar write (...extraMetadata }, storageV5)`);
+    text = text.slice(0, fn) + params.replace(RUNNER_PARAM_RE, (m, i) => `${m}${i}meowSidecar,\n`) + text.slice(open);
     text = text.replace(RUNNER_RE, (m, i, name, override, wrap, build, def, rest) =>
       `${i}${MARK}: a prompt built from the definition ends with its paragraphs (launch without an override, resume, workflow)
 ${i}let ${name} = ${override}?.systemPrompt ? ${override}.systemPrompt : ${wrap}(promptWithParagraphs(await ${build}(${def}, ${rest}), ${def}.meowParagraphs));
 `);
+    text = text.replace(RUNNER_SIDECAR_RE, (m, i) => m.replace(`${i}...extraMetadata\n`, `${i}...extraMetadata,\n${i}...meowSidecar ${MARK}: the launch record\n`));
     tree.write(file, text);
   }
   ensureImport(tree, file, runnerImport(file));
@@ -189,7 +204,7 @@ export default {
   async assert(tree) {
     const file = target(tree);
     const text = tree.read(file);
-    for (const s of [MARK, "directiveWithParagraphs(", "promptWithParagraphs(backgroundAgentInstructions, meowParagraphs)", "extraMetadata: meowLaunch ? { meowLaunch } : undefined,", ...importsOf(file, tree)]) {
+    for (const s of [MARK, "directiveWithParagraphs(", "promptWithParagraphs(backgroundAgentInstructions, meowParagraphs)", "meowSidecar: meowLaunch ? { meowLaunch } : undefined,", ...importsOf(file, tree)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
     if (!/createForkToolResultMessages\(directiveWithParagraphs\(\w+, meowForkParagraphs\), \w+\)/.test(text)) throw new AnchorMissing(`${file}: the fork directive does not get the paragraphs`);
@@ -201,10 +216,15 @@ export default {
     if (clamp < 0 || clamp > text.indexOf("let meowForkParagraphs") || clamp > text.indexOf("let meowParagraphs")) throw new AnchorMissing(`${file}: the paragraphs are chosen before the effort is clamped`);
     // the system prompt additions come after the instructions they end are built, the record before the runner options
     if (text.indexOf("backgroundAgentInstructions = await getBackgroundAgentInstructions") > text.indexOf("let meowParagraphs")) throw new AnchorMissing(`${file}: the paragraphs are added before the background instructions exist`);
-    if (text.indexOf("let meowLaunch;") > text.indexOf("meowLaunch = launchRecord(") || text.indexOf("meowLaunch = launchRecord(", text.indexOf("let meowParagraphs")) > text.indexOf("extraMetadata: meowLaunch")) throw new AnchorMissing(`${file}: the launch record is used before it is made`);
+    if (text.indexOf("let meowLaunch;") > text.indexOf("meowLaunch = launchRecord(") || text.indexOf("meowLaunch = launchRecord(", text.indexOf("let meowParagraphs")) > text.indexOf("meowSidecar: meowLaunch")) throw new AnchorMissing(`${file}: the launch record is used before it is made`);
     for (const name of MODULE_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the paragraphs use it`);
+    // the launch must not pass extraMetadata: the runner would take a first spawn for a continuation
+    const runOptions = /^ *let \w+ = \{\n *agentDefinition: \w+,\n *promptMessages: agentPromptMessages,\n[^]*?\n  \};\n/m.exec(text);
+    if (!runOptions || /\n *extraMetadata[:,]/.test(runOptions[0])) throw new AnchorMissing(`${file}: the launch passes extraMetadata to the runner (or its options are gone)`);
     const runner = runnerFile(tree);
     const rtext = tree.read(runner);
+    if (!rtext.includes(CONTINUATION)) throw new AnchorMissing(`${runner}: the runner's continuation test is not upstream's (${CONTINUATION})`);
+    if (!/\n *meowSidecar,\n/.test(rtext) || !/\.\.\.extraMetadata,\n *\.\.\.meowSidecar /.test(rtext)) throw new AnchorMissing(`${runner}: the runner does not take meowSidecar into the sidecar`);
     if (!/: \w+\(promptWithParagraphs\(await \w+\((\w+), [^\n]*\), \1\.meowParagraphs\)\);\n/.test(rtext) || !rtext.includes(runnerImport(runner))) throw new AnchorMissing(`${runner}: the runner does not end a built prompt with the definition's paragraphs`);
     const resume = resumeFile(tree);
     const stext = tree.read(resume);
