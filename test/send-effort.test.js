@@ -1,0 +1,62 @@
+// SendMessage's effort on a running agent (meow-send-effort.js): which recipients can take one,
+// and the result line.
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const present = fs.existsSync(`${SRC}/meow-send-effort.js`);
+const suite = present ? describe : describe.skip;
+const { EFFORT_ONLY_RUNNING, effortTarget, withEffortNow } = present ? await import(`${SRC}/meow-send-effort.js`) : {};
+
+const preds = {
+  isLocalAgent: (t) => t?.type === "local_agent",
+  isInProcessTeammate: (t) => t?.type === "in_process_teammate",
+  isWaitingOnBackgroundWork: (t) => t?.type === "local_agent" && t.status === "completed" && t.keepalive === true,
+};
+const tasks = {
+  a1: { type: "local_agent", status: "running" },
+  a2: { type: "local_agent", status: "completed" },
+  a3: { type: "local_agent", status: "completed", keepalive: true },
+  a4: { type: "local_agent", status: "killed" },
+  t1: { type: "in_process_teammate", status: "running", identity: { agentId: "m1", resumableAgentId: "r1" } },
+  t2: { type: "in_process_teammate", status: "running", identity: { agentId: "m2" } },
+};
+
+suite("effortTarget", () => {
+  test("a running local subagent, by its agent id", () => {
+    expect(effortTarget({ kind: "agent-live", agentId: "a1" }, tasks, preds)).toEqual({ taskId: "a1", agentId: "a1" });
+  });
+  test("an idle local subagent whose own background work still runs", () => {
+    expect(effortTarget({ kind: "agent-stopped", agentId: "a3", status: "completed" }, tasks, preds)).toEqual({ taskId: "a3", agentId: "a3" });
+  });
+  test("a running in-process teammate, by the agent id its requests carry", () => {
+    expect(effortTarget({ kind: "mailbox", memberAgentId: "m1" }, tasks, preds)).toEqual({ taskId: "t1", agentId: "r1" });
+  });
+  test("nothing else", () => {
+    expect(effortTarget({ kind: "agent-live", agentId: "a2" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "agent-stopped", agentId: "a2" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "agent-stopped", agentId: "a4" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "agent-evicted", agentId: "gone" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "mailbox", memberAgentId: "m2" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "mailbox", recipientName: "x" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "main" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "local-session" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget(undefined, tasks, preds)).toBeUndefined();
+  });
+  test("the refusal", () => {
+    expect(EFFORT_ONLY_RUNNING).toBe("effort can only be changed on a running local agent you started");
+  });
+});
+
+suite("withEffortNow", () => {
+  test("the message ends with the level", () => {
+    expect(withEffortNow({ data: { success: true, message: "queued" } }, "high")).toEqual({ data: { success: true, message: "queued\neffort now: high" } });
+  });
+  test("a result without a message gets it as a field", () => {
+    expect(withEffortNow({ data: { success: true, inlineHandback: {} } }, "low")).toEqual({ data: { success: true, inlineHandback: {}, effort: "effort now: low" } });
+  });
+  test("no level, no change", () => {
+    const r = { data: { success: true, message: "m" } };
+    expect(withEffortNow(r, undefined)).toBe(r);
+    expect(withEffortNow(undefined, "high")).toBeUndefined();
+  });
+});

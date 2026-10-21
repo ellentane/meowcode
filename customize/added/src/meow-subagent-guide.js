@@ -158,6 +158,9 @@ export const EFFORT_PARAM_TEXT = flow(`Choose by task, up to xhigh (max is not a
   tasks. medium: most agentic work. high: work that must be right. xhigh: the hardest work,
   where the cost is clearly worth it. See Choosing a subagent.`);
 
+// SendMessage's `effort` parameter (spec §6).
+export const SEND_EFFORT_PARAM_TEXT = "Change the recipient's effort from its next turn. Local subagents and teammates you started only.";
+
 // The section spliced into the Agent tool description (spec Appendix A, as written there; the
 // source keeps the spec's line breaks so it can be compared with it, unwrap joins them).
 // Scores are Artificial Analysis Intelligence Index / Terminal-Bench 4.0 / AutomationBench-AA and
