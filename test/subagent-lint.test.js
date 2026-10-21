@@ -40,6 +40,12 @@ suite("subagent prompt check: rules", () => {
 
     const czech = "Projdi prosim kod pro opakovani nahravani v modulu upload a zjisti, proc se neuspesny kus odesila dvakrat. " +
       "Modul je ve slozce src/upload a testy lezi vedle nej. Vrat mi pricinu s odkazem na soubor a radek a navrh opravy.";
+    const czechDia = "Projdi pros\u00edm k\u00f3d pro opakov\u00e1n\u00ed nahr\u00e1v\u00e1n\u00ed v modulu upload a zjisti, pro\u010d se ne\u00fasp\u011b\u0161n\u00fd kus odes\u00edl\u00e1 dvakr\u00e1t. " +
+      "Modul je ve slo\u017ece src/upload a testy le\u017e\u00ed vedle n\u011bj. Vra\u0165 mi p\u0159\u00ed\u010dinu s odkazem na soubor a \u0159\u00e1dek a n\u00e1vrh opravy.";
+    test("the same Czech prompt with diacritics", () => {
+      expect(rules(czechDia, true)).toEqual([]);
+      expect(rules(czechDia.slice(0, 160))).toEqual(["short"]);
+    });
     test("a Czech prompt of 150-300 characters with a Czech deliverable", () => {
       expect(czech.length).toBeGreaterThanOrEqual(150);
       expect(czech.length).toBeLessThanOrEqual(300);
@@ -54,6 +60,37 @@ suite("subagent prompt check: rules", () => {
       const noWord = "Prosim projdi vsechny soubory v modulu upload a zjisti, jak funguje opakovani nahravani. " +
         "Modul je ve slozce src/upload a testy lezi hned vedle nej, takze je muzes pouzit jako navod.";
       expect(rules(noWord, true)).toEqual([]);
+    });
+
+    const paste = "The watch features a 41 mm steel case with a sapphire crystal. The dial is a deep blue sunburst, " +
+      "and the hands and the indices are coated with Super-LumiNova for a clear view in the dark.";
+    test("a Czech instruction with diacritics and an unfenced English paste is not English", () => {
+      const p = "Napi\u0161 popisek k hodink\u00e1m podle tohoto textu od v\u00fdrobce: " + paste;
+      expect(p.length).toBeGreaterThanOrEqual(200);
+      expect(rules(p)).toEqual([]);
+    });
+    test("a Czech instruction without diacritics and an unfenced English paste is not English", () => {
+      const p = "Prosim prepis tento text: " + paste + " " + paste.slice(0, 60);
+      expect(p.length).toBeGreaterThanOrEqual(200);
+      expect(rules(p)).toEqual([]);
+    });
+    test("English with a low share of function words is not English either", () => {
+      const terse = "upload retry chunk server delay module timeout queue socket buffer stream header cookie session token cache proxy region bucket shard replica node cluster";
+      expect(rules(terse.padEnd(210, " x"))).toEqual([]);
+    });
+    test("plain English of about 300 characters with no result word still lacks a deliverable", () => {
+      expect(CONTEXT_ONLY.length).toBeGreaterThanOrEqual(280);
+      expect(rules(CONTEXT_ONLY)).toEqual(["deliverable"]);
+    });
+
+    test("brand and model names inline in a sentence are not shouting", () => {
+      expect(rules(BASE + " Compare SEIKO PROSPEX, CERTINA / JUNGHANS MAX BILL and ORIS AQUIS with the rest.")).toEqual([]);
+    });
+    test("an all-caps heading block is not shouting", () => {
+      expect(rules(BASE + "\nFEATURES\nSPECIFICATIONS\nWARRANTY AND SERVICE\nCase and movement details follow.\n")).toEqual([]);
+    });
+    test("log levels are not shouting", () => {
+      expect(rules(BASE + " The log shows ERROR, WARNING, DEBUG and FATAL lines, plus INFO and TRACE ones.")).toEqual([]);
     });
 
     test("README, TODO, CLAUDE_CODE_FORK_SUBAGENT, JSON, ENOENT and CHANGELOG.md are not pressure", () => {
@@ -124,6 +161,15 @@ suite("subagent prompt check: rules", () => {
     test("three all-caps words of five letters or more", () => {
       expect(rules(BASE + " Check EVERY file, TRUST nothing and VERIFY it.")).toEqual(["pressure"]);
       expect(rules(BASE + " Check EVERY file and TRUST nothing.")).toEqual([]);
+    });
+    test("three separated shouted words in prose", () => {
+      expect(rules(BASE + " Check EVERYTHING here, then VERIFY it, and REPORT back.")).toEqual(["pressure"]);
+    });
+    test("a MUST inside an all-caps run still counts", () => {
+      expect(rules(BASE + " Then SEIKO PROSPEX MUST be first.")).toEqual(["pressure"]);
+    });
+    test("a run of caps words is one word", () => {
+      expect(rules(BASE + " Check EVERY FILE, TRUST nothing and VERIFY it.")).toEqual([]);
     });
     test("!!", () => expect(rules(BASE + " Do it carefully!!")).toEqual(["pressure"]));
     test('"show your reasoning step by step"', () => {

@@ -24,29 +24,53 @@ const MIN_CHARS = 200, MIN_CHARS_INHERITED = 40;
 const LONG_ENOUGH = 600;
 const DELIVERABLE = /\b(?:report|return|list|find|finding|summar|verdict|answer|fix|implement|write|writing|written|wrote|change|output)\w*|\bdone when\b/i;
 // A prompt in another language has result words this list can't see, so the rule only applies to
-// text that is clearly English: 20 words or more, at least 3 of them common English function words.
+// text that is clearly English: no Czech/Slovak/other Latin-extended letter anywhere in it (a
+// Czech instruction with pasted English text is not English), no word that is plainly Czech
+// written without diacritics, 20 words or more, and common English function words making up at
+// least a fifth of the words.
 const ENGLISH = new Set(("the and of in that is for it with this are you your will from have not each which when " +
   "then should what how all any if be can into").split(" "));
+const ENGLISH_SHARE = 0.2;
+const CZECH = new Set(("prosim prepis napis udelej vrat zjisti projdi najdi tento tohoto tuto podle jako ktery " +
+  "vsechny nebo jsou bude abys muzes").split(" "));
 function looksEnglish(text) {
+  if (/[\u00C0-\u024F]/.test(text)) return false;
+  const all = text.match(/\S+/g) ?? [];
+  if (all.length < 20) return false;
   const words = text.toLowerCase().match(/[a-z']+/g) ?? [];
-  if ((text.match(/\S+/g) ?? []).length < 20) return false;
-  return words.filter((w) => ENGLISH.has(w)).length >= 3;
+  if (words.some((w) => CZECH.has(w))) return false;
+  return words.filter((w) => ENGLISH.has(w)).length / all.length >= ENGLISH_SHARE;
 }
 
 // ---- rule 3: pressure emphasis ------------------------------------------------------------
 const PRESSURE = /\b(?:CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS|MANDATORY|REQUIRED|ABSOLUTELY|DO NOT)\b/g;
 // All-caps words that are names, not shouting. Words of 4 letters or fewer, and words with "_" or
 // a digit, are never counted; neither is a word directly followed by a file extension (CHANGELOG.md).
-const ACRONYMS = new Set(("README FIXME FALSE ENOENT EACCES EEXIST EPERM ENOTDIR EISDIR EBUSY ENOTEMPTY EMFILE " +
+const ACRONYMS = new Set(("README FIXME FALSE TRUE NULL UNDEFINED ERROR WARNING DEBUG INFO FATAL TRACE " +
+  "ENOENT EACCES EEXIST EPERM ENOTDIR EISDIR EBUSY ENOTEMPTY EMFILE " +
   "ECONNRESET ECONNREFUSED ETIMEDOUT EADDRINUSE HTTPS STDIN STDOUT STDERR ASCII POSIX SIGINT SIGTERM SIGKILL " +
   "SIGHUP LICENSE CHANGELOG GITHUB OAUTH REGEX LINUX MACOS UNIX").split(" "));
 const SHOUTED_WORDS = 3;
+// Names, headings and log levels are written in capitals without shouting, so only prose counts:
+// a line that is entirely uppercase is a heading, and a run of caps words joined only by spaces,
+// commas, slashes or and/or/a/nebo (SEIKO PROSPEX, CERTINA / JUNGHANS) is one word.
+const JOINER = /^(?:[ ,\/]|\s(?:and|or|a|nebo)\s)+$/;
 function shoutedWords(text) {
+  text = text.split("\n").filter((l) => !(/[A-Z]/.test(l) && !/[a-z]/.test(l))).join("\n");
   const out = [];
+  let prevEnd = -1, group = null;
   for (const m of text.matchAll(/[A-Za-z0-9_]+/g)) {
     const w = m[0];
-    if (w.length < 5 || !/^[A-Z]+$/.test(w) || ACRONYMS.has(w)) continue;
-    if (/^\.[a-z][a-z0-9]{0,4}\b/.test(text.slice(m.index + w.length))) continue;
+    const caps = w.length >= 2 && /^[A-Z][A-Z0-9_]*$/.test(w);
+    if (!caps && group && /^(?:and|or|a|nebo)$/.test(w)) continue;   // a joiner keeps the run going
+    if (!caps) { group = null; prevEnd = -1; continue; }
+    const joined = group && JOINER.test(text.slice(prevEnd, m.index));
+    if (!joined) group = { counted: false };
+    prevEnd = m.index + w.length;
+    // a word of 4 letters or fewer, with "_" or a digit, a known name, or one followed by a file extension isn't shouting
+    if (group.counted || w.length < 5 || !/^[A-Z]+$/.test(w) || ACRONYMS.has(w)) continue;
+    if (/^\.[a-z][a-z0-9]{0,4}\b/.test(text.slice(prevEnd))) continue;
+    group.counted = true;
     out.push(w);
   }
   return out;
