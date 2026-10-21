@@ -203,6 +203,8 @@ export function hasBriefing(messages) {
 
 const FORKABLE = new Set(["fork", "general-purpose"]);
 export const REMOTE_REFUSAL = "inherit_context is not available for remote agents";
+// upstream's own words for it (getForkUnavailableReason); the launch leaves the refusal to upstream
+export const FORK_IN_FORK_REFUSAL = "Fork is not available inside a forked worker. Complete your task directly using your tools.";
 
 // Same model for the prompt cache's purposes: the same family (a capped model is a bare alias,
 // the parent's a full id), or, for models of no known family, the same id.
@@ -218,11 +220,13 @@ function sameModel(model, parentModel) {
 // prompt cache holds) needs the general-purpose agent on the parent's model; any other launch
 // that asks for the conversation gets the briefing. `subagent_type: "fork"` asks for it too. A
 // caller that itself inherited the conversation (a fork, or briefed) passes it on only as a
-// briefing, so forks never nest.
-export function chooseContextPath({ inheritContext, subagentType, model, parentModel, isolation, callerInherited } = {}) {
+// briefing, so forks never nest; an explicit fork from inside a fork is refused, as upstream
+// refuses it (`forkInFork` marks that refusal, which the launch leaves to upstream's own check).
+export function chooseContextPath({ inheritContext, subagentType, model, parentModel, isolation, callerInherited, callerIsFork } = {}) {
   const type = subagentType ?? "general-purpose";
   if (inheritContext !== true && type !== "fork") return "fresh";
   if (isolation === "remote") return { refuse: REMOTE_REFUSAL };
-  if (callerInherited) return "briefing";
+  if (type === "fork" && callerIsFork) return { refuse: FORK_IN_FORK_REFUSAL, forkInFork: true };
+  if (callerInherited || callerIsFork) return "briefing";
   return FORKABLE.has(type) && sameModel(model, parentModel) ? "fork" : "briefing";
 }

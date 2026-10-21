@@ -204,8 +204,17 @@ suite("chooseContextPath", () => {
 
   test("a caller that inherited context passes it on only as a briefing", () => {
     expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: parent, parentModel: parent, callerInherited: true })).toBe("briefing");
-    expect(chooseContextPath({ subagentType: "fork", callerInherited: true })).toBe("briefing");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: parent, parentModel: parent, callerInherited: true, callerIsFork: true })).toBe("briefing");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "Explore", callerInherited: true, callerIsFork: true })).toBe("briefing");
+    expect(chooseContextPath({ subagentType: "fork", callerInherited: true })).toBe("briefing"); // a briefed caller, not a fork
     expect(chooseContextPath({ inheritContext: false, callerInherited: true })).toBe("fresh");
+  });
+
+  test("a fork launched from inside a fork is refused, as upstream refuses it", () => {
+    const refusal = { refuse: "Fork is not available inside a forked worker. Complete your task directly using your tools.", forkInFork: true };
+    expect(chooseContextPath({ subagentType: "fork", callerInherited: true, callerIsFork: true })).toEqual(refusal);
+    expect(chooseContextPath({ subagentType: "fork", inheritContext: true, callerIsFork: true, model: parent, parentModel: parent })).toEqual(refusal);
+    expect(chooseContextPath({ subagentType: "fork", callerIsFork: true, isolation: "remote" })).toEqual({ refuse: "inherit_context is not available for remote agents" });
   });
 });
 
