@@ -2,8 +2,10 @@
 // description's opening (the tool summary and the pointer to the agent list); GUIDE_TEXT
 // (customize/added/src/meow-subagent-guide.js) goes right after it, ahead of the rest. The
 // sentence steering the model to "lower" and "higher" effort for parallel work goes: the guide
-// names the levels now. Anchored on the "When to fork" heading that function builds and on the
-// statement that assembles the opening.
+// names the levels now. The sentences saying that any agent but a fork starts with none of your
+// context are made true again: `inherit_context` gives any agent the conversation. Anchored on
+// the "When to fork" heading that function builds, on the statement that assembles the opening,
+// and on the literal sentences rewritten (each found exactly once).
 import { fileWith, specifier, ensureImport, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: subagent guide";
@@ -14,6 +16,17 @@ const NOTE_TO = `let parallelEffortNote = ""; ${MARK}: no relative-effort advice
 const COST_RE = /isSnappyPelicanEnabled\(\) \? ' Several at once is also where `effort: "lower"` pays[^\n]*?' : ""/;
 const DELEGATE_RE = /\$\{isSnappyPelicanEnabled\(\) \? ' \(fan-out is where the tokens add up, so give each independent lookup[^\n]*?' : ""\}/;
 const OPENING_RE = /(  let agentToolDescription = leanRewriteEnabled \?[\s\S]*?\n\$\{subagentBudgetNote\}`\}`;\n)(  if \(isCoordinator\) \{)/;
+
+// [upstream's words, what they become]; each must occur exactly once
+const FRESH = [
+  ['"Any agent other than a fork starts with zero context. "', '"Any agent other than a fork starts with zero context unless you set `inherit_context`. "'],
+  ['"any other type \\u2014 or omitting it \\u2014 starts a fresh agent (general-purpose by default)."', '"any other type \\u2014 or omitting it \\u2014 starts a fresh agent (general-purpose by default) unless you set `inherit_context`."'],
+  ["`any other type starts a fresh agent. ${agentTypeRequirement}`", "`any other type starts a fresh agent unless you set \\`inherit_context\\`. ${agentTypeRequirement}`"],
+  ["`A previously spawned agent cannot be continued from here; every ${AGENT_TOOL_NAME} call starts fresh`", "`A previously spawned agent cannot be continued from here; every ${AGENT_TOOL_NAME} call starts a new agent, without your conversation unless you set \\`inherit_context\\``"],
+  ["a new ${AGENT_TOOL_NAME} call starts fresh` : freshAgentOnlyNote}", "a new ${AGENT_TOOL_NAME} call starts a new agent, without your conversation unless you set \\`inherit_context\\`` : freshAgentOnlyNote}"],
+  [`' (except subagent_type: "fork")' : ""}, so the prompt must be self-contained.`, `' (except subagent_type: "fork")' : ""}, so unless you set \\\`inherit_context\\\` the prompt must be self-contained.`],
+];
+const count = (text, s) => text.split(s).length - 1;
 
 const importOf = (file) => `import { GUIDE_TEXT } from "${specifier(file, "meow-subagent-guide.js")}";`;
 const target = (tree) => fileWith(tree, "## When to fork", "meowcode-engine.js");
@@ -29,7 +42,9 @@ export default {
       const m = OPENING_RE.exec(text);
       if (!m) throw new AnchorMissing(`${file}: the statement that builds the Agent tool description's opening`);
       if (!COST_RE.test(text) || !DELEGATE_RE.test(text)) throw new AnchorMissing(`${file}: the "lower" effort advice in the delegation guidance`);
+      for (const [from] of FRESH) if (count(text, from) !== 1) throw new AnchorMissing(`${file}: ${count(text, from)} times: ${from}`);
       text = text.replace(NOTE_RE, NOTE_TO).replace(COST_RE, `""`).replace(DELEGATE_RE, "");
+      for (const [from, to] of FRESH) text = text.replace(from, () => to);
       const m2 = OPENING_RE.exec(text);
       const at = m2.index + m2[1].length;
       text = text.slice(0, at) + `  agentToolDescription += "\\n\\n" + GUIDE_TEXT; ${MARK}\n` + text.slice(at);
@@ -44,5 +59,6 @@ export default {
     if (NOTE_RE.test(text) || text.includes("When you fan work out in parallel, give each independent lookup")) throw new AnchorMissing(`${file}: the relative-effort sentence is still there`);
     if (!/agentToolDescription \+= "\\n\\n" \+ GUIDE_TEXT;/.test(text)) throw new AnchorMissing(`${file}: the guide is not added to the description`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: guide import missing`);
+    for (const [from, to] of FRESH) if (count(text, from) !== 0 || count(text, to) !== 1) throw new AnchorMissing(`${file}: the description still says a non-fork agent has no context: ${from}`);
   },
 };
