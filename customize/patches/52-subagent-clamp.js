@@ -32,8 +32,10 @@ const TEXT_ASYNC_RE = /let launchMessage = `\$\{launchNotice\}\n\$\{launchDetail
 const TEXT_READONLY_RE = /(if \(result\.agentType && READ_ONLY_AGENT_TYPES\.has\(result\.agentType\) && !worktreeInfo\) \{\s*return \{\s*tool_use_id: toolUseId,\s*type: "tool_result",\s*content: )formattedContent(\n)/;
 const TEXT_FOOTER_RE = /(let usageFooter = `agentId: [^]*?duration_ms: \$\{result\.totalDurationMs\}<\/usage>`;\n)/;
 
-const importOf = (file) => [
+const importOf = (file, tree) => [
   `import { clampSubagentChoice, launchLine } from "${specifier(file, "meow-subagent-guide.js")}";`,
+  `import { getModelEffortLevel, resolveSessionEffort } from "${specifier(file, fileWith(tree, "function getModelEffortLevel(", "agent/models/permission-effort-config.js"))}";`,
+  `import { getPermissionLayerEffort } from "${specifier(file, fileWith(tree, "function getPermissionLayerEffort(", "agent/permissions/permission-mode.js"))}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
 ];
 
@@ -78,7 +80,7 @@ export default {
         // 1. the model: clamp what upstream resolved; the forced model (env) is not ours to cap
         .replace(MODEL_RE, (m, i1, req, forkFlag, i2, resolved) => `${m}${i2}${MARK}
 ${i2}let meowCaps = readSubagentSettings();
-${i2}let meowModelClamp = clampSubagentChoice({ model: ${resolved} }, { maxModel: env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : meowCaps.maxModel });
+${i2}let meowModelClamp = clampSubagentChoice({ model: ${resolved} }, { maxModel: env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || (isCoordinatorModeEnabled() && env.CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL) ? undefined : meowCaps.maxModel });
 ${i2}if (meowModelClamp.model !== ${resolved}) {
 ${i2}  ${resolved} = meowModelClamp.model;
 ${i2}  ${req} = meowModelClamp.model;
@@ -87,6 +89,10 @@ ${i2}}
         // 2. the effort, once the run config has resolved it, and the launch line
         .replace(EFFORT_RE, (m, i1, forkFlag, i2) => `${m}${i2}${MARK}
 ${i2}let meowEffortIn = resolvedRunConfig?.subagentEffort ?? effectiveEffort;
+${i2}if (meowEffortIn === undefined && !isRemoteLaunch && resolvedRunConfig === undefined) {
+${i2}  // a fork gets no run config by default and inherits the session's effort: resolve it the way resolveSubagentRunConfig does
+${i2}  meowEffortIn = getModelEffortLevel(resolvedModel, resolveSessionEffort(toolUseContext.getAppState(), resolvedModel), selectedAgent.effort ?? getPermissionLayerEffort(toolUseContext.permissionLayers));
+${i2}}
 ${i2}let meowEffortClamp = getEffortLevelFromEnvironment() !== undefined ? { effort: meowEffortIn, notes: [] } : clampSubagentChoice({ effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort });
 ${i2}let meowEffort = meowEffortClamp.effort;
 ${i2}if (meowEffort !== meowEffortIn) {
@@ -99,7 +105,7 @@ ${i2}    effectiveEffort = meowEffort;
 ${i2}  }
 ${i2}}
 ${i2}// meowcode: the launch line's context is the fork flag until the briefing exists
-${i2}let meowLaunchLine = launchLine({ model: resolvedModel, effort: meowEffort, context: ${forkFlag} ? "fork" : "fresh", notes: [...meowModelClamp.notes, ...meowEffortClamp.notes] });
+${i2}let meowLaunchLine = launchLine({ model: resolvedModel, effort: meowEffort ?? "inherited", context: ${forkFlag} ? "fork" : "fresh", notes: [...meowModelClamp.notes, ...meowEffortClamp.notes] });
 `)
         // 3. the task creators get the effort
         .replace(BG_CALL_RE, (m, head, ind, v) => `${m}${ind}effort: meowEffort,\n`)
@@ -116,7 +122,7 @@ ${i2}let meowLaunchLine = launchLine({ model: resolvedModel, effort: meowEffort,
         .replace(TEXT_FOOTER_RE, (m) => `${m}      if (result.launchLine) {\n        usageFooter += \`\\n\${result.launchLine}\`;\n      }\n`);
       tree.write(file, text);
     }
-    for (const s of importOf(file)) ensureImport(tree, file, s);
+    for (const s of importOf(file, tree)) ensureImport(tree, file, s);
 
     const engine = engineFile(tree);
     let etext = tree.read(engine);
@@ -146,7 +152,7 @@ ${i2}let meowLaunchLine = launchLine({ model: resolvedModel, effort: meowEffort,
     if ((text.match(/effort: meowEffort,\n/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the task effort is not passed to both task creators`);
     if ((text.match(/launchLine\(/g) ?? []).length !== 1 || (text.match(/launchLine: meowLaunchLine/g) ?? []).length !== 3) throw new AnchorMissing(`${file}: the launch line is not built once and put on the three results`);
     if ((text.match(/result\.launchLine/g) ?? []).length < 6) throw new AnchorMissing(`${file}: the launch line is not appended on both result paths`);
-    for (const s of importOf(file)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
+    for (const s of importOf(file, tree)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     const engine = engineFile(tree);
     const etext = tree.read(engine);
     if ((etext.match(/effort: effort \?\? selectedAgent\.effort,/g) ?? []).length !== 2) throw new AnchorMissing(`${engine}: the task creators do not record the resolved effort`);
