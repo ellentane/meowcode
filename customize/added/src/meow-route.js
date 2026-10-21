@@ -145,17 +145,14 @@ export const RouteTool = wrapTool({
 });
 
 // ---- the footer ------------------------------------------------------------------------------
-const ROUTED = " (routed)";
-
 // Upstream's effort label (`◐ medium · /effort`) while a routed level is in force:
 // `◐ medium → ● high (routed)`; with the screen reader prefix, `effort: medium → effort: high
 // (routed)`. Without a routed level, or with no label shown, upstream's label is kept.
 export function routedEffortLabel(label, baselineLevel, routedLevel, usePrefix, icon) {
   if (!label || !baselineLevel || !routedLevel) return label;
   const at = (l) => `${usePrefix ? "effort:" : icon(l)} ${l}`;
-  return `${at(baselineLevel)} → ${at(routedLevel)}${ROUTED}`;
+  return `${at(baselineLevel)} → ${at(routedLevel)} (routed)`;
 }
-export const isRoutedLabel = (label) => typeof label === "string" && label.endsWith(ROUTED);
 
 // ---- the turn log ----------------------------------------------------------------------------
 // what the shell expands ~ to (HOME), as meow-yolo.js reads it

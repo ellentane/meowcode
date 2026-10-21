@@ -1,0 +1,223 @@
+// Self-routing (spec §7, experimental; customize/added/src/meow-route.js). With the /config entry
+// "Self-routing (experimental)" on, the main session sets its own effort for the task in front of
+// it with a Route tool, until the user's next message:
+//   - the tool pool (main-session.js, the session's computeToolPool): RouteTool joins the main
+//     session's tools while subagentSelfRouting is on, read each time the pool is assembled (the
+//     pool cache keys on it), so turning the setting off removes the tool on the next turn.
+//     Subagents, workflow agents and teammates assemble their own pools and never get it; a
+//     fork's tool list is the parent's (its cache depends on it), and the tool turns a fork away;
+//   - the request (engine, where patch 54 reads an agent's own turn effort): a foreground
+//     main-session request notes the level the user's setting resolves to (the baseline) and
+//     takes the routed level as its own turn effort, so patch 54 states it in the per-message
+//     effort marker and the top-level effort, and the cached prompt, stay the user's; without
+//     per-message effort it goes top-level (patch 54's fallback and its rejection retry);
+//   - the reset (TurnController.run, after the turn is admitted, before anything runs): a main
+//     turn whose new messages hold the user's own message (upstream's isHumanUserMessage, the
+//     test its prompt boundaries use) clears the routed level. Input the user typed while a turn
+//     ran reaches that turn as queued_command attachments inside the query loop, and tool
+//     results come back there too; neither passes through here, so neither clears it;
+//   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while a
+//     routed level is in force the notice reads `◐ medium → ● high (routed)`. The routed level
+//     comes from a store hook and is folded into the notice text before the notice's memo guard,
+//     which compares that text, so a route and its end each show the notice anew, for upstream's
+//     10 seconds as an /effort change does. It is not held longer: the notice slot shows one
+//     notice at a time, so a held one would keep every other notice waiting until the user's
+//     next message, and a pinned one is drawn as a warning;
+//   - the transcript: the Route call's result adds a display-only system row (subtype
+//     meow_route), drawn dim by meow-route.js: `routed to high: <reason>`.
+// Every upstream local the inserted code uses is captured from its function's own text;
+// module-level names are checked to be bound at module level.
+import { fileWith, specifier, ensureImport, functionContaining, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
+
+const MARK = "// meowcode: self-routing";
+
+const moduleBound = (text, name) =>
+  new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
+
+// ---- main-session.js ------------------------------------------------------------------------
+const sessionFile = (tree) => fileWith(tree, '"tengu_concurrent_onquery_detected"', "ui/screens/main-session.js");
+const sessionImports = (file) => [
+  `import { RouteTool, routeEvent, routedEffort, subscribeRoutedEffort, routedEffortLabel } from "${specifier(file, "meow-route.js")}";`,
+  `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
+];
+const SESSION_NAMES = ["isHumanUserMessage", "useSyncExternalStore", "RouteTool", "routeEvent", "routedEffort", "subscribeRoutedEffort", "routedEffortLabel", "readSubagentSettings"];
+
+// the pool: its cache key (an object of the pool's inputs), the cache check and the final tools
+const KEY_RE = /^( *)let (\w+) = \{\n( *)toolPermissionContext: (\w+)\.toolPermissionContext,\n *mcpTools: \4\.mcp\.tools,\n/m;
+const CHECK_RE = (key) => new RegExp(`if \\((\\w+) !== null && (\\w+)\\(\\1\\.key, ${escapeRe(key)}\\)\\) \\{\\n`);
+const FINAL_RE = (pool) => new RegExp(`^( *)let (\\w+) = \\w+\\((\\w+) \\? \\3\\.resolvedTools : \\w+, ${escapeRe(pool)}\\.toolPermissionContext\\);\\n`, "m");
+const POOL_SAVE = ".toolPoolCache = {";
+
+// the turn: TurnController.run (newMessages, abortController, isMainTurn, ...)
+const RUN_START = "\n  run = async (";
+const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), /;
+const OVERRIDE_RE = /^( *)this\._turnModelOverride = /m;
+
+// the footer: the label function (by its text) and the notice built from it
+const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, \w+ = false\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  return `\$\{\w+ \? "effort:" : (\w+)\(\2\)\} \$\{\2\}/m;
+const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let (\\w+) = ${escapeRe(fn)}\\((\\w+), (\\w+), (\\w+)\\);\\n`, "m");
+const NOTICE_RE = (msg) => new RegExp(`kind: "feedback",\\n( *)text: ${escapeRe(msg)},\\n *priority: "high",\\n *timeoutMs: 1e4\\n`);
+
+function patchSession(tree) {
+  const file = sessionFile(tree);
+  let text = tree.read(file);
+  if (!text.includes(MARK)) {
+    // the pool
+    const key = KEY_RE.exec(text);
+    if (!key || !text.slice(key.index, key.index + 2000).includes("mainThreadAgentDefinition: this.mainThreadAgent,")) throw new AnchorMissing(`${file}: the tool pool's cache key (toolPermissionContext, mcpTools, ..., mainThreadAgentDefinition)`);
+    const [, , keyVar, pi, pool] = key;
+    const save = text.indexOf(POOL_SAVE, key.index);
+    let region = text.slice(key.index, save);
+    const check = CHECK_RE(keyVar).exec(region);
+    const final = FINAL_RE(pool).exec(region);
+    if (save < 0 || !check || !final) throw new AnchorMissing(`${file}: the tool pool's cache check or final tools (... ? resolution.resolvedTools : tools, ${pool}.toolPermissionContext)`);
+    const [, fi, finalVar] = final;
+    region = region
+      .replace(key[0], () => `${key[0]}${pi}meowSelfRouting: readSubagentSettings().selfRouting, ${MARK}: the Route tool is in the pool while the setting is on\n`)
+      .replace(check[0], () => check[0].replace(`(${check[1]}.key, ${keyVar}))`, () => `(${check[1]}.key, ${keyVar}) && ${check[1]}.key.meowSelfRouting === ${keyVar}.meowSelfRouting)`))
+      .replace(final[0], () => `${final[0]}${fi}if (${keyVar}.meowSelfRouting) {
+${fi}  ${MARK}: the main session's own effort; a fork that inherits this list is turned away by the tool
+${fi}  ${finalVar} = [...${finalVar}, RouteTool];
+${fi}}
+`);
+    text = text.slice(0, key.index) + region + text.slice(save);
+
+    // the reset
+    const at = text.indexOf(RUN_START);
+    const idx = text.indexOf('"tengu_concurrent_onquery_detected"', at);
+    const end = text.indexOf("\n  };\n", at);
+    const sig = RUN_SIG_RE.exec(text.slice(at));
+    if (at < 0 || !sig || idx < 0 || end < idx) throw new AnchorMissing(`${file}: TurnController.run (newMessages, abortController, isMainTurn, ...)`);
+    const [, newMessages, , isMain] = sig;
+    let run = text.slice(at, end);
+    if (!new RegExp(`if \\(${escapeRe(isMain)} && \\w+\\.getState\\(\\)\\.endedByModel\\)`).test(run) || !new RegExp(`for \\(let \\w+ of ${escapeRe(newMessages)}\\) \\{`).test(run)) throw new AnchorMissing(`${file}: run's parameters are not (newMessages, abortController, isMainTurn, ...)`);
+    const ov = OVERRIDE_RE.exec(run);
+    if (!ov || ov.index < run.indexOf('"tengu_concurrent_onquery_detected"')) throw new AnchorMissing(`${file}: run: the turn's model override after the concurrency guard`);
+    const ri = ov[1];
+    run = run.replace(OVERRIDE_RE, (m) => `${ri}${MARK}: a turn that starts with the user's own message ends a routed effort.
+${ri}// Queued input and tool results reach a running turn inside the query loop, never here.
+${ri}if (${isMain} && ${newMessages}.some(isHumanUserMessage)) {
+${ri}  routeEvent({ type: "user_turn" });
+${ri}}
+${m}`);
+    text = text.slice(0, at) + run + text.slice(end);
+
+    // the footer
+    const fn = LABEL_FN_RE.exec(text);
+    if (!fn) throw new AnchorMissing(`${file}: the effort label function (\`\${prefix ? "effort:" : icon(level)} \${level}...\`)`);
+    const [, labelFn, , iconFn] = fn;
+    const call = LABEL_CALL_RE(labelFn).exec(text);
+    if (!call) throw new AnchorMissing(`${file}: the effort notice (let message = ${labelFn}(level, ultracode, screenReader))`);
+    const [, ci, msg, level, , prefix] = call;
+    const notice = NOTICE_RE(msg).exec(text.slice(call.index, call.index + 1500));
+    if (!notice) throw new AnchorMissing(`${file}: the effort notice's notification (text: ${msg}, timeoutMs: 1e4)`);
+    text = text.replace(call[0], () => `${call[0]}${ci}${MARK}: the routed level beside the user's while it is in force, folded into the text the
+${ci}// notice's memo guard compares, so a route and its end both redraw the notice
+${ci}let meowRoutedEffort = useSyncExternalStore(subscribeRoutedEffort, routedEffort);
+${ci}${msg} = routedEffortLabel(${msg}, ${level}, meowRoutedEffort, ${prefix}, ${iconFn});
+`);
+    if (!moduleBound(text, iconFn)) throw new AnchorMissing(`${file}: ${iconFn} is not bound at module level`);
+    tree.write(file, text);
+  }
+  for (const s of sessionImports(file)) ensureImport(tree, file, s);
+}
+
+// ---- the engine -------------------------------------------------------------------------------
+const engineFile = (tree) => fileWith(tree, "includes(PER_TURN_TIMING_BETA) ? formatLocalDateTime(", "meowcode-engine.js");
+const engineImport = (file) => `import { mainTurnEffort } from "${specifier(file, "meow-route.js")}";`;
+// patch 54's own turn effort, and the foreground main-session test, in the request builder
+const OWN_RE = /^( *)let meowOwnEffort = (\w+) === undefined \? undefined : ownTurnEffort\((\w+)\.agentId\);/m;
+const OWN_MARK = "// meowcode: an agent's own turn effort";
+const FG_RE = (options) => new RegExp(`^ *let (\\w+) = \\w+\\(${escapeRe(options)}\\.agentContext\\) && \\(${escapeRe(options)}\\.querySource\\.startsWith\\("repl_main_thread"\\) \\|\\| ${escapeRe(options)}\\.querySource === "sdk"\\);\\n`, "m");
+
+function enclosing(text, at, file, what) {
+  const start = Math.max(...["\nasync function ", "\nfunction ", "\nasync function* ", "\nfunction* "].map((s) => text.lastIndexOf(s, at))) + 1;
+  const end = text.indexOf("\n}\n", at);
+  if (start <= 0 || end < 0 || at < 0) throw new AnchorMissing(`${file}: the function around ${what}`);
+  return [start, end + 3];
+}
+
+function patchEngine(tree) {
+  const file = engineFile(tree);
+  let text = tree.read(file);
+  if (!text.includes(MARK)) {
+    const [a, b] = enclosing(text, text.search(OWN_RE), file, "patch 54's own turn effort");
+    let body = text.slice(a, b);
+    const own = OWN_RE.exec(body);
+    const [, i, perTurn, options] = own;
+    const fg = FG_RE(options).exec(body);
+    const comment = body.lastIndexOf(`${i}${OWN_MARK}`, own.index);
+    if (!fg || fg.index > own.index) throw new AnchorMissing(`${file}: the foreground main-session test (agentContext && querySource "repl_main_thread" | "sdk") before the own turn effort`);
+    if (comment < 0 || !new RegExp(`^ *let ${escapeRe(perTurn)} = `, "m").test(body.slice(0, comment))) throw new AnchorMissing(`${file}: patch 54's block does not follow the per-turn effort`);
+    body = body.slice(0, comment) + `${i}${MARK} (meow-route.js): the main session's routed effort is its own turn effort, below; the
+${i}// level the user's setting resolves to is noted as the baseline
+${i}let meowRoutedEffort = ${fg[1]} ? mainTurnEffort(${perTurn}) : undefined;
+` + body.slice(comment).replace(own[0], () => `${own[0].slice(0, -1)} ?? meowRoutedEffort;`);
+    tree.write(file, text.slice(0, a) + body + text.slice(b));
+  }
+  ensureImport(tree, file, engineImport(file));
+}
+
+// ---- the transcript row ----------------------------------------------------------------------
+const ROW_NEEDLE = 'subtype === "agents_killed"';
+const ROW_LINE = '  if (arguments[0]?.message?.subtype === "meow_route") return routeRow(arguments[0]); // meowcode: self-routing: the dim route line\n';
+const rowImport = (file) => `import { routeRow } from "${specifier(file, "meow-route.js")}";`;
+
+async function patchRow(tree) {
+  const fn = await functionContaining(tree, ROW_NEEDLE);
+  const text = tree.read(fn.file);
+  const body = text.slice(fn.bodyStart, fn.bodyEnd);
+  if (!body.includes(ROW_LINE)) {
+    // before the component's memo cache, as /update's row (patch 46) is
+    const at = body.search(/^ {2}let \$ = c\(\d+\);$/m);
+    if (at < 0) throw new AnchorMissing(`${fn.file}:${fn.name}: the memo cache (let $ = c(N))`);
+    tree.write(fn.file, text.slice(0, fn.bodyStart + at) + ROW_LINE + text.slice(fn.bodyStart + at));
+  }
+  ensureImport(tree, fn.file, rowImport(fn.file));
+}
+
+export default {
+  id: "self-routing",
+  description: "with self-routing on, the main session's Route tool sets its own effort (per-message marker) until the user's next message, shown in the footer and the transcript",
+  async apply(tree) {
+    patchSession(tree);
+    patchEngine(tree);
+    await patchRow(tree);
+  },
+  async assert(tree) {
+    const file = sessionFile(tree);
+    const text = tree.read(file);
+    for (const s of sessionImports(file)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
+    for (const n of SESSION_NAMES) if (!moduleBound(text, n)) throw new AnchorMissing(`${file}: ${n} is not bound at module level`);
+    const key = KEY_RE.exec(text);
+    const region = key ? text.slice(key.index, text.indexOf(POOL_SAVE, key.index)) : "";
+    if (!/^ *meowSelfRouting: readSubagentSettings\(\)\.selfRouting, /m.test(region)) throw new AnchorMissing(`${file}: the pool's cache key has no self-routing flag`);
+    if (!/\(\w+\.key, (\w+)\) && (\w+)\.key\.meowSelfRouting === \1\.meowSelfRouting\)/.test(region)) throw new AnchorMissing(`${file}: the pool cache ignores the self-routing flag`);
+    if (!/if \(\w+\.meowSelfRouting\) \{\n[^\n]*\n *(\w+) = \[\.\.\.\1, RouteTool\];/.test(region)) throw new AnchorMissing(`${file}: RouteTool is not added to the main session's pool`);
+    const at = text.indexOf(RUN_START);
+    const run = text.slice(at, text.indexOf("\n  };\n", at));
+    const sig = RUN_SIG_RE.exec(run);
+    const reset = sig && run.indexOf(`if (${sig[3]} && ${sig[1]}.some(isHumanUserMessage)) {\n`);
+    if (!sig || reset < 0 || !run.slice(reset).includes('routeEvent({ type: "user_turn" });')) throw new AnchorMissing(`${file}: run does not clear the routed effort on a new user turn`);
+    if (reset < run.indexOf('"tengu_concurrent_onquery_detected"') || reset > run.search(OVERRIDE_RE)) throw new AnchorMissing(`${file}: the reset is not between the concurrency guard and the turn's start`);
+    const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1(\w+) = routedEffortLabel\(\2, \w+, meowRoutedEffort, \w+, \w+\);\n/m.exec(text);
+    if (!label) throw new AnchorMissing(`${file}: the effort notice does not show the routed level`);
+    const guard = text.indexOf(` !== ${label[2]} ||`, label.index);
+    if (guard < 0 || guard > label.index + 600) throw new AnchorMissing(`${file}: the routed text is not what the notice's memo guard compares`);
+
+    const engine = engineFile(tree);
+    const etext = tree.read(engine);
+    if (!etext.includes(engineImport(engine))) throw new AnchorMissing(`${engine}: missing ${engineImport(engine)}`);
+    if (!moduleBound(etext, "mainTurnEffort")) throw new AnchorMissing(`${engine}: mainTurnEffort is not bound at module level`);
+    const routedAt = etext.search(/^ *let meowRoutedEffort = \w+ \? mainTurnEffort\(\w+\) : undefined;$/m);
+    const ownAt = etext.search(/^ *let meowOwnEffort = \w+ === undefined \? undefined : ownTurnEffort\(\w+\.agentId\) \?\? meowRoutedEffort;$/m);
+    if (routedAt < 0 || ownAt < 0 || routedAt > ownAt) throw new AnchorMissing(`${engine}: the main session's routed effort is not its own turn effort`);
+
+    const fn = await functionContaining(tree, ROW_NEEDLE);
+    const rtext = tree.read(fn.file);
+    const body = rtext.slice(fn.bodyStart, fn.bodyEnd);
+    const row = body.indexOf(ROW_LINE);
+    if (row < 0 || row > body.search(/^ {2}let \$ = c\(\d+\);$/m)) throw new AnchorMissing(`${fn.file}:${fn.name}: meow_route rows are not drawn by meow-route.js`);
+    if (!rtext.includes(rowImport(fn.file))) throw new AnchorMissing(`${fn.file}: missing ${rowImport(fn.file)}`);
+  },
+};

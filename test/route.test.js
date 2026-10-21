@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, isRoutedLabel, routeResultText } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 
@@ -140,9 +140,7 @@ suite("turnEntry: a turn's line from the cost tracker's totals at its start and 
 suite("display", () => {
   const icon = (l) => ({ low: "○", medium: "◐", high: "●", xhigh: "◉" })[l];
   test("the footer label while a routed level is in force", () => {
-    const label = routedEffortLabel("◐ medium · /effort", "medium", "high", false, icon);
-    expect(label).toBe("◐ medium → ● high (routed)");
-    expect(isRoutedLabel(label)).toBe(true);
+    expect(routedEffortLabel("◐ medium · /effort", "medium", "high", false, icon)).toBe("◐ medium → ● high (routed)");
   });
   test("the screen reader form", () => {
     expect(routedEffortLabel("effort: medium · /effort", "medium", "high", true, icon)).toBe("effort: medium → effort: high (routed)");
@@ -150,8 +148,6 @@ suite("display", () => {
   test("nothing routed, or no effort shown: upstream's label is kept", () => {
     expect(routedEffortLabel("◐ medium · /effort", "medium", null, false, icon)).toBe("◐ medium · /effort");
     expect(routedEffortLabel(undefined, undefined, "high", false, icon)).toBeUndefined();
-    expect(isRoutedLabel("◐ medium · /effort")).toBe(false);
-    expect(isRoutedLabel(undefined)).toBe(false);
   });
   test("the tool result", () => {
     expect(routeResultText({ effort: "high", baseline: "medium", notes: [] })).toBe("effort now: high (routed from medium)");
