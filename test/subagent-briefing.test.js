@@ -109,4 +109,43 @@ suite("renderBriefing", () => {
     expect(out.text).toContain("[message left out]");
     expect(out.text).not.toContain("mystery");
   });
+
+  test("messages before the first user turn join it, so a summary stays first over budget", () => {
+    const messages = [{ type: "system", subtype: "compact_boundary" }, user("SUMMARY-TEXT of earlier work", { isCompactSummary: true })];
+    for (let i = 0; i < 60; i++) {
+      messages.push(user(`q${i} ` + "q".repeat(3000)));
+      messages.push(assistant([{ type: "text", text: "r".repeat(3000) }]));
+    }
+    const out = renderBriefing(messages, { budgetTokens: 5000 });
+    expect(out.text).toContain("SUMMARY-TEXT");
+    expect(out.text).toContain("q59 ");
+    expect(out.tokens).toBeLessThanOrEqual(5000);
+    expect(out.droppedTurns).toBeGreaterThan(0);
+  });
+
+  test("a huge first message is cut to its head and the briefing stays within budget", () => {
+    const messages = [user("HEAD-OF-FIRST " + "f".repeat(400000)), assistant([{ type: "text", text: "ok" }]), user("latest question"), assistant([{ type: "text", text: "latest answer" }])];
+    const out = renderBriefing(messages);
+    expect(out.tokens).toBeLessThanOrEqual(40000);
+    expect(out.text).toContain("HEAD-OF-FIRST ");
+    expect(out.text).toContain("latest question");
+    expect(out.text).toContain("latest answer");
+    expect(out.text).toMatch(/characters left out/);
+    expect(renderBriefing([user("x".repeat(500000))]).tokens).toBeLessThanOrEqual(40000);
+  });
+
+  test("a huge latest turn keeps its human message and its most recent steps", () => {
+    const messages = [user("first prompt"), assistant([{ type: "text", text: "sure" }]), user("second prompt")];
+    for (let i = 0; i < 150; i++) {
+      messages.push(assistant([{ type: "tool_use", id: `t${i}`, name: "Bash", input: { command: `step ${i}` } }]));
+      messages.push(toolResult(`t${i}`, `${i}:` + "w".repeat(4000) + `END-${i}`));
+    }
+    const out = renderBriefing(messages);
+    expect(out.tokens).toBeLessThanOrEqual(40000);
+    expect(out.text).toContain("first prompt");
+    expect(out.text).toContain("second prompt");
+    expect(out.text).toContain("END-149");
+    expect(out.text).toContain("earlier steps left out");
+    expect(out.text).not.toContain("END-0");
+  });
 });

@@ -101,37 +101,89 @@ function startsTurn(msg) {
   return Array.isArray(content) && content.some((b) => b && b.type !== "tool_result");
 }
 
+// Turns are {sections, humanIdx}: humanIdx is the section holding what the human (or the
+// compaction summary) wrote. Messages before the first turn-starting one join the first turn.
 function splitTurns(messages) {
   const turns = [];
+  let lead = [];
   for (const msg of messages) {
-    if (turns.length === 0 || startsTurn(msg)) turns.push([]);
-    turns[turns.length - 1].push(...sections(msg));
+    const secs = sections(msg);
+    if (startsTurn(msg)) {
+      const turn = { sections: [...lead, ...secs], humanIdx: lead.length };
+      const user = secs.findIndex((x) => x.startsWith("User:"));
+      if (user > 0) turn.humanIdx += user;
+      turns.push(turn);
+      lead = [];
+    } else if (turns.length === 0) lead.push(...secs);
+    else turns[turns.length - 1].sections.push(...secs);
   }
-  return turns.map((t) => t.join("\n\n"));
+  if (lead.length) turns.push({ sections: lead, humanIdx: 0 }); // nothing starts a turn
+  return turns;
 }
 
 const OPEN = `<parent_conversation>\n${HEADER}\n\n`;
 const CLOSE = "\n</parent_conversation>";
+const SEP = "\n\n";
+const FIRST_SHARE = 0.25;  // of the room, the most the first turn may take when the briefing is over budget
+const HUMAN_SHARE = 0.5;   // of the room left for the latest turn, the most its human message may take
+const MARKER_ROOM = 300;   // characters held back for the markers
+
+const earlierMarker = (n) => `[${ELLIPSIS} ${n} earlier turns left out ${ELLIPSIS}]`;
+const stepsMarker = (n) => `[${ELLIPSIS} ${n} earlier steps left out ${ELLIPSIS}]`;
+const headOf = (text, max) =>
+  text.length <= max ? text : `${text.slice(0, Math.max(0, max))}\n[${ELLIPSIS} ${text.length - Math.max(0, max)} characters left out ${ELLIPSIS}]`;
+
+// The latest turn when it does not fit whole: its human message, then as many of its most recent
+// sections as fit, behind a marker.
+function fitLatest(turn, room) {
+  const human = headOf(turn.sections[turn.humanIdx], Math.floor(room * HUMAN_SHARE));
+  const rest = turn.sections.slice(turn.humanIdx + 1);
+  const leftover = room - human.length - SEP.length - stepsMarker(rest.length).length - SEP.length;
+  const tail = [];
+  let used = 0;
+  for (let i = rest.length - 1; i >= 0; i--) {
+    if (used + rest[i].length + SEP.length > leftover) break;
+    used += rest[i].length + SEP.length;
+    tail.unshift(rest[i]);
+  }
+  const skipped = rest.length - tail.length;
+  return [human, ...(skipped ? [stepsMarker(skipped)] : []), ...tail];
+}
 
 export function renderBriefing(messages, { budgetTokens = DEFAULT_BUDGET } = {}) {
   const turns = splitTurns(Array.isArray(messages) ? messages : []);
-  const wrap = (items) => OPEN + items.join("\n\n") + CLOSE;
-  const marker = (n) => `[${ELLIPSIS} ${n} earlier turns left out ${ELLIPSIS}]`;
-  const fits = (text) => estimateTokens(text.length) <= budgetTokens;
+  const joined = turns.map((t) => t.sections.join(SEP));
+  const wrap = (items) => OPEN + items.join(SEP) + CLOSE;
+  const maxChars = budgetTokens * 4; // tokens = ceil(chars / 4), so this many characters fit
+  const done = (text, dropped) => {
+    if (text.length > maxChars) text = text.slice(0, Math.max(0, maxChars)); // a budget below the wrapper itself
+    return { text, tokens: estimateTokens(text.length), droppedTurns: dropped };
+  };
 
-  let text = wrap(turns);
-  let dropped = 0;
-  if (!fits(text) && turns.length > 1) {
-    // keep turn 0, then the latest turns that still fit beside it and the marker
-    let keep = 0; // how many of the latest turns are kept
-    for (let k = 1; k < turns.length; k++) {
-      const n = turns.length - 1 - k;
-      const candidate = wrap([turns[0], marker(n), ...turns.slice(turns.length - k)]);
-      if (!fits(candidate)) break;
-      keep = k;
-    }
-    dropped = turns.length - 1 - keep;
-    text = wrap([turns[0], marker(dropped), ...turns.slice(turns.length - keep)]);
+  const whole = wrap(joined);
+  if (whole.length <= maxChars) return done(whole, 0);
+
+  const room = maxChars - OPEN.length - CLOSE.length - MARKER_ROOM;
+  const firstCap = turns.length === 1 ? room : Math.floor(room * FIRST_SHARE);
+  const first = headOf(joined[0], firstCap);
+  if (turns.length === 1) return done(wrap([first]), 0);
+
+  // the latest turns that fit whole beside the first turn
+  let left = room - first.length - SEP.length;
+  let keep = 0;
+  for (let k = 1; k < turns.length; k++) {
+    const cost = joined[turns.length - k].length + SEP.length;
+    if (cost > left) break;
+    left -= cost;
+    keep = k;
   }
-  return { text, tokens: estimateTokens(text.length), droppedTurns: dropped };
+  if (keep > 0) {
+    const dropped = turns.length - 1 - keep;
+    const items = [first, ...(dropped ? [earlierMarker(dropped)] : []), ...joined.slice(turns.length - keep)];
+    return done(wrap(items), dropped);
+  }
+  // not even the latest turn fits whole
+  const dropped = turns.length - 2;
+  const items = [first, ...(dropped ? [earlierMarker(dropped)] : []), ...fitLatest(turns[turns.length - 1], left)];
+  return done(wrap(items), dropped);
 }
