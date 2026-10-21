@@ -1,0 +1,24 @@
+// The model and effort text of a subagent's footer row (meow-subagent-footer.js).
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const present = fs.existsSync(`${SRC}/meow-subagent-footer.js`);
+const suite = present ? describe : describe.skip;
+const { footerModelEffort } = present ? await import(`${SRC}/meow-subagent-footer.js`) : {};
+
+suite("footerModelEffort", () => {
+  test("display name, icon and level", () => {
+    expect(footerModelEffort({ model: "claude-opus-5-5", effort: "medium", displayName: "Opus 5.5", icon: "◐" })).toBe("Opus 5.5 ◐ medium");
+  });
+  test("no effort shows the model only", () => {
+    expect(footerModelEffort({ model: "claude-opus-5-5", effort: undefined, displayName: "Opus 5.5", icon: "●" })).toBe("Opus 5.5");
+  });
+  test("an alias without a display name is capitalised", () => {
+    expect(footerModelEffort({ model: "sonnet", effort: "low", displayName: "unknown model", icon: "○" })).toBe("Sonnet ○ low");
+    expect(footerModelEffort({ model: "sonnet", effort: undefined, displayName: "sonnet", icon: "" })).toBe("Sonnet");
+    expect(footerModelEffort({ model: "haiku", effort: undefined, displayName: undefined, icon: "" })).toBe("Haiku");
+  });
+  test("no model shows nothing", () => {
+    expect(footerModelEffort({ model: undefined, effort: "high", displayName: "x", icon: "●" })).toBe("");
+  });
+});
