@@ -11,7 +11,10 @@
 //     caller that itself inherited it, fork switched off). A `fork` request becomes
 //     general-purpose. renderBriefing(<the messages upstream would hand a fork>) and a blank line
 //     go before the prompt in the child's first message (and a teammate's spawn prompt); the
-//     prompt the result and the task show stays the caller's own;
+//     prompt the result and the task show stays the caller's own. A teammate's spawn prompt is
+//     its only first message (a pane teammate reads it from its mailbox file) and upstream also
+//     stores it in the task and the teammate's config, so a teammate gets a smaller briefing
+//     (TEAMMATE_BRIEFING_TOKENS, 8k) instead of one delivered apart from the prompt;
 //   - a refusal (remote isolation) is the tool's error; so is a briefing for an agent whose own
 //     definition makes it remote, checked once the launch mode is final. An explicit `fork`
 //     from inside a fork keeps the fork flags, so upstream's own check refuses it as it always
@@ -36,12 +39,13 @@ const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\)
 const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : (\w+);\n( *)let \w+ = resolveSubagentModel\(getExploreAgentModel\(\w+, \w+\), \w+, \2, (\w+)\);\n/m;
 const MESSAGE_RE = /(= \[\.\.\.\w+\.copies, createUserMessage\(\{\n *content: )(\w+)(\n *\}\)\];\n)/;
 const TEAMMATE_RE = /(\n *prompt: )(\w+)(,\n *description: \w+,\n *use_splitpane: true,\n)/;
+const TEAMMATE_SPAWN_RE = /^( *)let \{\n *spawnTeammate\n *\} = import\.meta\.require\(/m;
 const LINE_RE = /^( *)\/\/ meowcode: the launch line's context is the fork flag until the briefing exists\n( *)let meowLaunchLine = launchLine\(\{ ([^\n]*?), context: \w+ \? "fork" : "fresh", ([^\n]*)\}\);\n/m;
 const REMOTE_RE = /^( *)let \{\n *effectiveIsolation,\n *(\w+),\n *shouldRunAsync\n *\} = resolveLaunchMode\(/m;
 // module level: upstream's fork availability check (fork in fork, remote)
 const FORK_REASON_RE = /^function (\w+)\(\{\n *isolation,\n *querySource,\n *messages\n *\}\) \{/m;
 
-const importOf = (file) => `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL } from "${specifier(file, "meow-subagent-briefing.js")}";`;
+const importOf = (file) => `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`;
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 
 // module-level names (imports, classes) the inserted code uses; every local is captured
@@ -96,7 +100,7 @@ export default {
       const [a, b] = enclosing(text, forkAt, file);
       let body = text.slice(a, b);
       const c = captures(body, text, file);
-      for (const [re, what] of [[MESSAGE_RE, "the prompt message"], [TEAMMATE_RE, "the teammate spawn prompt"], [LINE_RE, "patch 52's launch line placeholder"]]) {
+      for (const [re, what] of [[MESSAGE_RE, "the prompt message"], [TEAMMATE_RE, "the teammate spawn prompt"], [TEAMMATE_SPAWN_RE, "the teammate spawn (spawnTeammate)"], [LINE_RE, "patch 52's launch line placeholder"]]) {
         if (!re.test(body)) throw new AnchorMissing(`${file}: launchAgent: ${what}`);
       }
       const i = c.ind;
@@ -149,6 +153,12 @@ ${i}}
       body = body
         .replace(c.anchor, (m) => m + block)
         .replace(MESSAGE_RE, (m, head, v, tail) => `${head}${withBriefing(v)}${tail}`)
+        // a teammate's spawn prompt is stored as well as sent (task, config, mailbox): its briefing is a smaller one
+        .replace(TEAMMATE_SPAWN_RE, (m, i) => `${i}${MARK}: a teammate's briefing is held to TEAMMATE_BRIEFING_TOKENS, its prompt is stored
+${i}if (meowBriefing) {
+${i}  meowBriefing = renderBriefing(${tuc}.messages, { budgetTokens: TEAMMATE_BRIEFING_TOKENS });
+${i}}
+${m}`)
         .replace(TEAMMATE_RE, (m, head, v, tail) => `${head}${withBriefing(v)}${tail}`)
         .replace(LINE_RE, (m, i1, i2, before, after) => `${i1}${MARK}: a briefing can't reach a remote agent (its definition can make it one)
 ${i1}if (meowContext === "briefing" && ${c.isRemote}) {
@@ -168,6 +178,8 @@ ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefing
     for (const s of [MARK, "chooseContextPath({ inheritContext: true,", "context: meowContext, briefingTokens: meowBriefing?.tokens,", "throw new AgentPreconditionError(REMOTE_REFUSAL);", importOf(file)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
+    const small = text.indexOf("meowBriefing = renderBriefing(") >= 0 ? text.search(/meowBriefing = renderBriefing\(\w+\.messages, \{ budgetTokens: TEAMMATE_BRIEFING_TOKENS \}\);/) : -1;
+    if (small < 0 || small > text.indexOf("spawnTeammate({") || small < text.indexOf(MARK)) throw new AnchorMissing(`${file}: the teammate's briefing is not the smaller one`);
     if (text.includes("the launch line's context is the fork flag")) throw new AnchorMissing(`${file}: patch 52's placeholder context is still there`);
     if ((text.match(/meowBriefing \? `\$\{meowBriefing\.text\}\\n\\n\$\{\w+\}` : \w+/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the briefing does not reach both the prompt message and the teammate prompt`);
     // the fork flag is set before upstream uses it to pick the agent

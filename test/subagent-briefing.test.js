@@ -6,7 +6,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-subagent-briefing.js`);
 const suite = present ? describe : describe.skip;
-const { renderBriefing, chooseContextPath, hasBriefing } = present ? await import(`${SRC}/meow-subagent-briefing.js`) : {};
+const { renderBriefing, chooseContextPath, hasBriefing, TEAMMATE_BRIEFING_TOKENS } = present ? await import(`${SRC}/meow-subagent-briefing.js`) : {};
 
 // message shapes as the session builds them (createUserMessage / assistant messages); a
 // compaction summary is a user message with isCompactSummary: true at the top level
@@ -108,6 +108,64 @@ suite("renderBriefing", () => {
     }).not.toThrow();
     expect(out.text).toContain("[message left out]");
     expect(out.text).not.toContain("mystery");
+  });
+
+  test("a session's harness messages are left out silently and files are named", () => {
+    // shaped like a real session: the human's "hi", then what the harness adds around it
+    const attachment = (a) => ({ type: "attachment", uuid: "x", attachment: a });
+    const meta = (text) => user(text, { isMeta: true });
+    const messages = [
+      user("hi"),
+      attachment({ type: "skill_listing", content: "..." }),
+      attachment({ type: "deferred_tools_delta", added: ["X"] }),
+      attachment({ type: "hook_success", content: "hook said ok" }),
+      attachment({ type: "hook_additional_context", content: ["extra"] }),
+      attachment({ type: "nested_memory", path: "/p/CLAUDE.md", content: {} }),
+      attachment({ type: "todo_reminder", content: [] }),
+      attachment({ type: "date", content: "2026-10-21" }),
+      { type: "system", subtype: "informational", content: "note" },
+      { type: "system", subtype: "compact_boundary" },
+      { type: "progress", data: { type: "hook_progress" } },
+      { type: "progress", data: { type: "bash_progress" } },
+      attachment({ type: "file", filename: "/p/src/x.js", displayPath: "src/x.js", content: { type: "text" } }),
+      attachment({ type: "mcp_instructions_delta" }),
+      meta("<system-reminder>be nice</system-reminder>"),
+      meta([{ type: "text", text: "Base directory for this skill: /s\n# Skill body" }]),
+      assistant([{ type: "text", text: "Hello." }]),
+      user("Run the tests."),
+      assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "cd /p &&\n  bun test \\\n    --bail" } }]),
+      toolResult("t1", "ok"),
+      meta("<system-reminder>todo list is empty</system-reminder>"),
+      assistant([{ type: "text", text: "All green." }]),
+    ];
+    const out = renderBriefing(messages);
+    expect(out.text).not.toContain("[message left out]");
+    expect(out.text).not.toContain("system-reminder");
+    expect(out.text).not.toContain("Skill body");
+    expect(out.text).not.toContain("hook said ok");
+    expect(out.text).toContain("User:\nhi\n\n[attachment: src/x.js]\n\nAssistant:\nHello.");
+    expect(out.text).toContain("→ Bash cd /p && bun test \\ --bail\n");
+    // two turns: "hi" and "Run the tests."
+    expect((out.text.match(/^User:$/gm) ?? []).length).toBe(2);
+    const over = renderBriefing([...messages, ...Array.from({ length: 40 }, (_, i) => user(`q${i} ` + "q".repeat(3000)))], { budgetTokens: 5000 });
+    const kept = (over.text.match(/^User:$/gm) ?? []).length;
+    expect(kept + over.droppedTurns).toBe(42);
+  });
+
+  test("a teammate's briefing budget is the smaller one", () => {
+    expect(TEAMMATE_BRIEFING_TOKENS).toBe(8000);
+    const messages = Array.from({ length: 30 }, (_, i) => user(`q${i} ` + "q".repeat(3000)));
+    expect(renderBriefing(messages, { budgetTokens: TEAMMATE_BRIEFING_TOKENS }).tokens).toBeLessThanOrEqual(8000);
+  });
+
+  test("a compaction summary marked meta still starts a turn", () => {
+    const out = renderBriefing([user("SUMMARY of the work", { isMeta: true, isCompactSummary: true }), assistant([{ type: "text", text: "ok" }])]);
+    expect(out.text).toContain("User:\nSUMMARY of the work");
+  });
+
+  test("a pasted image attachment and unnamed file attachments", () => {
+    const out = renderBriefing([user("look"), { type: "attachment", attachment: { type: "image" } }, { type: "attachment", attachment: { type: "at_mention_reference", mentions: ["a.js", "b.js"] } }, { type: "attachment", attachment: { type: "directory" } }]);
+    expect(out.text).toContain("[image]\n\n[attachment: a.js, b.js]\n\n[attachment: directory]");
   });
 
   test("messages before the first user turn join it, so a summary stays first over budget", () => {

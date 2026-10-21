@@ -1,9 +1,12 @@
 // The conversation briefing: the parent conversation condensed into one block of text for a
 // subagent that inherits context but can't be a true fork (a different model, so no shared cache).
 // User and assistant text stay whole; thinking is dropped; a tool call is one line; a tool result
-// keeps its head and tail; images and attachments are named, not embedded. Over budget, the first
-// turn and the latest turns stay and the middle becomes one marker. Also here: which of the
-// three contexts a launch gets (fresh, a true fork, or this briefing). Pure: no I/O.
+// keeps its head and tail; images and attachments are named, not embedded. What the harness put in
+// the conversation for the model and not the human (system and progress messages, reminders,
+// hook output, meta user messages such as skill bodies) is left out without a marker: a session
+// holds hundreds of them. Over budget, the first turn and the latest turns stay and the middle
+// becomes one marker. Also here: which of the three contexts a launch gets (fresh, a true fork,
+// or this briefing). Pure: no I/O.
 // ASCII only, because it is patched into a bundled module: the arrow and ellipsis are escapes.
 import { modelFamily } from "./meow-subagent-guide.js";
 
@@ -15,6 +18,9 @@ const LEFT_OUT = "[message left out]";
 const KEEP = 1000;         // characters kept at each end of a tool result
 const INPUT_MAX = 80;      // characters of a tool call's first string input
 const DEFAULT_BUDGET = 40000;
+// A teammate's spawn prompt is its first message, but upstream also stores it (the task, the
+// teammate's config, its mailbox file), so a teammate's briefing is held to much less.
+export const TEAMMATE_BRIEFING_TOKENS = 8000;
 
 const estimateTokens = (chars) => Math.ceil(chars / 4);
 
@@ -38,11 +44,26 @@ function mediaLine(block) {
   return null;
 }
 
+// the attachments (top-level attachment messages) that carry a file or document the human gave;
+// every other kind is a reminder, hook output or similar, written for the model
+const FILE_ATTACHMENTS = new Set(["file", "already_read_file", "compact_file_reference", "pdf_reference", "directory",
+  "at_mention_reference", "selected_lines_in_ide", "selected_lines_in_diff"]);
+
+function attachmentLine(attachment) {
+  if (!attachment || typeof attachment !== "object") return null;
+  if (attachment.type === "image") return "[image]";
+  if (!FILE_ATTACHMENTS.has(attachment.type)) return null;
+  const mentions = Array.isArray(attachment.mentions) ? attachment.mentions.filter((m) => typeof m === "string").join(", ") : undefined;
+  const name = [attachment.displayPath, attachment.filename, attachment.path, mentions, attachment.name, attachment.title].find((v) => typeof v === "string" && v);
+  return `[attachment: ${name ?? attachment.type}]`;
+}
+
+// one line: a multi-line command or script is folded onto it
 function toolCallLine(block) {
   const input = block.input && typeof block.input === "object" ? block.input : {};
   const first = Object.values(input).find((v) => typeof v === "string");
   const name = typeof block.name === "string" ? block.name : "tool";
-  return first === undefined ? `${ARROW} ${name}` : `${ARROW} ${name} ${cut(first, INPUT_MAX)}`;
+  return first === undefined ? `${ARROW} ${name}` : `${ARROW} ${name} ${cut(first.replace(/\s+/g, " ").trim(), INPUT_MAX)}`;
 }
 
 function toolResultText(content) {
@@ -64,12 +85,22 @@ function toolResultText(content) {
   return lines.join("\n");
 }
 
+// A user message the harness wrote for the model (a reminder, a skill body); a compaction summary
+// is one too in some versions, and stays.
+const isMetaUser = (msg) => msg.type === "user" && msg.isMeta === true && msg.isCompactSummary !== true;
+
 // One message as labelled sections. A user message with tool results gives one "Tool result"
-// section per result and a "User" section for the text around them.
+// section per result and a "User" section for the text around them. A top-level attachment
+// is one line when it names a file; other messages that are not user or assistant are none.
 function sections(msg) {
-  if (!msg || typeof msg !== "object") return [LEFT_OUT];
+  if (!msg || typeof msg !== "object") return [];
   const role = msg.type;
-  if (role !== "user" && role !== "assistant") return [LEFT_OUT];
+  if (role === "attachment") {
+    const line = attachmentLine(msg.attachment);
+    return line ? [line] : [];
+  }
+  if (role !== "user" && role !== "assistant") return [];
+  if (isMetaUser(msg)) return [];
   const content = msg.message?.content;
   if (typeof content === "string") return [`${role === "user" ? "User" : "Assistant"}:\n${content}`];
   if (!Array.isArray(content)) return [LEFT_OUT];
@@ -95,9 +126,10 @@ function sections(msg) {
 }
 
 // A user message starts a turn when it carries something the human wrote: a string, or any block
-// other than a tool result. (A compaction summary is a user message with text, so it starts one.)
+// other than a tool result. (A compaction summary is a user message with text, so it starts one;
+// a meta message does not.)
 function startsTurn(msg) {
-  if (!msg || msg.type !== "user") return false;
+  if (!msg || msg.type !== "user" || isMetaUser(msg)) return false;
   const content = msg.message?.content;
   if (typeof content === "string") return true;
   return Array.isArray(content) && content.some((b) => b && b.type !== "tool_result");
