@@ -10,6 +10,9 @@ const MARK = "// meowcode: subagent guide";
 const NOTE_RE = /let parallelEffortNote = isSnappyPelicanEnabled\(\) \? '[^\n]*' : "";/;
 const NOTE_TO = `let parallelEffortNote = ""; ${MARK}: no relative-effort advice`;
 // the statement that assembles the opening ends with the `${subagentBudgetNote}` tail
+// the two other places that advise `effort: "lower"` behind the same flag (a conditional that yields "")
+const COST_RE = /isSnappyPelicanEnabled\(\) \? ' Several at once is also where `effort: "lower"` pays[^\n]*?' : ""/;
+const DELEGATE_RE = /\$\{isSnappyPelicanEnabled\(\) \? ' \(fan-out is where the tokens add up, so give each independent lookup[^\n]*?' : ""\}/;
 const OPENING_RE = /(  let agentToolDescription = leanRewriteEnabled \?[\s\S]*?\n\$\{subagentBudgetNote\}`\}`;\n)(  if \(isCoordinator\) \{)/;
 
 const importOf = (file) => `import { GUIDE_TEXT } from "${specifier(file, "meow-subagent-guide.js")}";`;
@@ -25,7 +28,8 @@ export default {
       if (!NOTE_RE.test(text)) throw new AnchorMissing(`${file}: the relative-effort sentence in buildAgentToolDescription`);
       const m = OPENING_RE.exec(text);
       if (!m) throw new AnchorMissing(`${file}: the statement that builds the Agent tool description's opening`);
-      text = text.replace(NOTE_RE, NOTE_TO);
+      if (!COST_RE.test(text) || !DELEGATE_RE.test(text)) throw new AnchorMissing(`${file}: the "lower" effort advice in the delegation guidance`);
+      text = text.replace(NOTE_RE, NOTE_TO).replace(COST_RE, `""`).replace(DELEGATE_RE, "");
       const m2 = OPENING_RE.exec(text);
       const at = m2.index + m2[1].length;
       text = text.slice(0, at) + `  agentToolDescription += "\\n\\n" + GUIDE_TEXT; ${MARK}\n` + text.slice(at);
@@ -36,6 +40,7 @@ export default {
   async assert(tree) {
     const file = target(tree);
     const text = tree.read(file);
+    if (COST_RE.test(text) || DELEGATE_RE.test(text) || text.includes("give each independent lookup") || text.includes("if you have decomposed to independent lookups")) throw new AnchorMissing(`${file}: relative-effort advice is still there`);
     if (NOTE_RE.test(text) || text.includes("When you fan work out in parallel, give each independent lookup")) throw new AnchorMissing(`${file}: the relative-effort sentence is still there`);
     if (!/agentToolDescription \+= "\\n\\n" \+ GUIDE_TEXT;/.test(text)) throw new AnchorMissing(`${file}: the guide is not added to the description`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: guide import missing`);
