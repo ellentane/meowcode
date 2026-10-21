@@ -144,14 +144,20 @@ function patchRunner(tree) {
     const open = text.indexOf(") {\n", fn);
     const params = text.slice(fn, open);
     const param = RUNNER_PARAM_RE.exec(params);
-    const sidecar = RUNNER_SIDECAR_RE.exec(text.slice(at));
+    const fnEnd = text.indexOf("\n}\n", at);
+    const sidecar = fnEnd < 0 ? null : RUNNER_SIDECAR_RE.exec(text.slice(at, fnEnd));
     if (fn < 0 || !param || !sidecar) throw new AnchorMissing(`${file}: the runner's extraMetadata option and its sidecar write (...extraMetadata }, storageV5)`);
     text = text.slice(0, fn) + params.replace(RUNNER_PARAM_RE, (m, i) => `${m}${i}meowSidecar,\n`) + text.slice(open);
-    text = text.replace(RUNNER_RE, (m, i, name, override, wrap, build, def, rest) =>
-      `${i}${MARK}: a prompt built from the definition ends with its paragraphs (launch without an override, resume, workflow)
+    // both edits inside the runner, from its system prompt on: the sidecar write checked above is the one changed
+    const from = text.search(RUNNER_RE);
+    const to = text.indexOf("\n}\n", from);
+    const runner = text.slice(from, to)
+      .replace(RUNNER_RE, (m, i, name, override, wrap, build, def, rest) =>
+        `${i}${MARK}: a prompt built from the definition ends with its paragraphs (launch without an override, resume, workflow)
 ${i}let ${name} = ${override}?.systemPrompt ? ${override}.systemPrompt : ${wrap}(promptWithParagraphs(await ${build}(${def}, ${rest}), ${def}.meowParagraphs));
-`);
-    text = text.replace(RUNNER_SIDECAR_RE, (m, i) => m.replace(`${i}...extraMetadata\n`, `${i}...extraMetadata,\n${i}...meowSidecar ${MARK}: the launch record\n`));
+`)
+      .replace(RUNNER_SIDECAR_RE, (m, i) => m.replace(`${i}...extraMetadata\n`, `${i}...extraMetadata,\n${i}...meowSidecar ${MARK}: the launch record\n`));
+    text = text.slice(0, from) + runner + text.slice(to);
     tree.write(file, text);
   }
   ensureImport(tree, file, runnerImport(file));
@@ -224,7 +230,8 @@ export default {
     const runner = runnerFile(tree);
     const rtext = tree.read(runner);
     if (!rtext.includes(CONTINUATION)) throw new AnchorMissing(`${runner}: the runner's continuation test is not upstream's (${CONTINUATION})`);
-    if (!/\n *meowSidecar,\n/.test(rtext) || !/\.\.\.extraMetadata,\n *\.\.\.meowSidecar /.test(rtext)) throw new AnchorMissing(`${runner}: the runner does not take meowSidecar into the sidecar`);
+    const rat = rtext.indexOf(`${MARK}: a prompt built from the definition`);
+    if (!/\n *meowSidecar,\n/.test(rtext) || rat < 0 || !/\.\.\.extraMetadata,\n *\.\.\.meowSidecar /.test(rtext.slice(rat, rtext.indexOf("\n}\n", rat)))) throw new AnchorMissing(`${runner}: the runner does not take meowSidecar into the sidecar`);
     if (!/: \w+\(promptWithParagraphs\(await \w+\((\w+), [^\n]*\), \1\.meowParagraphs\)\);\n/.test(rtext) || !rtext.includes(runnerImport(runner))) throw new AnchorMissing(`${runner}: the runner does not end a built prompt with the definition's paragraphs`);
     const resume = resumeFile(tree);
     const stext = tree.read(resume);

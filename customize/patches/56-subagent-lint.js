@@ -22,6 +22,7 @@ const MARK_VALIDATE = "// meowcode: prompt check in input validation";
 // matched inside launchAgent
 const MODEL_RE = /^( *)let (\w+) = (\w+)\.model;\n/m;
 const DESC_RE = /^ *let \{\n *prompt(?:: (\w+))?,\n *description(?:: (\w+))?,\n/m;
+const CONTEXT_RE = /^ *let \w+ = getEffectiveToolPermissionContext\((\w+)\);\n/m; // the tool use context
 const PERMS_RE = /^( *)async checkPermissions\((\w+), (\w+)\) \{\n/m;
 const LINE_RE = /(let meowLaunchLine = launchLine\(\{[^\n]*notes: \[\.\.\.meowModelClamp\.notes, \.\.\.meowEffortClamp\.notes)(\] \}\);\n)/;
 
@@ -58,6 +59,9 @@ export default {
       const desc = DESC_RE.exec(body);
       if (!model) throw new AnchorMissing(`${file}: launchAgent's \`let model = <input>.model\``);
       if (!desc) throw new AnchorMissing(`${file}: launchAgent's prompt and description`);
+      const ctx = CONTEXT_RE.exec(body);
+      if (!ctx) throw new AnchorMissing(`${file}: launchAgent's tool use context (getEffectiveToolPermissionContext(...))`);
+      const tuc = ctx[1];
       if (!LINE_RE.test(body)) throw new AnchorMissing(`${file}: the launch line`);
       for (const n of MODULE_NAMES) if (!moduleBound(text, n)) throw new AnchorMissing(`${file}: ${n} is not bound at module level`);
       const [, i, , inputVar] = model;
@@ -72,7 +76,7 @@ ${ind}  mode: readSubagentSettings().promptCheck
 ${ind}})`;
       body = body.replace(MODEL_RE, (m) => `${m}${i}${MARK}
 ${i}// the verdict validateInput already reached for this call; read back for its notes
-${i}let meowPromptCheck = ${ask(i, inputVar, `toolUseContext.toolUseId ?? JSON.stringify(${inputVar})`)};
+${i}let meowPromptCheck = ${ask(i, inputVar, `${tuc}.toolUseId ?? JSON.stringify(${inputVar})`)};
 `).replace(LINE_RE, (m, head, tail) => `${head}, ...meowPromptCheck.notes${tail}`);
       tree.write(file, text.slice(0, a) + body + text.slice(b));
       text = tree.read(file);
@@ -107,7 +111,8 @@ ${pm}`);
     if (!/if \(!meowPromptCheck\.ok\) \{\n *return \{\n *result: false,\n *message: meowPromptCheck\.message,\n *errorCode: 1/.test(text)) throw new AnchorMissing(`${file}: a failing check does not fail validation`);
     if (text.indexOf("async validateInput(") > text.indexOf("async checkPermissions(")) throw new AnchorMissing(`${file}: validateInput is not next to checkPermissions`);
     if (/throw new AgentPreconditionError\(meowPromptCheck/.test(body)) throw new AnchorMissing(`${file}: launchAgent still throws the check's message`);
-    if (!/callId: toolUseContext\.toolUseId \?\? JSON\.stringify\(\w+\),/.test(body)) throw new AnchorMissing(`${file}: launchAgent does not read the verdict back by the tool-use id`);
+    const tuc = CONTEXT_RE.exec(body)?.[1];
+    if (!tuc || !new RegExp(`callId: ${tuc}\\.toolUseId \\?\\? JSON\\.stringify\\(\\w+\\),`).test(body)) throw new AnchorMissing(`${file}: launchAgent does not read the verdict back by the tool-use id`);
     if (!/\.\.\.meowEffortClamp\.notes, \.\.\.meowPromptCheck\.notes\]/.test(body)) throw new AnchorMissing(`${file}: the notes are not on the launch line`);
     if (body.indexOf("meowPromptCheck = ") > body.indexOf("launchStartedAt")) throw new AnchorMissing(`${file}: the notes are read after launch has started`);
     for (const s of importOf(file)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);

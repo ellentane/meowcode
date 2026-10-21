@@ -13,8 +13,11 @@ const ANCHOR = '"Dynamic workflow size"';
 const LABELS = ["Subagent max model", "Subagent max effort", "Subagent prompt check", "Self-routing (experimental)"];
 const MARK = "// meowcode: subagent config";
 
-// the size row, to its closing `}] : []), `
-const ROW_RE = /id: "workflowSizeGuideline",\s*label: "Dynamic workflow size",[\s\S]*?\}\] : \[\]\), /;
+// the size row, to its closing `}] : []), `: no other row's `id:` in between, and exactly one
+// `type: "enum"` and one `onChange(` in it (checked where it is used), so the match can't run on
+// into the rows after it
+const ROW_RE = /id: "workflowSizeGuideline",\s*label: "Dynamic workflow size",(?:(?!\bid: ")[\s\S])*?\}\] : \[\]\), /;
+const oneRow = (row) => (row.match(/type: "enum"/g) ?? []).length === 1 && (row.match(/\bonChange\(/g) ?? []).length === 1;
 const SAVE_RE = /(\w+)\(config => \{\s*if \(config\.workflowSizeGuideline === /;
 const UPDATE_RE = /(\w+)\(settings => \(\{\s*\.\.\.settings,\s*workflowSizeGuideline: /;
 const LOG_RE = /(\w+)\.record\("workflowSizeGuideline", /;
@@ -77,7 +80,7 @@ export default {
     let text = tree.read(file);
     if (!text.includes(MARK)) {
       const m = ROW_RE.exec(text);
-      if (!m) throw new AnchorMissing(`${file}: the "Dynamic workflow size" row`);
+      if (!m || !oneRow(m[0])) throw new AnchorMissing(`${file}: the "Dynamic workflow size" row (one enum row, ending in \`}] : []), \`)`);
       const names = [SAVE_RE, UPDATE_RE, LOG_RE].map((re) => re.exec(m[0])?.[1]);
       if (names.some((n) => !n)) throw new AnchorMissing(`${file}: how the "Dynamic workflow size" row saves, updates and logs`);
       const at = m.index + m[0].length;
@@ -89,6 +92,9 @@ export default {
   async assert(tree) {
     const file = target(tree);
     const text = tree.read(file);
+    const m = ROW_RE.exec(text);
+    if (!m || !oneRow(m[0])) throw new AnchorMissing(`${file}: the "Dynamic workflow size" row is not one enum row`);
+    if (!text.startsWith(MARK, m.index + m[0].length)) throw new AnchorMissing(`${file}: the entries do not follow the size row's own end`);
     for (const label of LABELS) if (!text.includes(`label: ${JSON.stringify(label)},`)) throw new AnchorMissing(`${file}: the ${JSON.stringify(label)} entry is missing`);
     if (!new RegExp(`${escapeRe(MARK)}\\s*\\{\\s*id: "subagentMaxModel"`).test(text)) throw new AnchorMissing(`${file}: the entries are not where the size row ends`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: meow-subagent-settings import missing`);
