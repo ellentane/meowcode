@@ -8,7 +8,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, clampSubagentChoice, paragraphsFor, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
+const { EFFORTS, MODELS, modelFamily, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -75,5 +75,25 @@ suite("subagent guide", () => {
     // no token count unless the context is a briefing
     expect(launchLine({ model: "opus", effort: "high", context: "fork", briefingTokens: 9000, notes: [] }))
       .toBe("model: opus · effort: high · context: fork");
+  });
+});
+
+suite("paragraphs in a prompt", () => {
+  test("no paragraphs change nothing", () => {
+    expect(promptWithParagraphs("p", [])).toBe("p");
+    expect(promptWithParagraphs(["a"], [])).toEqual(["a"]);
+    expect(directiveWithParagraphs("d", [])).toBe("d");
+  });
+  test("they close a system prompt, joined by a blank line", () => {
+    expect(promptWithParagraphs("p", ["x", "y"])).toBe("p\n\nx\n\ny");
+    expect(promptWithParagraphs(["a", "b"], ["x", "y"])).toEqual(["a", "b", "x\n\ny"]);
+    expect(promptWithParagraphs(undefined, ["x"])).toBe("x");
+  });
+  test("they open a fork's directive", () => {
+    expect(directiveWithParagraphs("d", ["x", "y"])).toBe("x\n\ny\n\nd");
+  });
+  test("without an effort only the date is added", () => {
+    const p = paragraphsFor({ model: "haiku", effort: undefined, toolNames: ["Edit", "WebFetch"], today: "2026-10-21" });
+    expect(p).toEqual(["The current date is 2026-10-21."]);
   });
 });

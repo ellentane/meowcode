@@ -104,6 +104,22 @@ export function paragraphsFor({ model, effort, toolNames = [], today } = {}) {
   return out;
 }
 
+// The paragraphs go to the subagent's system prompt (a string, or the array of sections the
+// background launch builds) after everything else, as one block. None means no change at all.
+export function promptWithParagraphs(prompt, paragraphs) {
+  if (!paragraphs || paragraphs.length === 0) return prompt;
+  const block = paragraphs.join("\n\n");
+  if (Array.isArray(prompt)) return [...prompt, block];
+  return typeof prompt === "string" && prompt !== "" ? `${prompt}\n\n${block}` : block;
+}
+
+// A fork keeps its parent's system prompt (the prompt cache), so its paragraphs go in front of
+// the directive instead.
+export function directiveWithParagraphs(directive, paragraphs) {
+  if (!paragraphs || paragraphs.length === 0) return directive;
+  return `${paragraphs.join("\n\n")}\n\n${directive}`;
+}
+
 export const MODEL_PARAM_TEXT = flow(`Choose by task, within the user's caps. haiku: lookups, reading, extraction, small
   specified edits. sonnet: multistep tool use and specified repo work. opus: judgment, hard
   coding, review, verification. fable: only when the user asks for it by name. Omit to use the
