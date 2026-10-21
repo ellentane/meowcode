@@ -5,8 +5,11 @@
 //     route) and, once it is done (where upstream marks the turn done), logs its line: while
 //     subagentSelfRouting is on, every turn that made a request appends one JSON line to
 //     ~/.claude/meowcode/route-log.jsonl, routed or not (unrouted turns are the baseline). The
-//     line's usage and cost are the growth of the totals /cost reports (totalCostUSD, modelUsage)
-//     over the turn. Logging never throws into the turn: a failed append is dropped;
+//     line's usage and cost are the growth over the turn of the main loop's own totals: where
+//     upstream logs a request's success (logApiSuccess) and counts it as the main loop's
+//     (isTrackedMainThreadSource, the same test its session usage totals use), the request's
+//     usage and credited cost are added (recordMainLoopUsage), so subagents running during the
+//     turn are not counted in it. Logging never throws into the turn: a failed append is dropped;
 //   - /route stats: registered the way patch 40 registers /update, in the built-in command list
 //     and the interactive-commands set, right after /update. Hidden from the menu while the
 //     setting is off; it still answers when typed.
@@ -62,6 +65,49 @@ ${di}}
   ensureImport(tree, file, sessionImport(file));
 }
 
+// ---- the main loop's usage --------------------------------------------------------------------
+const MARK_USAGE = "// meowcode: route log: the main loop's own usage";
+const usageFile = (tree) => fileWith(tree, 'logEvent("tengu_api_success", {', "meowcode-engine.js");
+const usageImport = (file) => `import { recordMainLoopUsage } from "${specifier(file, "meow-route.js")}";`;
+// in logApiSuccess: `let isMainLoopQuery = isTrackedMainThreadSource(querySource, ...);` then the
+// session totals get the request's usage, the main ones only for a main-loop request
+const MAIN_RE = /^ *let (\w+) = isTrackedMainThreadSource\(\w+, [^\n]*\);\n/m;
+const TOTALS_RE = (isMain) => new RegExp(`^( *)recordApiUsageTotals\\((\\w+), ${escapeRe(isMain)}\\);\\n`, "m");
+const COST_RE = /^ *costUSD(?:: (\w+))?,\n/m; // a destructured parameter (a shorthand key binds its own name)
+
+// the one function that logs a request's success and tests it for the main loop
+function usageRange(text, file) {
+  const hits = [];
+  for (let at = text.indexOf('logEvent("tengu_api_success", {'); at >= 0; at = text.indexOf('logEvent("tengu_api_success", {', at + 1)) {
+    const start = text.lastIndexOf("\nfunction ", at) + 1;
+    const end = text.indexOf("\n}\n", at);
+    if (start > 0 && end > 0 && MAIN_RE.test(text.slice(start, end)) && !hits.some(([s]) => s === start)) hits.push([start, end]);
+  }
+  if (hits.length !== 1) throw new AnchorMissing(`${file}: ${hits.length} functions log a request's success with the main-loop test (isTrackedMainThreadSource)`);
+  return hits[0];
+}
+
+function patchUsage(tree) {
+  const file = usageFile(tree);
+  let text = tree.read(file);
+  if (!text.includes(MARK_USAGE)) {
+    const [a, b] = usageRange(text, file);
+    let fn = text.slice(a, b);
+    const params = fn.slice(0, fn.indexOf(") {\n"));
+    const cost = COST_RE.exec(params);
+    const main = MAIN_RE.exec(fn);
+    const totals = main && TOTALS_RE(main[1]).exec(fn);
+    if (!cost || !main || !totals || totals.index < main.index) throw new AnchorMissing(`${file}: logApiSuccess: its costUSD parameter, the main-loop test and the session totals (recordApiUsageTotals(usage, isMainLoopQuery))`);
+    const [m, i, usage] = totals;
+    fn = fn.replace(TOTALS_RE(main[1]), `${m}${i}if (${main[1]}) {
+${i}  recordMainLoopUsage(${usage}, ${cost[1] ?? "costUSD"}); ${MARK_USAGE} (meow-route.js; never throws)
+${i}}
+`);
+    tree.write(file, text.slice(0, a) + fn + text.slice(b));
+  }
+  ensureImport(tree, file, usageImport(file));
+}
+
 // ---- /route -----------------------------------------------------------------------------------
 const NEEDLE = 'getCommandsForGroup("fleetFork")';
 const AFTER = "updateCommand, "; // patch 40's, first in the list and the set
@@ -107,6 +153,7 @@ export default {
   description: "with self-routing on, every main turn appends a line to ~/.claude/meowcode/route-log.jsonl; /route stats sums it up",
   async apply(tree) {
     patchLog(tree);
+    patchUsage(tree);
     await patchCommand(tree);
   },
   async assert(tree) {
@@ -125,6 +172,14 @@ export default {
     // right after `if (started) { markTurnDone(); }`, before the guard is released
     const logged = new RegExp(`^ *if \\((\\w+)\\) \\{\\n *\\w+\\(\\);\\n *\\}\\n *if \\(${escapeRe(isMain)} && \\1\\) \\{\\n *endRouteTurn\\(\\); [^\\n]*\\n *\\}\\n *let (\\w+) = false;\\n *let \\w+ = \\2 \\|\\| this\\.guard\\.end\\(`, "m");
     if (!logged.test(run)) throw new AnchorMissing(`${file}: run does not log the turn where it is marked done`);
+
+    const ufile = usageFile(tree);
+    const utext = tree.read(ufile);
+    const [ua, ub] = usageRange(utext, ufile);
+    const ufn = utext.slice(ua, ub);
+    const umain = MAIN_RE.exec(ufn);
+    if (!umain || !new RegExp(`recordApiUsageTotals\\((\\w+), ${escapeRe(umain[1])}\\);\\n *if \\(${escapeRe(umain[1])}\\) \\{\\n *recordMainLoopUsage\\(\\1, \\w+\\); `).test(ufn)) throw new AnchorMissing(`${ufile}: logApiSuccess does not add a main-loop request's usage to the route log's totals`);
+    if (!utext.includes(usageImport(ufile))) throw new AnchorMissing(`${ufile}: missing ${usageImport(ufile)}`);
 
     const fn = await functionContaining(tree, NEEDLE);
     const ctext = tree.read(fn.file);

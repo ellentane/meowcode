@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 
@@ -134,6 +134,23 @@ suite("turnEntry: a turn's line from the cost tracker's totals at its start and 
     expect([e.inputTokens, e.outputTokens, e.cacheReadTokens, e.cacheWriteTokens, e.costUsd]).toEqual([0, 0, 0, 0, 0]);
     expect(e.routedEfforts).toEqual([]);
     expect(e.baselineEffort).toBeNull();
+  });
+});
+
+suite("the main loop's own usage: what a turn's line counts", () => {
+  test("each main-loop request adds its usage and cost; bad values add nothing", () => {
+    const before = mainLoopTotals();
+    recordMainLoopUsage({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 7 }, 0.01);
+    recordMainLoopUsage({ input_tokens: 3, output_tokens: NaN }, undefined);
+    recordMainLoopUsage(null, "x");
+    const after = mainLoopTotals();
+    const e = turnEntry({ startedAt: 0, endedAt: 1, sessionId: "s", baselineEffort: "medium", routes: [], start: before, end: after });
+    expect([e.inputTokens, e.outputTokens, e.cacheReadTokens, e.cacheWriteTokens, e.costUsd]).toEqual([13, 5, 100, 7, 0.01]);
+  });
+  test("the totals handed out are a copy", () => {
+    const t = mainLoopTotals();
+    t.inputTokens += 1e9;
+    expect(mainLoopTotals().inputTokens).not.toBe(t.inputTokens);
   });
 });
 

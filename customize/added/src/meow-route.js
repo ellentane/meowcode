@@ -20,7 +20,7 @@ import { strictObject, string2, enumSchema } from "./vendor/zod/zod.js";
 import { wrapTool } from "./services/api/model-catalog/model-capabilities.js";
 import { isMainAgentContext } from "./services/api/cloud/cloud-provider-cache.js";
 import { getEffortLevelFromEnvironment } from "./agent/models/permission-effort-config.js";
-import { totalCostUSD, modelUsage, currentSessionId } from "./vendor/lodash/is-equal.js";
+import { currentSessionId } from "./vendor/lodash/is-equal.js";
 import { EFFORTS, ROUTE_GUIDE_TEXT, clampSubagentChoice } from "./meow-subagent-guide.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { EFFORT_SET_BY_ENV } from "./meow-send-effort.js";
@@ -203,18 +203,22 @@ export function readRouteLog() {
   return out;
 }
 
-// the cost tracker's session totals (what /cost reports): the cost and every model's tokens
-function costTotals() {
-  const all = modelUsage() ?? {};
-  const t = { costUsd: totalCostUSD(), inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  for (const u of all instanceof Map ? all.values() : Object.values(all)) {
-    t.inputTokens += u?.inputTokens ?? 0;
-    t.outputTokens += u?.outputTokens ?? 0;
-    t.cacheReadTokens += u?.cacheReadInputTokens ?? 0;
-    t.cacheWriteTokens += u?.cacheCreationInputTokens ?? 0;
-  }
-  return t;
+// The main loop's own requests, summed: patch 63 adds each request upstream counts as the main
+// loop's (logApiSuccess, isTrackedMainThreadSource: the main thread's query sources in the main
+// agent context) with the cost it credited. Subagents running during a turn are not in it, so a
+// turn's line is the main session's own work, which is what routing changes.
+const mainLoop = { costUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+const tokens = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+export function recordMainLoopUsage(usage, costUsd) {
+  try {
+    mainLoop.costUsd += tokens(costUsd);
+    mainLoop.inputTokens += tokens(usage?.input_tokens);
+    mainLoop.outputTokens += tokens(usage?.output_tokens);
+    mainLoop.cacheReadTokens += tokens(usage?.cache_read_input_tokens);
+    mainLoop.cacheWriteTokens += tokens(usage?.cache_creation_input_tokens);
+  } catch {}
 }
+export const mainLoopTotals = () => ({ ...mainLoop });
 
 // a turn's own usage is the totals' growth over it (a ledger cleared meanwhile gives 0)
 const gain = (a, b) => Math.max(0, (Number(b) || 0) - (Number(a) || 0));
@@ -240,7 +244,7 @@ export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, route
 // still in force (the turn did not start with the user's message) is this turn's first route.
 export function beginRouteTurn() {
   try {
-    turn = { startedAt: Date.now(), start: costTotals(), routes: routed ? [{ effort: routed, reason: CARRIED }] : [] };
+    turn = { startedAt: Date.now(), start: mainLoopTotals(), routes: routed ? [{ effort: routed, reason: CARRIED }] : [] };
   } catch {
     turn = null;
   }
@@ -254,7 +258,7 @@ export function endRouteTurn() {
   if (!t) return;
   try {
     if (!readSubagentSettings().selfRouting) return;
-    const entry = turnEntry({ startedAt: t.startedAt, endedAt: Date.now(), sessionId: currentSessionId(), baselineEffort: baseline, routes: t.routes, start: t.start, end: costTotals() });
+    const entry = turnEntry({ startedAt: t.startedAt, endedAt: Date.now(), sessionId: currentSessionId(), baselineEffort: baseline, routes: t.routes, start: t.start, end: mainLoopTotals() });
     if (entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens === 0) return;
     logTurn(entry);
   } catch {}
