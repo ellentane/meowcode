@@ -6,7 +6,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-subagent-briefing.js`);
 const suite = present ? describe : describe.skip;
-const { renderBriefing } = present ? await import(`${SRC}/meow-subagent-briefing.js`) : {};
+const { renderBriefing, chooseContextPath, hasBriefing } = present ? await import(`${SRC}/meow-subagent-briefing.js`) : {};
 
 // message shapes as the session builds them (createUserMessage / assistant messages); a
 // compaction summary is a user message with isCompactSummary: true at the top level
@@ -147,5 +147,80 @@ suite("renderBriefing", () => {
     expect(out.text).toContain("END-149");
     expect(out.text).toContain("earlier steps left out");
     expect(out.text).not.toContain("END-0");
+  });
+});
+
+suite("chooseContextPath", () => {
+  const parent = "claude-sonnet-5-5";
+
+  test("no inherit_context is a fresh context", () => {
+    expect(chooseContextPath({ inheritContext: false })).toBe("fresh");
+    expect(chooseContextPath({ subagentType: "general-purpose", model: parent, parentModel: parent })).toBe("fresh");
+  });
+
+  test("general-purpose on the parent's model forks", () => {
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: parent, parentModel: parent })).toBe("fork");
+    expect(chooseContextPath({ inheritContext: true, model: parent, parentModel: parent })).toBe("fork"); // no type is general-purpose
+  });
+
+  test("general-purpose on another model gets a briefing", () => {
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "claude-haiku-5-5", parentModel: parent })).toBe("briefing");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "opus", parentModel: parent })).toBe("briefing");
+  });
+
+  test("models are compared by family, not by id", () => {
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "sonnet", parentModel: "claude-sonnet-5-5" })).toBe("fork");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "claude-opus-5-5[1m]", parentModel: "opus" })).toBe("fork");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "claude-opus-5-5", parentModel: "claude-opus-5-5[1m]" })).toBe("fork");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "haiku", parentModel: "claude-sonnet-5-5" })).toBe("briefing");
+  });
+
+  test("models of no known family match only by id", () => {
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "local-llm", parentModel: "local-llm" })).toBe("fork");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "local-llm", parentModel: "other-llm" })).toBe("briefing");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "local-llm", parentModel: parent })).toBe("briefing");
+  });
+
+  test("any other agent type gets a briefing", () => {
+    expect(chooseContextPath({ subagentType: "Explore", inheritContext: true })).toBe("briefing");
+    expect(chooseContextPath({ subagentType: "Explore", inheritContext: true, model: parent, parentModel: parent })).toBe("briefing");
+    expect(chooseContextPath({ subagentType: "code-reviewer", inheritContext: true, model: parent, parentModel: parent })).toBe("briefing");
+  });
+
+  test("fork is general-purpose with the conversation", () => {
+    expect(chooseContextPath({ subagentType: "fork" })).toBe("fork");
+    expect(chooseContextPath({ subagentType: "fork", model: parent, parentModel: parent })).toBe("fork");
+    expect(chooseContextPath({ subagentType: "fork", model: "haiku", parentModel: parent })).toBe("briefing"); // e.g. capped
+  });
+
+  test("remote agents can't inherit the conversation", () => {
+    const refusal = { refuse: "inherit_context is not available for remote agents" };
+    expect(chooseContextPath({ inheritContext: true, isolation: "remote" })).toEqual(refusal);
+    expect(chooseContextPath({ inheritContext: true, subagentType: "Explore", isolation: "remote" })).toEqual(refusal);
+    expect(chooseContextPath({ subagentType: "fork", isolation: "remote" })).toEqual(refusal);
+    expect(chooseContextPath({ inheritContext: false, isolation: "remote" })).toBe("fresh");
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: parent, parentModel: parent, isolation: "worktree" })).toBe("fork");
+  });
+
+  test("a caller that inherited context passes it on only as a briefing", () => {
+    expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: parent, parentModel: parent, callerInherited: true })).toBe("briefing");
+    expect(chooseContextPath({ subagentType: "fork", callerInherited: true })).toBe("briefing");
+    expect(chooseContextPath({ inheritContext: false, callerInherited: true })).toBe("fresh");
+  });
+});
+
+suite("hasBriefing", () => {
+  test("finds a conversation that started from a briefing", () => {
+    const briefed = renderBriefing([user("what file?"), assistant([{ type: "text", text: "src/x.js" }])]).text + "\n\nDo the task";
+    expect(hasBriefing([user(briefed)])).toBe(true);
+    expect(hasBriefing([user([{ type: "text", text: briefed }])])).toBe(true);
+    expect(hasBriefing([user("hello"), assistant([{ type: "text", text: "hi" }]), user(briefed)])).toBe(true);
+  });
+
+  test("a plain conversation, or one that only mentions the tag, has none", () => {
+    expect(hasBriefing([user("hello"), assistant([{ type: "text", text: "hi" }])])).toBe(false);
+    expect(hasBriefing([user("what is <parent_conversation> for?")])).toBe(false);
+    expect(hasBriefing([assistant([{ type: "text", text: renderBriefing([user("x")]).text }])])).toBe(false);
+    expect(hasBriefing(undefined)).toBe(false);
   });
 });

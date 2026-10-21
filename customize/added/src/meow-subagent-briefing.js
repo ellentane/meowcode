@@ -2,8 +2,10 @@
 // subagent that inherits context but can't be a true fork (a different model, so no shared cache).
 // User and assistant text stay whole; thinking is dropped; a tool call is one line; a tool result
 // keeps its head and tail; images and attachments are named, not embedded. Over budget, the first
-// turn and the latest turns stay and the middle becomes one marker. Pure: no imports, no I/O.
+// turn and the latest turns stay and the middle becomes one marker. Also here: which of the
+// three contexts a launch gets (fresh, a true fork, or this briefing). Pure: no I/O.
 // ASCII only, because it is patched into a bundled module: the arrow and ellipsis are escapes.
+import { modelFamily } from "./meow-subagent-guide.js";
 
 const ARROW = "\u2192";
 const ELLIPSIS = "\u2026";
@@ -186,4 +188,41 @@ export function renderBriefing(messages, { budgetTokens = DEFAULT_BUDGET } = {})
   const dropped = turns.length - 2;
   const items = [first, ...(dropped ? [earlierMarker(dropped)] : []), ...fitLatest(turns[turns.length - 1], left)];
   return done(wrap(items), dropped);
+}
+
+// A conversation that itself started from a briefing: some user message opens with one.
+export function hasBriefing(messages) {
+  if (!Array.isArray(messages)) return false;
+  const opens = (text) => typeof text === "string" && text.startsWith(OPEN);
+  return messages.some((msg) => {
+    if (!msg || msg.type !== "user") return false;
+    const content = msg.message?.content;
+    return opens(content) || (Array.isArray(content) && content.some((b) => b && b.type === "text" && opens(b.text)));
+  });
+}
+
+const FORKABLE = new Set(["fork", "general-purpose"]);
+export const REMOTE_REFUSAL = "inherit_context is not available for remote agents";
+
+// Same model for the prompt cache's purposes: the same family (a capped model is a bare alias,
+// the parent's a full id), or, for models of no known family, the same id.
+function sameModel(model, parentModel) {
+  const a = modelFamily(model);
+  const b = modelFamily(parentModel);
+  if (a || b) return a === b;
+  const id = (m) => (typeof m === "string" ? m.toLowerCase().replace(/\[1m\]$/, "") : m);
+  return id(model) === id(parentModel);
+}
+
+// The context a launch gets. A true fork (the parent's system prompt, messages and tools, so the
+// prompt cache holds) needs the general-purpose agent on the parent's model; any other launch
+// that asks for the conversation gets the briefing. `subagent_type: "fork"` asks for it too. A
+// caller that itself inherited the conversation (a fork, or briefed) passes it on only as a
+// briefing, so forks never nest.
+export function chooseContextPath({ inheritContext, subagentType, model, parentModel, isolation, callerInherited } = {}) {
+  const type = subagentType ?? "general-purpose";
+  if (inheritContext !== true && type !== "fork") return "fresh";
+  if (isolation === "remote") return { refuse: REMOTE_REFUSAL };
+  if (callerInherited) return "briefing";
+  return FORKABLE.has(type) && sameModel(model, parentModel) ? "fork" : "briefing";
 }
