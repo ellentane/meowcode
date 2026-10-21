@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { jsx } from "./vendor/react/jsx-runtime.js";
+import { useSyncExternalStore } from "./vendor/react/react.js";
 import { Box2 as Box, Text } from "./ink/renderer/renderer.js";
 import { strictObject, string2, enumSchema } from "./vendor/zod/zod.js";
 import { wrapTool } from "./services/api/model-catalog/model-capabilities.js";
@@ -62,6 +63,8 @@ export function subscribeRoutedEffort(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
+// the same, as a hook (the spinner)
+export const useRoutedEffort = () => useSyncExternalStore(subscribeRoutedEffort, routedEffort);
 
 // The request builder, for each request of the main session: `level` is the effort the user's
 // setting resolves to for it (undefined where the model takes no effort). Returns the routed
@@ -145,6 +148,11 @@ export const RouteTool = wrapTool({
 });
 
 // ---- the footer ------------------------------------------------------------------------------
+// The spinner's ` with low effort`, for a routed level: ` with low effort (routed)`
+export function routedEffortSuffix(suffix, routedLevel) {
+  return suffix && routedLevel ? `${suffix} (routed)` : suffix;
+}
+
 // Upstream's effort label (`◐ medium · /effort`) while a routed level is in force:
 // `◐ medium → ● high (routed)`; with the screen reader prefix, `effort: medium → effort: high
 // (routed)`. Without a routed level, or with no label shown, upstream's label is kept.

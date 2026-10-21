@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 
@@ -149,6 +149,11 @@ suite("display", () => {
     expect(routedEffortLabel("◐ medium · /effort", "medium", null, false, icon)).toBe("◐ medium · /effort");
     expect(routedEffortLabel(undefined, undefined, "high", false, icon)).toBeUndefined();
   });
+  test("the spinner's effort suffix while routed", () => {
+    expect(routedEffortSuffix(" with low effort", "low")).toBe(" with low effort (routed)");
+    expect(routedEffortSuffix(" with high effort", null)).toBe(" with high effort");
+    expect(routedEffortSuffix("", "low")).toBe("");
+  });
   test("the tool result", () => {
     expect(routeResultText({ effort: "high", baseline: "medium", notes: [] })).toBe("effort now: high (routed from medium)");
     expect(routeResultText({ effort: "medium", baseline: "low", notes: ["effort capped from xhigh"] })).toBe("effort now: medium (routed from low, effort capped from xhigh)");
@@ -194,3 +199,4 @@ const { routeStatsText, call: routeCall } = cmdPresent ? await import(`${SRC}/co
     expect(await routeCall("frobnicate")).toEqual({ type: "text", value: "Usage: /route stats" });
   });
 });
+
