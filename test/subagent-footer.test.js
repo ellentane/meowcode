@@ -4,7 +4,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-subagent-footer.js`);
 const suite = present ? describe : describe.skip;
-const { footerModelEffort } = present ? await import(`${SRC}/meow-subagent-footer.js`) : {};
+const { footerModelEffort, withEffort, effortIconOf } = present ? await import(`${SRC}/meow-subagent-footer.js`) : {};
 
 suite("footerModelEffort", () => {
   test("display name, icon and level", () => {
@@ -20,5 +20,21 @@ suite("footerModelEffort", () => {
   });
   test("no model shows nothing", () => {
     expect(footerModelEffort({ model: undefined, effort: "high", displayName: "x", icon: "●" })).toBe("");
+  });
+});
+
+suite("workflow agent rows", () => {
+  const glyphs = { CIRCLE: "○", LEFT_HALF_CIRCLE: "◐", BLACK_CIRCLE: "●", FISHEYE: "◉" };
+  test("the effort follows the model text", () => {
+    expect(withEffort("Haiku 5.5", "xhigh", "◉")).toBe("Haiku 5.5 ◉ xhigh");
+    expect(withEffort("", "low", "○")).toBe("○ low");
+  });
+  test("no effort leaves the text alone", () => {
+    expect(withEffort("Haiku 5.5", undefined, "")).toBe("Haiku 5.5");
+    expect(withEffort("Haiku 5.5", "", "")).toBe("Haiku 5.5");
+  });
+  test("icons by level, as the main screen picks them", () => {
+    expect(["low", "medium", "high", "xhigh"].map((e) => effortIconOf(e, glyphs))).toEqual(["○", "◐", "●", "◉"]);
+    expect(effortIconOf("odd", glyphs)).toBe("●");
   });
 });

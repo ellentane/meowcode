@@ -8,7 +8,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -16,6 +16,10 @@ suite("subagent guide", () => {
     expect(MODELS).toEqual(["haiku", "sonnet", "opus", "fable"]);
   });
 
+  test("what a script may give as an effort", () => {
+    for (const e of ["low", "medium", "high", "xhigh", "max", "High"]) expect(isEffortChoice(e)).toBe(true);
+    for (const e of ["", " high ", "lower", "ultra", 3, null, undefined]) expect(isEffortChoice(e)).toBe(false);
+  });
   test("max becomes xhigh with a note", () => {
     expect(clampSubagentChoice({ model: "opus", effort: "max" }, {})).toEqual({ model: "opus", effort: "xhigh", notes: ["max is not available"] });
   });
