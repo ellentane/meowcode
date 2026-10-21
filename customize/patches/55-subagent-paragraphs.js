@@ -2,7 +2,8 @@
 // review rounds, the date) for its clamped model and effort (patch 52), chosen by
 // paragraphsFor (meow-subagent-guide.js). In launchAgent (agent tool):
 //   - fresh and briefing launches: once the tool pool is assembled, the paragraphs for the tools
-//     the agent really gets (the pool resolved for its definition, as the runner resolves it) end
+//     the agent really gets (the pool resolved for its definition as the runner resolves it,
+//     WebFetch admitted again by addWebFetchAgentTool where the runner admits it) end
 //     the system prompt: they are appended to the background launch instructions that become the
 //     runner's override prompt, and put on the agent definition (`meowParagraphs`) for the
 //     launches that pass no override (a worktree or another cwd), where the runner (runAgentQuery)
@@ -35,9 +36,10 @@ const PROMPT_RE = /^ *let \w+ = (\w+)\.getSystemPrompt\(\{\n *toolUseContext,\n 
 const DEPTH_RE = /^ *let (\w+) = getAgentDepth\(\w+\.agentContext\) \+ 1;\n/m;
 const LAUNCH_RE = /^ *let \{\n *effectiveIsolation,\n *\w+,\n *(\w+)\n *\} = resolveLaunchMode\(/m; // shouldRunAsync
 const POOL_RE = /^( *)let (\w+) = (\w+)\.options\.toolCatalog\.assembleToolPool\([^]*?\n\1\}\);\n/m;
+const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\);\n/m; // the parent's, as the runner reads it
 const MODEL_RE = /let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}/; // patch 52's, on the resolved model
 const RUN_OPTIONS_RE = (selected) => new RegExp(`^( *)let \\w+ = \\{\\n( *)agentDefinition: ${selected},\\n *promptMessages: agentPromptMessages,\\n`, "m");
-const MODULE_NAMES = ["resolveTools", "getSubagentMemoryMode", "paragraphsFor", "promptWithParagraphs", "directiveWithParagraphs", "launchRecord", "getSessionDate", "createForkToolResultMessages"];
+const MODULE_NAMES = ["resolveTools", "addWebFetchAgentTool", "getSubagentMemoryMode", "paragraphsFor", "promptWithParagraphs", "directiveWithParagraphs", "launchRecord", "getSessionDate", "createForkToolResultMessages"];
 
 // the runner: where it builds a subagent's system prompt from its definition when no override is given
 // the runner's continuation test, which must stay as upstream wrote it, its options and its sidecar write
@@ -74,6 +76,7 @@ function enclosing(text, at, file, what) {
 const importsOf = (file, tree) => [
   `import { paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord } from "${specifier(file, "meow-subagent-guide.js")}";`,
   `import { getSessionDate } from "${specifier(file, fileWith(tree, "function getSessionDate(", "tools/memory/get-session-time-zone.js"))}";`,
+  `import { addWebFetchAgentTool } from "${specifier(file, fileWith(tree, "function addWebFetchAgentTool(", "meowcode-engine.js"))}";`,
 ];
 
 // launchAgent: the paragraphs, the launch record and where each goes
@@ -90,8 +93,9 @@ function patchTool(tree) {
     const launch = body.match(LAUNCH_RE);
     const pool = body.match(POOL_RE);
     const model = body.match(MODEL_RE);
+    const perm = body.match(PERMISSION_RE);
     for (const [m, what] of [[fork, "the fork branch (renderedSystemPrompt)"], [call, "createForkToolResultMessages"], [prompt, "the agent's getSystemPrompt"],
-      [depth, "the agent depth"], [launch, "the launch mode"], [pool, "the assembled tool pool"], [model, "patch 52's model clamp"],
+      [depth, "the agent depth"], [launch, "the launch mode"], [pool, "the assembled tool pool"], [model, "patch 52's model clamp"], [perm, "the permission context"],
       [/let meowEffort = /.exec(body), "patch 52's clamped effort"], [/let backgroundAgentInstructions;/.exec(body), "the background instructions"]]) {
       if (!m) throw new AnchorMissing(`${file}: launchAgent: ${what}`);
     }
@@ -112,7 +116,12 @@ ${ci}agentPromptMessages = createForkToolResultMessages(directiveWithParagraphs(
 `)
       .replace(POOL_RE, (m, i, poolName) => `${m}${i}${MARK}: the tools the agent really gets decide which ones apply; they end its system prompt
 ${i}if (!${forkFlag}) {
-${i}  let meowTools = resolveTools(${selected}, ${poolName}, ${launch[1]}, false, false, ${depth[1]}, getSubagentMemoryMode(${tuc}).mode).resolvedTools.map(tool => tool.name);
+${i}  // the pool with WebFetch admitted again where the runner admits it (addWebFetchAgentTool), so the date line sees it
+${i}  let meowPool = addWebFetchAgentTool(${selected}, ${poolName}, ${perm[1]}, {
+${i}    depth: ${depth[1]},
+${i}    activeAgents: ${tuc}.options.agentDefinitions.activeAgents
+${i}  });
+${i}  let meowTools = resolveTools(${selected}, meowPool, ${launch[1]}, false, false, ${depth[1]}, getSubagentMemoryMode(${tuc}).mode).resolvedTools.map(tool => tool.name);
 ${i}  let meowParagraphs = paragraphsFor(${choice("meowTools")});
 ${i}  meowLaunch = launchRecord(${choice("meowTools")});
 ${i}  if (meowParagraphs.length > 0) {
@@ -213,6 +222,7 @@ export default {
     for (const s of [MARK, "directiveWithParagraphs(", "promptWithParagraphs(backgroundAgentInstructions, meowParagraphs)", "meowSidecar: meowLaunch ? { meowLaunch } : undefined,", ...importsOf(file, tree)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
+    if (!/let meowPool = addWebFetchAgentTool\(\w+, \w+, \w+, \{[^}]*\}\);\n *let meowTools = resolveTools\(\w+, meowPool, /.test(text)) throw new AnchorMissing(`${file}: the paragraphs' tools do not see WebFetch where the runner admits it`);
     if (!/createForkToolResultMessages\(directiveWithParagraphs\(\w+, meowForkParagraphs\), \w+\)/.test(text)) throw new AnchorMissing(`${file}: the fork directive does not get the paragraphs`);
     if (!/\.\.\.\w+,\n *meowParagraphs\n/.test(text)) throw new AnchorMissing(`${file}: the definition does not carry the paragraphs to the runner`);
     if ((text.match(/meowLaunch = launchRecord\(/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the fork and fresh launches do not both record what chose the paragraphs`);

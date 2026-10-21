@@ -39,6 +39,20 @@ suite("subagent guide", () => {
     expect(clampSubagentChoice({ model: "my-custom-model", effort: "low" }, { maxModel: "haiku" }))
       .toEqual({ model: "my-custom-model", effort: "low", notes: ["unknown model, not capped"] });
   });
+  test("an effort outside the levels goes to the nearest one and says so, then the caps apply", () => {
+    // upstream turns any integer effort into high (normalizeEffortLevel)
+    expect(clampSubagentChoice({ effort: 3 }, {})).toEqual({ model: undefined, effort: "high", notes: ["effort 3 not recognised, using high"] });
+    expect(clampSubagentChoice({ effort: "70" }, {}).effort).toBe("high");
+    expect(clampSubagentChoice({ effort: "ultra" }, {})).toEqual({ model: undefined, effort: "medium", notes: ["effort ultra not recognised, using medium"] });
+    expect(clampSubagentChoice({ effort: 3 }, { maxEffort: "low" }))
+      .toEqual({ model: undefined, effort: "low", notes: ["effort 3 not recognised, using high", "effort capped from high"] });
+    // upstream's aliases and other spellings are levels, left as they came
+    expect(clampSubagentChoice({ effort: "med" }, {})).toEqual({ model: undefined, effort: "med", notes: [] });
+    expect(clampSubagentChoice({ effort: " High " }, {}).notes).toEqual([]);
+    expect(clampSubagentChoice({ effort: "ultracode" }, { maxEffort: "high" }).effort).toBe("high");
+    // no effort is not an unrecognised one
+    for (const e of [undefined, null, ""]) expect(clampSubagentChoice({ effort: e }, { maxEffort: "low" }).notes).toEqual([]);
+  });
   test("under the caps nothing changes", () => {
     expect(clampSubagentChoice({ model: "haiku", effort: "medium" }, { maxModel: "opus", maxEffort: "xhigh" }).notes).toEqual([]);
   });
@@ -94,6 +108,11 @@ suite("subagent guide", () => {
     // no token count unless the context is a briefing
     expect(launchLine({ model: "opus", effort: "high", context: "fork", briefingTokens: 9000, notes: [] }))
       .toBe("model: opus · effort: high · context: fork");
+    // the prompt check's notes are not model notes: they get their own segment at the end
+    expect(launchLine({ model: "sonnet", effort: "low", context: "fresh", notes: ["capped from opus", "effort 3 not recognised, using high", "effort capped from high", 'short: "x" \u2014 say more', '"be thorough": effort controls depth'] }))
+      .toBe('model: sonnet (capped from opus) · effort: low (effort 3 not recognised, using high, effort capped from high) · context: fresh · notes: short: "x" \u2014 say more; "be thorough": effort controls depth');
+    expect(launchLine({ model: "my-model", effort: "high", context: "fresh", notes: ["unknown model, not capped", "pressure: \"MUST\" (flagged on the last call too; launched anyway)"] }))
+      .toBe('model: my-model (unknown model, not capped) · effort: high · context: fresh · notes: pressure: "MUST" (flagged on the last call too; launched anyway)');
   });
 });
 

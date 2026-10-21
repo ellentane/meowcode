@@ -17,7 +17,16 @@ export function modelFamily(model) {
   return MODELS.find((f) => m.includes(f)) ?? null;
 }
 
-const level = (effort) => (typeof effort === "string" ? effort.trim().toLowerCase() : effort);
+// upstream's spellings of a level (EFFORT_LEVEL_ALIASES and its extra ones)
+const ALIASES = { med: "medium", ultracode: "xhigh" };
+const level = (effort) => {
+  if (typeof effort !== "string") return effort;
+  const l = effort.trim().toLowerCase();
+  return ALIASES[l] ?? l;
+};
+// upstream reads an integer effort (or its string) as a number, and its normalizer
+// (normalizeEffortLevel) turns any number into high: there are no thresholds to place one by
+const isInteger = (effort) => Number.isInteger(effort) || (typeof effort === "string" && /^\s*-?\d+\s*$/.test(effort));
 
 // Whether a value can be given as an effort (a Workflow script's `effort` option): one of EFFORTS,
 // or `max`, which the clamp turns into `xhigh`, after `normalize` (upstream's parseEffortSetting:
@@ -31,8 +40,9 @@ export function isEffortChoice(effort, normalize = (v) => v.toLowerCase()) {
 
 // Applies `max` -> `xhigh` and the user's caps ({maxModel, maxEffort}, either may be unset) to a
 // subagent's resolved choice. Values come back in the form they came in, except a capped model,
-// which becomes the cap's alias. Never throws: what it can't place is left as it is, and the
-// notes (for the launch line) say what happened.
+// which becomes the cap's alias. Never throws: an effort outside the levels goes to the nearest
+// one (an integer to high, as upstream reads it; anything else to medium) before the caps; a
+// model it can't place is left as it is; the notes (for the launch line) say what happened.
 export function clampSubagentChoice({ model, effort } = {}, { maxModel, maxEffort } = {}) {
   const notes = [];
   let outModel = model;
@@ -46,7 +56,12 @@ export function clampSubagentChoice({ model, effort } = {}, { maxModel, maxEffor
     }
   }
   let outEffort = effort;
-  if (level(effort) === "max") {
+  const known = effort === undefined || effort === null || effort === "" || level(effort) === "max" || EFFORTS.includes(level(effort));
+  if (!known) {
+    outEffort = isInteger(effort) ? "high" : "medium";
+    notes.push(`effort ${typeof effort === "string" ? effort.trim() : String(effort)} not recognised, using ${outEffort}`);
+  }
+  if (level(outEffort) === "max") {
     outEffort = "xhigh";
     notes.push("max is not available");
   }
@@ -283,20 +298,25 @@ By the model you run on:
 
 // "38k tokens": the briefing's size, to the nearest thousand (never shown as 0k)
 const kTokens = (n) => `${Math.max(1, Math.round(n / 1000))}k tokens`;
-const isEffortNote = (n) => n === "max is not available" || n.startsWith("effort capped");
+// the clamp's notes, by what they are about
+const isModelNote = (n) => n.startsWith("capped from ") || n === "unknown model, not capped";
+const isEffortNote = (n) => n === "max is not available" || n.startsWith("effort ");
 
 // The line the Agent tool's result carries, for example
 // `model: sonnet (capped from opus) · effort: medium · context: briefing (38k tokens)`.
-// Model notes sit after the model, effort notes after the effort; the token count shows for a
-// briefing only. `context` is "fresh", "fork" or "briefing".
+// Model notes sit after the model, effort notes after the effort; any other note (the prompt
+// check's) goes in a segment of its own at the end, so it doesn't read as a note on the model.
+// The token count shows for a briefing only. `context` is "fresh", "fork" or "briefing".
 export function launchLine({ model, effort, context, briefingTokens, notes = [] } = {}) {
   const withNotes = (text, mine) => (mine.length ? `${text} (${mine.join(", ")})` : text);
-  const modelNotes = notes.filter((n) => !isEffortNote(n));
-  const effortNotes = notes.filter(isEffortNote);
+  const modelNotes = notes.filter(isModelNote);
+  const effortNotes = notes.filter((n) => !isModelNote(n) && isEffortNote(n));
+  const otherNotes = notes.filter((n) => !isModelNote(n) && !isEffortNote(n));
   const ctx = context === "briefing" && briefingTokens != null ? `briefing (${kTokens(briefingTokens)})` : context;
   return [
     withNotes(`model: ${model ?? "inherited"}`, modelNotes),
     withNotes(`effort: ${effort ?? "default"}`, effortNotes),
     `context: ${ctx}`,
+    ...(otherNotes.length ? [`notes: ${otherNotes.join("; ")}`] : []),
   ].join(" · ");
 }
