@@ -62,6 +62,63 @@ question, which bypass mode would still stop to ask, is answered by the guard in
 upstream hard stops (sandbox and peer-isolation restrictions, deny and ask rules) stay. The guard
 does not see what Python or Node code does, nor the Write and Edit tools.
 
+## Subagent control
+
+The Agent tool lets the model choose, per subagent, whether it inherits the conversation, which
+model it runs and at what effort. The tool description carries a guide
+(`customize/added/src/meow-subagent-guide.js`) with each current model's price, its scores by
+effort and its failure modes, so the choice rests on measurements rather than habit. `inherit_context`
+starts the child with the conversation. A general-purpose agent on the parent's model is a true fork
+(same messages and tools, prompt cache reused); any other type or model gets a condensed briefing
+(`meow-subagent-briefing.js`) in which earlier tool output is shortened, within 40,000 tokens.
+`subagent_type: "fork"` works without `CLAUDE_CODE_FORK_SUBAGENT`; set it to `false` and a requested
+fork becomes a briefing. A fork launched from inside a fork is refused, and `inherit_context` from an
+agent that itself inherited gets a briefing. `effort` is `low`, `medium`, `high` or `xhigh`; `max`
+is not available to subagents, workflow agents or routing and becomes `xhigh` with a note. A fork
+with its own effort keeps the parent's cache. Every launch result ends with one line saying what ran,
+for example `model: sonnet (capped from opus) · effort: medium · context: briefing (38k tokens)`.
+
+Two `/config` entries cap the choice: "Subagent max model" (off, haiku, sonnet, opus, fable, ordered
+in that way) and "Subagent max effort" (off, low, medium, high, xhigh). Both are off by default. A
+value above the cap is lowered to it, so a capped model can turn a fork into a briefing. The env
+overrides still win over the caps: `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`,
+`CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL` and `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`.
+
+"Subagent prompt check" (on, warn only, off; on by default) sends a bad prompt back to the model
+before anything is spent. It rejects a prompt that is too short to stand alone, one with no stated
+deliverable, pressure emphasis (CRITICAL, MUST, NEVER, all-caps runs, `!!`) and a request to write
+out reasoning. Code fences, backtick spans, tagged blocks and quoted lines are ignored. Milder
+habits ("think step by step", "be thorough") only add a note to the launch line. The check runs in
+the Agent tool's input validation, so a bounced prompt never reaches a permission prompt or a hook.
+If the same rule fails twice in a row for the same description, the second call launches with the
+problem as a note. Workflow script agents and SDK agents are not checked.
+
+The harness also appends Meow's recommended paragraphs to the subagent's system prompt (to the head
+of the first user message on a fork): keep working, verification, no extra review rounds and the
+current date, each for the model, effort and tools it applies to. Agents resumed through
+SendMessage get the same paragraphs they started with.
+
+The footer row of a running subagent reads `○ Explore  Opus 5.5 ◐ medium  Map the tool internals`:
+agent type, model, effort, then the purpose given at launch. A narrow terminal shortens the purpose
+first.
+
+Workflow scripts take an `effort` option on `agent()` beside `model`. The caps, the paragraphs and
+the footer apply to them, and the workflow-authoring reference carries the same guide.
+`SendMessage` takes an `effort` for a running subagent or teammate: it applies from the recipient's
+next request, within the caps, and its footer row updates. Under `CLAUDE_CODE_EFFORT_LEVEL`
+SendMessage refuses the change. A running agent's model cannot change.
+
+"Self-routing (experimental)" is off by default and applies to interactive sessions only. When on,
+the main session gets a `Route` tool to set its own effort (`low` to `xhigh`, with a one-sentence
+reason) at the start of a turn or when the work changes. It changes effort only, never the model,
+applies from the next request without a cache write, and ends at your next message, when `/effort`
+applies again. The footer shows the routed level for about 10 seconds and the spinner shows it while
+requests run. Each turn is logged to `~/.claude/meowcode/route-log.jsonl` while the setting is on,
+routed or not. `/route stats` reads that log: turns by level, cost and time per turn, and routed
+turns set against unrouted ones. Read the comparison with care: the model routes harder tasks to
+higher levels, so routed turns cost more per turn for that reason as well. A fair signal is cost
+per turn at the same level, over many turns.
+
 ## How a release becomes a build
 
 1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key). If
