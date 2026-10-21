@@ -260,6 +260,10 @@ A prompt that is too short for an agent with no context, has no stated goal or d
 uses pressure emphasis, or asks for written-out reasoning is returned to you to rewrite before
 the agent starts.`);
 
+// The guide's model and effort sections on their own, for the Workflow script reference (patch
+// 60): scripts choose a model and effort per agent, for example a Haiku sweep and an Opus verifier.
+export const MODEL_EFFORT_GUIDE_TEXT = GUIDE_TEXT.slice(GUIDE_TEXT.indexOf("**Models.**"), GUIDE_TEXT.indexOf("**Writing the prompt.**")).trim();
+
 // The guide's effort material for choosing one's own effort (the Route tool's description): new
 // text, not a quote, so it states the routing rules and keeps the per-model effort lines.
 export const ROUTE_GUIDE_TEXT = `### Choosing your own effort

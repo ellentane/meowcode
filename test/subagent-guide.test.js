@@ -8,7 +8,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -56,6 +56,15 @@ suite("subagent guide", () => {
     expect(GUIDE_TEXT).toContain("`max` is not available");
   });
 
+  test("the model and effort sections for the workflow reference", () => {
+    expect(MODEL_EFFORT_GUIDE_TEXT.startsWith("**Models.** Prices are input / output per million tokens.")).toBe(true);
+    expect(MODEL_EFFORT_GUIDE_TEXT).toContain("- **haiku: Claude Haiku 5.5 ($0.10 / $0.50).**");
+    expect(MODEL_EFFORT_GUIDE_TEXT).toContain("**Effort.** Effort sets how deeply the agent thinks");
+    expect(MODEL_EFFORT_GUIDE_TEXT.endsWith("in Meow's measurements that matched running everything high at a little over half the cost.")).toBe(true);
+    expect(MODEL_EFFORT_GUIDE_TEXT).not.toContain("Writing the prompt");
+    expect(MODEL_EFFORT_GUIDE_TEXT).not.toContain("inherit_context");
+    expect(GUIDE_TEXT).toContain(MODEL_EFFORT_GUIDE_TEXT);
+  });
   test("parameter one-liners", () => {
     expect(MODEL_PARAM_TEXT).toStartWith("Choose by task, within the user's caps.");
     expect(MODEL_PARAM_TEXT).toEndWith("See Choosing a subagent.");
