@@ -70,19 +70,27 @@ model it runs and at what effort. The tool description carries a guide
 effort and its failure modes, so the choice rests on measurements rather than habit. `inherit_context`
 starts the child with the conversation. A general-purpose agent on the parent's model is a true fork
 (same messages and tools, prompt cache reused); any other type or model gets a condensed briefing
-(`meow-subagent-briefing.js`) in which earlier tool output is shortened, within 40,000 tokens.
+(`meow-subagent-briefing.js`) in which earlier tool output is shortened, within 40,000 tokens
+(8,000 for a teammate, whose spawn prompt upstream also stores). Reminders, hook output and other
+messages the harness adds for the model are left out of it.
 `subagent_type: "fork"` works without `CLAUDE_CODE_FORK_SUBAGENT`; set it to `false` and a requested
 fork becomes a briefing. A fork launched from inside a fork is refused, and `inherit_context` from an
 agent that itself inherited gets a briefing. `effort` is `low`, `medium`, `high` or `xhigh`; `max`
-is not available to subagents, workflow agents or routing and becomes `xhigh` with a note. A fork
+is not available to subagents, workflow agents or routing and becomes `xhigh` with a note, and any
+other value outside the levels becomes `high` (an integer, as upstream reads one) or `medium`. The
+one exception is `CLAUDE_CODE_EFFORT_LEVEL=max`: the env level is every request's effort, so
+subagents run at `max` too where the model has it. A fork
 with its own effort keeps the parent's cache. Every launch result ends with one line saying what ran,
 for example `model: sonnet (capped from opus) · effort: medium · context: briefing (38k tokens)`.
 
 Two `/config` entries cap the choice: "Subagent max model" (off, haiku, sonnet, opus, fable, ordered
 in that way) and "Subagent max effort" (off, low, medium, high, xhigh). Both are off by default. A
-value above the cap is lowered to it, so a capped model can turn a fork into a briefing. The env
-overrides still win over the caps: `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`,
-`CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL` and `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`.
+value above the cap is lowered to it, so a capped model can turn a fork into a briefing. Teammates
+launched through the Agent tool are capped too (their model, and the effort their definition sets).
+The env overrides still win over the caps: `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`,
+`CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL`.
+`CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` is different: it wins over a workflow script's `model`, and
+the caps apply after it.
 
 "Subagent prompt check" (on, warn only, off; on by default) sends a bad prompt back to the model
 before anything is spent. It rejects a prompt that is too short to stand alone, one with no stated
@@ -105,16 +113,18 @@ first.
 Workflow scripts take an `effort` option on `agent()` beside `model`. The caps, the paragraphs and
 the footer apply to them, and the workflow-authoring reference carries the same guide.
 `SendMessage` takes an `effort` for a running subagent or teammate: it applies from the recipient's
-next request, within the caps, and its footer row updates. Under `CLAUDE_CODE_EFFORT_LEVEL`
-SendMessage refuses the change. A running agent's model cannot change.
+next request, within the caps, and its footer row updates, once the message is delivered (an
+undelivered one changes nothing). Under `CLAUDE_CODE_EFFORT_LEVEL` SendMessage refuses the change. A running agent's model cannot change.
 
 "Self-routing (experimental)" is off by default and applies to interactive sessions only. When on,
 the main session gets a `Route` tool to set its own effort (`low` to `xhigh`, with a one-sentence
 reason) at the start of a turn or when the work changes. It changes effort only, never the model,
-applies from the next request without a cache write, and ends at your next message, when `/effort`
+applies from the next request without a cache write where the model supports per-message effort
+(otherwise it costs one cache write), and ends at your next message, when `/effort`
 applies again. The footer shows the routed level for about 10 seconds and the spinner shows it while
 requests run. Each turn is logged to `~/.claude/meowcode/route-log.jsonl` while the setting is on,
-routed or not. `/route stats` reads that log: turns by level, cost and time per turn, and routed
+routed or not, with the usage and cost of the main session's own requests only (subagents running
+meanwhile are not counted). `/route stats` reads that log: turns by level, cost and time per turn, and routed
 turns set against unrouted ones. Read the comparison with care: the model routes harder tasks to
 higher levels, so routed turns cost more per turn for that reason as well. A fair signal is cost
 per turn at the same level, over many turns.
