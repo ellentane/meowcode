@@ -20,12 +20,13 @@ export function modelFamily(model) {
 const level = (effort) => (typeof effort === "string" ? effort.trim().toLowerCase() : effort);
 
 // Whether a value can be given as an effort (a Workflow script's `effort` option): one of EFFORTS,
-// or `max`, which the clamp turns into `xhigh`. Any case, but no padding: the Workflow engine's
-// parser lowercases the value and would drop a padded one.
-export function isEffortChoice(effort) {
+// or `max`, which the clamp turns into `xhigh`, after `normalize` (upstream's parseEffortSetting:
+// lower case, its aliases such as `med`; a number or a padded value does not come out a level).
+// Only strings: a number is not one of the levels.
+export function isEffortChoice(effort, normalize = (v) => v.toLowerCase()) {
   if (typeof effort !== "string") return false;
-  const lvl = effort.toLowerCase();
-  return EFFORTS.includes(lvl) || lvl === "max";
+  const lvl = normalize(effort);
+  return typeof lvl === "string" && (EFFORTS.includes(lvl) || lvl === "max");
 }
 
 // Applies `max` -> `xhigh` and the user's caps ({maxModel, maxEffort}, either may be unset) to a

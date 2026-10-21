@@ -20,6 +20,12 @@ suite("subagent guide", () => {
     for (const e of ["low", "medium", "high", "xhigh", "max", "High"]) expect(isEffortChoice(e)).toBe(true);
     for (const e of ["", " high ", "lower", "ultra", 3, null, undefined]) expect(isEffortChoice(e)).toBe(false);
   });
+  test("an effort goes through upstream's normalizer first (its aliases, its numbers)", () => {
+    // as parseEffortSetting does: lower case, the `med` alias, an integer string comes back a number
+    const parse = (v) => { const l = String(v).toLowerCase(); const a = { med: "medium" }[l] ?? l; return ["low", "medium", "high", "xhigh", "max"].includes(a) ? a : Number.isInteger(parseInt(l, 10)) ? parseInt(l, 10) : undefined; };
+    for (const e of ["med", "MED", "high", "max"]) expect(isEffortChoice(e, parse)).toBe(true);
+    for (const e of ["3", "ultra", " med", 3]) expect(isEffortChoice(e, parse)).toBe(false);
+  });
   test("max becomes xhigh with a note", () => {
     expect(clampSubagentChoice({ model: "opus", effort: "max" }, {})).toEqual({ model: "opus", effort: "xhigh", notes: ["max is not available"] });
   });

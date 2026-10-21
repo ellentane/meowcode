@@ -1,13 +1,15 @@
 // Workflow agents choose their effort and are held to the user's caps like Agent tool launches
 // (spec §5). In the Workflow engine:
-//   - agent() (the script's call): `opts.effort` must be one of low | medium | high | xhigh, or
-//     max (which runs as xhigh); anything else refuses the spawn, as upstream does for its other
+//   - agent() (the script's call): `opts.effort` must be a string that upstream's parseEffortSetting
+//     (case, aliases such as `med`) turns into one of low | medium | high | xhigh, or max (which runs
+//     as xhigh); anything else, numbers included, refuses the spawn, as upstream does for its other
 //     malformed options. Upstream already reads it into the agent definition's effort;
 //   - runAgent: once the model is resolved (CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL keeps its
 //     precedence over the script's model, inside that resolution), the model goes through
 //     clampSubagentChoice (the cap; CLAUDE_CODE_SUBAGENT_MODEL_FORCE wins and skips it), then the
-//     effort: the script's, else what the session gives the agent, max -> xhigh, then the cap
-//     (CLAUDE_CODE_EFFORT_LEVEL wins and skips it). A changed effort goes onto the agent
+//     effort: the script's, else what the session gives the agent, max -> xhigh, then the cap.
+//     Under CLAUDE_CODE_EFFORT_LEVEL the env level wins: the effort is the one getModelEffortLevel
+//     resolves (which puts the env first), and the cap is skipped. A changed effort goes onto the agent
 //     definition, where the runner takes the agent's effort from. A capped model replaces the
 //     resolved one and the one handed to the runner, and marks the definition so the runner takes
 //     it over the workflow env model (which would otherwise drop it, as it drops the script's);
@@ -34,7 +36,7 @@ const POOL_FN_RE = (def) => new RegExp(`^ *let (\\w+) = (\\w+) => resolveTools\\
 const TOOLS_RE = /^ *let (\w+) = (\w+) \? \[\.\.\.(\w+)\.filter\(\w+ => !matchesToolName\(\w+, STRUCTURED_OUTPUT_TOOL_NAME\)\), \2\] : \3;\n/m;
 const PROGRESS_RE = (model) => new RegExp(`^( *)model: ${escapeRe(model)},\\n( *)fallbackModel,\\n`, "m");
 const RUNNER_CALL_RE = (spawn) => new RegExp(`^( *)model: ${escapeRe(spawn)},\\n( *)onModelRestricted: createFallbackLogger\\(`, "m");
-const ENGINE_NAMES = ["env", "TelemetrySafeError", "readSubagentSettings", "clampSubagentChoice", "isEffortChoice", "paragraphsFor", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getEffortLevelFromEnvironment", "getSessionDate"];
+const ENGINE_NAMES = ["env", "TelemetrySafeError", "parseEffortSetting", "readSubagentSettings", "clampSubagentChoice", "isEffortChoice", "paragraphsFor", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getEffortLevelFromEnvironment", "getSessionDate"];
 
 // the runner (runAgentQuery): its model resolution in a workflow run
 const RUNNER_RE = /(resolveSubagentModelLogged\(getExploreAgentModel\((\w+), \w+\), [^\n]*\{\n( *)inWorkflowRun: )([^\n]*)\n/;
@@ -91,7 +93,7 @@ function patchEngine(tree) {
     const [, si, , opts] = san;
     text = text.replace(SANITIZE_RE, (m) => `${si}${MARK}: one of the levels, or max (runs as xhigh)
 ${si}let meowEffortOption = ${opts}?.effort;
-${si}if (meowEffortOption !== undefined && !isEffortChoice(meowEffortOption)) {
+${si}if (meowEffortOption !== undefined && !isEffortChoice(meowEffortOption, parseEffortSetting)) {
 ${si}  throw new TelemetrySafeError("agent() opts.effort must be one of 'low', 'medium', 'high', 'xhigh' ('max' runs as 'xhigh'); got " + (typeof meowEffortOption === "string" ? \`'\${meowEffortOption}'\` : typeof meowEffortOption) + ". Refusing the spawn rather than running it at an effort it did not ask for.", "agent() opts.effort malformed - spawn refused");
 ${si}}
 ${m}`);
@@ -127,7 +129,7 @@ ${mi}    ...${def},
 ${mi}    meowWorkflowCapped: true
 ${mi}  };
 ${mi}}
-${mi}let meowEffortIn = typeof ${def}.effort === "string" ? ${def}.effort : getModelEffortLevel(${m2}, resolveSessionEffort(${ctx}.getAppState(), ${m2}), ${def}.effort ?? getPermissionLayerEffort(${ctx}.permissionLayers));
+${mi}let meowEffortIn = getEffortLevelFromEnvironment() === undefined && typeof ${def}.effort === "string" ? ${def}.effort : getModelEffortLevel(${m2}, resolveSessionEffort(${ctx}.getAppState(), ${m2}), ${def}.effort ?? getPermissionLayerEffort(${ctx}.permissionLayers));
 ${mi}let meowEffort = getEffortLevelFromEnvironment() !== undefined ? meowEffortIn : clampSubagentChoice({ effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }).effort;
 ${mi}if (meowEffort !== undefined && meowEffort !== (${def}.effort ?? meowEffortIn)) {
 ${mi}  ${def} = {
@@ -229,7 +231,7 @@ export default {
   async assert(tree) {
     const file = engineFile(tree);
     const text = tree.read(file);
-    for (const s of ["!isEffortChoice(meowEffortOption)", "clampSubagentChoice({ effort: meowEffortIn }", "meowWorkflowCapped: true", "effort: meowEffort, " + MARK, "effort: meowEffort, " + MARK + ": the sidecar records it", ...engineImports(file, tree)]) {
+    for (const s of ["!isEffortChoice(meowEffortOption, parseEffortSetting)", "let meowEffortIn = getEffortLevelFromEnvironment() === undefined && typeof", "clampSubagentChoice({ effort: meowEffortIn }", "meowWorkflowCapped: true", "effort: meowEffort, " + MARK, "effort: meowEffort, " + MARK + ": the sidecar records it", ...engineImports(file, tree)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
     if (!/clampSubagentChoice\(\{ model: \w+ \}, \{ maxModel: meowCaps\.maxModel \}\)/.test(text)) throw new AnchorMissing(`${file}: the model clamp is missing`);
