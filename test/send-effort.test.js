@@ -5,7 +5,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-send-effort.js`);
 const suite = present ? describe : describe.skip;
-const { EFFORT_ONLY_RUNNING, effortTarget, withEffortNow } = present ? await import(`${SRC}/meow-send-effort.js`) : {};
+const { EFFORT_ONLY_RUNNING, EFFORT_SET_BY_ENV, effortTarget, withEffortNow } = present ? await import(`${SRC}/meow-send-effort.js`) : {};
 
 const preds = {
   isLocalAgent: (t) => t?.type === "local_agent",
@@ -19,6 +19,7 @@ const tasks = {
   a4: { type: "local_agent", status: "killed" },
   t1: { type: "in_process_teammate", status: "running", identity: { agentId: "m1", resumableAgentId: "r1" } },
   t2: { type: "in_process_teammate", status: "running", identity: { agentId: "m2" } },
+  t3: { type: "in_process_teammate", status: "completed", identity: { agentId: "m3", resumableAgentId: "r3" } },
 };
 
 suite("effortTarget", () => {
@@ -31,12 +32,15 @@ suite("effortTarget", () => {
   test("a running in-process teammate, by the agent id its requests carry", () => {
     expect(effortTarget({ kind: "mailbox", memberAgentId: "m1" }, tasks, preds)).toEqual({ taskId: "t1", agentId: "r1" });
   });
+  test("a running in-process teammate without a resumable id, by its member id (what its requests carry)", () => {
+    expect(effortTarget({ kind: "mailbox", memberAgentId: "m2" }, tasks, preds)).toEqual({ taskId: "t2", agentId: "m2" });
+  });
   test("nothing else", () => {
     expect(effortTarget({ kind: "agent-live", agentId: "a2" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "agent-stopped", agentId: "a2" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "agent-stopped", agentId: "a4" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "agent-evicted", agentId: "gone" }, tasks, preds)).toBeUndefined();
-    expect(effortTarget({ kind: "mailbox", memberAgentId: "m2" }, tasks, preds)).toBeUndefined();
+    expect(effortTarget({ kind: "mailbox", memberAgentId: "m3" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "mailbox", recipientName: "x" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "main" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "local-session" }, tasks, preds)).toBeUndefined();
@@ -44,6 +48,7 @@ suite("effortTarget", () => {
   });
   test("the refusal", () => {
     expect(EFFORT_ONLY_RUNNING).toBe("effort can only be changed on a running local agent you started");
+    expect(EFFORT_SET_BY_ENV).toBe("effort is set by CLAUDE_CODE_EFFORT_LEVEL");
   });
 });
 

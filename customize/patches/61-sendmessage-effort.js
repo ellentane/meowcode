@@ -1,6 +1,8 @@
 // SendMessage can change a running agent's effort (spec §6). In the SendMessage tool:
 //   - the input gains `effort` (low | medium | high | xhigh), described by SEND_EFFORT_PARAM_TEXT
-//     (meow-subagent-guide.js), in the schema every SendMessage input variant extends;
+//     (meow-subagent-guide.js), in the schema every SendMessage input variant extends, except under
+//     CLAUDE_CODE_EFFORT_LEVEL, where the Agent tool drops its effort too (the env level is every
+//     request's effort); an effort given anyway then fails with EFFORT_SET_BY_ENV and changes nothing;
 //   - validateInput refuses `effort` to a session address (another session, here or remote: those
 //     routes deliver before any agent is resolved) with EFFORT_ONLY_RUNNING;
 //   - in deliver, once the recipient is resolved (and observers turned away) and before anything is
@@ -29,7 +31,7 @@ const ZOD_RE = /^import \{[^}]*\bobject\b[^}]*\} from "([^"]*zod[^"]*)";$/m;
 const CONTEXT_RE = /^ *let (\w+) = createToolContextView\(\w+, (\w+)\);\n/m;
 const RECIPIENT_RE = /^ *let (\w+) = \(isProtocolResponse\(\w+\) \? \w+ : undefined\) \?\? \(await resolveMessageRecipient\(/m;
 const NOT_FOUND_RE = (recipient) => new RegExp(`^( *)if \\(${escapeRe(recipient)}\\.kind === "not-found"\\) \\{\\n`, "m");
-const MODULE_NAMES = ["parseSocketAddress", "isLocalTopLevelSession", "isLocalAgent", "isInProcessTeammate", "isCompletedAgentWaitingOnBackgroundWork", "meowEffortEnum", "EFFORTS", "SEND_EFFORT_PARAM_TEXT", "clampSubagentChoice", "readSubagentSettings", "setOwnTurnEffort", "effortTarget", "withEffortNow", "EFFORT_ONLY_RUNNING"];
+const MODULE_NAMES = ["parseSocketAddress", "isLocalTopLevelSession", "isLocalAgent", "isInProcessTeammate", "isCompletedAgentWaitingOnBackgroundWork", "meowEffortEnum", "EFFORTS", "SEND_EFFORT_PARAM_TEXT", "clampSubagentChoice", "readSubagentSettings", "setOwnTurnEffort", "effortTarget", "withEffortNow", "EFFORT_ONLY_RUNNING", "EFFORT_SET_BY_ENV", "getEffortLevelFromEnvironment"];
 
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
@@ -47,7 +49,8 @@ const importsOf = (file, text, tree) => {
     `import { EFFORTS, SEND_EFFORT_PARAM_TEXT, clampSubagentChoice } from "${specifier(file, "meow-subagent-guide.js")}";`,
     `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
     `import { setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`,
-    `import { effortTarget, withEffortNow, EFFORT_ONLY_RUNNING } from "${specifier(file, "meow-send-effort.js")}";`,
+    `import { effortTarget, withEffortNow, EFFORT_ONLY_RUNNING, EFFORT_SET_BY_ENV } from "${specifier(file, "meow-send-effort.js")}";`,
+    `import { getEffortLevelFromEnvironment } from "${specifier(file, fileWith(tree, "function getEffortLevelFromEnvironment(", "agent/models/permission-effort-config.js"))}";`,
     `import { isCompletedAgentWaitingOnBackgroundWork } from "${specifier(file, fileWith(tree, "function isCompletedAgentWaitingOnBackgroundWork(", "meowcode-engine.js"))}";`,
   ];
 };
@@ -87,7 +90,9 @@ export default {
       if (at < 0 || end < 0) throw new AnchorMissing(`${file}: ${SCHEMA_FN}`);
       let schema = text.slice(at, end);
       if (!SUMMARY_RE.test(schema)) throw new AnchorMissing(`${file}: the schema's summary field`);
-      schema = schema.replace(SUMMARY_RE, (m, i) => `${m}${i}effort: meowEffortEnum(EFFORTS).optional().describe(SEND_EFFORT_PARAM_TEXT), ${MARK}\n`);
+      schema = schema.replace(SUMMARY_RE, (m, i) => `${m}${i}...(getEffortLevelFromEnvironment() === undefined && { ${MARK}: not under the env level, as the Agent tool
+${i}  effort: meowEffortEnum(EFFORTS).optional().describe(SEND_EFFORT_PARAM_TEXT)
+${i}}),\n`);
       text = text.slice(0, at) + schema + text.slice(end);
       tree.write(file, text);
 
@@ -106,6 +111,9 @@ export default {
       const input = d.input;
       body = body.replace(NOT_FOUND_RE(recipient), (m, i) => `${i}${MARK}: only one that runs here, from its next turn, within the user's cap
 ${i}if (${input}.effort !== undefined) {
+${i}  if (getEffortLevelFromEnvironment() !== undefined) {
+${i}    throw Error(EFFORT_SET_BY_ENV);
+${i}  }
 ${i}  let meowTarget = effortTarget(${recipient}, ${pc}.resolverState().tasks, {
 ${i}    isLocalAgent,
 ${i}    isInProcessTeammate,
@@ -138,10 +146,10 @@ ${indent.slice(2)}`;
       const vi = /^( *)\S/m.exec(text.slice(v.start, v.end))[1];
       text = `${text.slice(0, v.start)}
 ${vi}${MARK}: not for another session (those routes deliver before any agent is resolved)
-${vi}if (${v.input}.effort !== undefined && (parseSocketAddress(${v.input}.to).scheme !== "other" || isLocalTopLevelSession(${v.input}.to))) {
+${vi}if (${v.input}.effort !== undefined && (getEffortLevelFromEnvironment() !== undefined || parseSocketAddress(${v.input}.to).scheme !== "other" || isLocalTopLevelSession(${v.input}.to))) {
 ${vi}  return {
 ${vi}    result: false,
-${vi}    message: EFFORT_ONLY_RUNNING,
+${vi}    message: getEffortLevelFromEnvironment() !== undefined ? EFFORT_SET_BY_ENV : EFFORT_ONLY_RUNNING,
 ${vi}    errorCode: 9
 ${vi}  };
 ${vi}}${text.slice(v.start)}`;
@@ -165,15 +173,16 @@ ${vi}}${text.slice(v.start)}`;
     const file = target(tree);
     const text = tree.read(file);
     const at = text.indexOf(SCHEMA_FN);
-    if (!text.slice(at, text.indexOf("\n}\n", at)).includes("effort: meowEffortEnum(EFFORTS).optional().describe(SEND_EFFORT_PARAM_TEXT),")) throw new AnchorMissing(`${file}: the SendMessage schema has no effort`);
+    if (!text.slice(at, text.indexOf("\n}\n", at)).includes("...(getEffortLevelFromEnvironment() === undefined && { " + MARK)) throw new AnchorMissing(`${file}: the SendMessage schema has no effort, or keeps it under the env level`);
     const d = await deliverBody(tree, file);
     const body = text.slice(d.start, d.end);
-    for (const s of ["let meowEffortNow;", "throw Error(EFFORT_ONLY_RUNNING);", "setOwnTurnEffort(meowTarget.agentId, meowLevel);", "return withEffortNow(meowDelivered, meowEffortNow);"]) {
+    for (const s of ["let meowEffortNow;", "throw Error(EFFORT_SET_BY_ENV);", "throw Error(EFFORT_ONLY_RUNNING);", "setOwnTurnEffort(meowTarget.agentId, meowLevel);", "return withEffortNow(meowDelivered, meowEffortNow);"]) {
       if (!body.includes(s)) throw new AnchorMissing(`${file}: deliver: missing ${s}`);
     }
+    if (body.indexOf("throw Error(EFFORT_SET_BY_ENV);") > body.indexOf("let meowTarget = effortTarget(")) throw new AnchorMissing(`${file}: deliver: the env level is checked after the recipient's effort is touched`);
     if (!/\.taskRegistry\.update\(meowTarget\.taskId, task => \(\{\n *\.\.\.task,\n *effort: meowLevel\n/.test(body)) throw new AnchorMissing(`${file}: deliver: the task is not replaced with the new effort`);
     const v = await validateBody(tree, file);
-    if (!/^\s*\/\/ meowcode: effort on a running agent: not for another session[^\n]*\n *if \(\w+\.effort !== undefined && \(parseSocketAddress\(/.test(text.slice(v.start, v.end))) throw new AnchorMissing(`${file}: validateInput does not first refuse an effort for another session`);
+    if (!/^\s*\/\/ meowcode: effort on a running agent: not for another session[^\n]*\n *if \(\w+\.effort !== undefined && \(getEffortLevelFromEnvironment\(\) !== undefined \|\| parseSocketAddress\(/.test(text.slice(v.start, v.end))) throw new AnchorMissing(`${file}: validateInput does not first refuse an effort for another session`);
     // the effort is applied after the recipient is resolved and before the first route
     const rec = RECIPIENT_RE.exec(body);
     if (!rec || body.indexOf("let meowTarget = effortTarget(") < rec.index || body.indexOf("let meowTarget = effortTarget(") > body.search(NOT_FOUND_RE(rec[1]))) throw new AnchorMissing(`${file}: deliver: the effort is not between the recipient and its routes`);
