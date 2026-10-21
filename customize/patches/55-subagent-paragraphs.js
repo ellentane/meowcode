@@ -4,14 +4,24 @@
 //   - fresh and briefing launches: once the tool pool is assembled, the paragraphs for the tools
 //     the agent really gets (the pool resolved for its definition, as the runner resolves it) end
 //     the system prompt: they are appended to the background launch instructions that become the
-//     runner's override prompt, and to the agent definition's getSystemPrompt for the launches
-//     that pass no override (a worktree or another cwd), where the runner builds the prompt itself;
+//     runner's override prompt, and put on the agent definition (`meowParagraphs`) for the
+//     launches that pass no override (a worktree or another cwd), where the runner (runAgentQuery)
+//     builds the prompt itself and now ends it with them. Both give the same shape: the
+//     background sections, then the paragraphs as one block;
 //   - a fork: its system prompt is the parent's and stays as it is (the prompt cache); the
 //     paragraphs, for the parent's exact tools, go in front of the directive handed to
-//     createForkToolResultMessages. The prompt the result and the task show stays the caller's.
+//     createForkToolResultMessages. The prompt the result and the task show stays the caller's;
+//   - either way the launch records what chose them (launchRecord: model, effort, the deciding tool
+//     names, the date) in the agent's sidecar (`meowLaunch`, through the runner's extraMetadata).
+// On resume (resumeAgent, the SendMessage path) the runner rebuilds a fresh agent's system prompt
+// from its definition: the recorded launch gives it the same paragraphs again (resumeParagraphs),
+// so the prompt matches its earlier requests byte for byte (a changed system prompt drops the cache
+// and, with preserved thinking, the earlier thinking). The record is carried into the rewritten
+// sidecar, and its effort is registered as the agent's own turn effort (meow-turn-effort.js) unless
+// this process already holds one, so a resumed fork keeps its effort across processes.
 // `today` is the session's date (getSessionDate, the one the session prompt's date uses), not a
 // clock read. No paragraphs means no change. Every upstream local the inserted code uses is
-// captured from launchAgent's own text; module-level names are checked to be bound at module level.
+// captured from its function's own text; module-level names are checked to be bound at module level.
 import { fileWith, specifier, ensureImport, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: per-model paragraphs";
@@ -23,11 +33,28 @@ const DEPTH_RE = /^ *let (\w+) = getAgentDepth\(\w+\.agentContext\) \+ 1;\n/m;
 const LAUNCH_RE = /^ *let \{\n *effectiveIsolation,\n *\w+,\n *(\w+)\n *\} = resolveLaunchMode\(/m; // shouldRunAsync
 const POOL_RE = /^( *)let (\w+) = (\w+)\.options\.toolCatalog\.assembleToolPool\([^]*?\n\1\}\);\n/m;
 const MODEL_RE = /let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}/; // patch 52's, on the resolved model
-const MODULE_NAMES = ["resolveTools", "getSubagentMemoryMode", "paragraphsFor", "promptWithParagraphs", "directiveWithParagraphs", "getSessionDate", "createForkToolResultMessages"];
+const RUN_OPTIONS_RE = (selected) => new RegExp(`^( *)let \\w+ = \\{\\n( *)agentDefinition: ${selected},\\n *promptMessages: agentPromptMessages,\\n`, "m");
+const MODULE_NAMES = ["resolveTools", "getSubagentMemoryMode", "paragraphsFor", "promptWithParagraphs", "directiveWithParagraphs", "launchRecord", "getSessionDate", "createForkToolResultMessages"];
+
+// the runner: where it builds a subagent's system prompt from its definition when no override is given
+const RUNNER_RE = /^( *)let (\w+) = (\w+)\?\.systemPrompt \? \3\.systemPrompt : (\w+)\(await (\w+)\((\w+), ([^\n]*)\)\);\n/m;
+// the resume: the effort it restores (sidecar, fork flag), the task record (agent id), the runner options (definition)
+const RESUME_EFFORT_RE = /^ *let \w+ = (\w+)\?\.isObserver \|\| (\w+) \? undefined : \w+;\n/m;
+const RESUME_ID_RE = /^ *let (\w+) = \w+\.get\((\w+)\);\n *let \w+ = isLocalAgent\(\1\) \? \1\.result : undefined;\n/m;
+const RESUME_OPTIONS_RE = /^( *)let \w+ = \{\n( *)agentDefinition: (\w+),\n *promptMessages: /m;
+const RESUME_NAMES = ["resumeParagraphs", "ownTurnEffort", "setOwnTurnEffort"];
+const MARK_RESUME = "// meowcode: per-model paragraphs on resume";
 
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
+const runnerFile = (tree) => fileWith(tree, 'isResumingAgent ? "resume" : "spawn"', "agent/remote/turn-stream-transcript.js");
+const resumeFile = (tree) => fileWith(tree, "subagent_resume_fork_prompt_missing", "agent/subagents/subagent-resume.js");
+const runnerImport = (file) => `import { promptWithParagraphs } from "${specifier(file, "meow-subagent-guide.js")}";`;
+const resumeImports = (file) => [
+  `import { resumeParagraphs } from "${specifier(file, "meow-subagent-guide.js")}";`,
+  `import { ownTurnEffort, setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`,
+];
 
 // [start, end) of the top-level function around `at`
 function enclosing(text, at, file, what) {
@@ -38,78 +65,152 @@ function enclosing(text, at, file, what) {
 }
 
 const importsOf = (file, tree) => [
-  `import { paragraphsFor, promptWithParagraphs, directiveWithParagraphs } from "${specifier(file, "meow-subagent-guide.js")}";`,
+  `import { paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord } from "${specifier(file, "meow-subagent-guide.js")}";`,
   `import { getSessionDate } from "${specifier(file, fileWith(tree, "function getSessionDate(", "tools/memory/get-session-time-zone.js"))}";`,
 ];
 
-export default {
-  id: "subagent-paragraphs",
-  description: "subagent prompts get the per-model paragraphs for their clamped model and effort (system prompt for fresh and briefing launches, the directive for a fork)",
-  async apply(tree) {
-    const file = target(tree);
-    let text = tree.read(file);
-    if (!text.includes(MARK)) {
-      const [a, b] = enclosing(text, text.search(FORK_CALL_RE), file, "the fork directive");
-      let body = text.slice(a, b);
-      const fork = body.match(FORK_RE);
-      const call = body.match(FORK_CALL_RE);
-      const prompt = body.match(PROMPT_RE);
-      const depth = body.match(DEPTH_RE);
-      const launch = body.match(LAUNCH_RE);
-      const pool = body.match(POOL_RE);
-      const model = body.match(MODEL_RE);
-      for (const [m, what] of [[fork, "the fork branch (renderedSystemPrompt)"], [call, "createForkToolResultMessages"], [prompt, "the agent's getSystemPrompt"],
-        [depth, "the agent depth"], [launch, "the launch mode"], [pool, "the assembled tool pool"], [model, "patch 52's model clamp"],
-        [/let meowEffort = /.exec(body), "patch 52's clamped effort"], [/let backgroundAgentInstructions;/.exec(body), "the background instructions"]]) {
-        if (!m) throw new AnchorMissing(`${file}: launchAgent: ${what}`);
-      }
-      const [, , forkFlag, tuc] = fork;
-      const [, ci, directive, assistantMessage] = call;
-      const selected = prompt[1];
-      const resolved = model[1];
-      const names = `${tuc}.options.tools.map(tool => tool.name)`;
-      const paragraphs = (tools) => `paragraphsFor({ model: ${resolved}, effort: meowEffort, toolNames: ${tools}, today: getSessionDate(${tuc}.session) })`;
-      body = body
-        .replace(FORK_CALL_RE, `${ci}${MARK}: a fork keeps its parent's prompt, so they go in front of the directive
-${ci}let meowForkParagraphs = ${paragraphs(names)};
+// launchAgent: the paragraphs, the launch record and where each goes
+function patchTool(tree) {
+  const file = target(tree);
+  let text = tree.read(file);
+  if (!text.includes(MARK)) {
+    const [a, b] = enclosing(text, text.search(FORK_CALL_RE), file, "the fork directive");
+    let body = text.slice(a, b);
+    const fork = body.match(FORK_RE);
+    const call = body.match(FORK_CALL_RE);
+    const prompt = body.match(PROMPT_RE);
+    const depth = body.match(DEPTH_RE);
+    const launch = body.match(LAUNCH_RE);
+    const pool = body.match(POOL_RE);
+    const model = body.match(MODEL_RE);
+    for (const [m, what] of [[fork, "the fork branch (renderedSystemPrompt)"], [call, "createForkToolResultMessages"], [prompt, "the agent's getSystemPrompt"],
+      [depth, "the agent depth"], [launch, "the launch mode"], [pool, "the assembled tool pool"], [model, "patch 52's model clamp"],
+      [/let meowEffort = /.exec(body), "patch 52's clamped effort"], [/let backgroundAgentInstructions;/.exec(body), "the background instructions"]]) {
+      if (!m) throw new AnchorMissing(`${file}: launchAgent: ${what}`);
+    }
+    const [, , forkFlag, tuc] = fork;
+    const [, ci, directive, assistantMessage] = call;
+    const selected = prompt[1];
+    const resolved = model[1];
+    const runOptions = RUN_OPTIONS_RE(selected).exec(body);
+    if (!runOptions) throw new AnchorMissing(`${file}: launchAgent: the runner options (agentDefinition: ${selected}, promptMessages)`);
+    const choice = (tools) => `{ model: ${resolved}, effort: meowEffort, toolNames: ${tools}, today: getSessionDate(${tuc}.session) }`;
+    body = body
+      .replace(/^( *)let backgroundAgentInstructions;\n/m, (m, i) => `${i}let meowLaunch; ${MARK}: what chose them, for the sidecar\n${m}`)
+      .replace(FORK_CALL_RE, `${ci}${MARK}: a fork keeps its parent's prompt, so they go in front of the directive
+${ci}let meowForkTools = ${tuc}.options.tools.map(tool => tool.name);
+${ci}let meowForkParagraphs = paragraphsFor(${choice("meowForkTools")});
+${ci}meowLaunch = launchRecord(${choice("meowForkTools")});
 ${ci}agentPromptMessages = createForkToolResultMessages(directiveWithParagraphs(${directive}, meowForkParagraphs), ${assistantMessage});
 `)
-        .replace(POOL_RE, (m, i, poolName) => `${m}${i}${MARK}: the tools the agent really gets decide which ones apply; they end its system prompt
+      .replace(POOL_RE, (m, i, poolName) => `${m}${i}${MARK}: the tools the agent really gets decide which ones apply; they end its system prompt
 ${i}if (!${forkFlag}) {
-${i}  let meowParagraphs = ${paragraphs(`resolveTools(${selected}, ${poolName}, ${launch[1]}, false, false, ${depth[1]}, getSubagentMemoryMode(${tuc}).mode).resolvedTools.map(tool => tool.name)`)};
+${i}  let meowTools = resolveTools(${selected}, ${poolName}, ${launch[1]}, false, false, ${depth[1]}, getSubagentMemoryMode(${tuc}).mode).resolvedTools.map(tool => tool.name);
+${i}  let meowParagraphs = paragraphsFor(${choice("meowTools")});
+${i}  meowLaunch = launchRecord(${choice("meowTools")});
 ${i}  if (meowParagraphs.length > 0) {
 ${i}    if (backgroundAgentInstructions) {
 ${i}      backgroundAgentInstructions = promptWithParagraphs(backgroundAgentInstructions, meowParagraphs);
 ${i}    }
-${i}    // a launch without the override prompt has the runner build it from the definition
-${i}    let meowBasePrompt = ${selected}.getSystemPrompt;
+${i}    // a launch without the override prompt has the runner build it from the definition and end it with these
 ${i}    ${selected} = {
 ${i}      ...${selected},
-${i}      getSystemPrompt: function (...meowArgs) {
-${i}        return promptWithParagraphs(meowBasePrompt.apply(this, meowArgs), meowParagraphs);
-${i}      }
+${i}      meowParagraphs
 ${i}    };
 ${i}  }
 ${i}}
+`)
+      .replace(RUN_OPTIONS_RE(selected), (m, i, ii) => `${m}${ii}extraMetadata: meowLaunch ? { meowLaunch } : undefined, ${MARK}: the launch record goes to the sidecar\n`);
+    tree.write(file, text.slice(0, a) + body + text.slice(b));
+  }
+  for (const s of importsOf(file, tree)) ensureImport(tree, file, s);
+}
+
+// runAgentQuery: a prompt it builds from the definition ends with the definition's paragraphs
+function patchRunner(tree) {
+  const file = runnerFile(tree);
+  let text = tree.read(file);
+  if (!text.includes(MARK)) {
+    const at = text.search(RUNNER_RE);
+    if (at < 0) throw new AnchorMissing(`${file}: the runner's system prompt (override?.systemPrompt ? ... : (await getAgentMemoryPrompt(...)))`);
+    text = text.replace(RUNNER_RE, (m, i, name, override, wrap, build, def, rest) =>
+      `${i}${MARK}: a prompt built from the definition ends with its paragraphs (launch without an override, resume, workflow)
+${i}let ${name} = ${override}?.systemPrompt ? ${override}.systemPrompt : ${wrap}(promptWithParagraphs(await ${build}(${def}, ${rest}), ${def}.meowParagraphs));
 `);
-      text = text.slice(0, a) + body + text.slice(b);
-      tree.write(file, text);
+    tree.write(file, text);
+  }
+  ensureImport(tree, file, runnerImport(file));
+}
+
+// resumeAgent: the launch's paragraphs and effort again
+function patchResume(tree) {
+  const file = resumeFile(tree);
+  let text = tree.read(file);
+  if (!text.includes(MARK_RESUME)) {
+    const [a, b] = enclosing(text, text.search(RESUME_OPTIONS_RE), file, "the resumed agent's runner options");
+    let body = text.slice(a, b);
+    const effort = RESUME_EFFORT_RE.exec(body);
+    const id = RESUME_ID_RE.exec(body);
+    const options = RESUME_OPTIONS_RE.exec(body);
+    for (const [m, what] of [[effort, "the restored effort (sidecar?.isObserver || isFork ? undefined : ...)"], [id, "the task record (taskRegistry.get(agentId))"], [options, "the runner options"]]) {
+      if (!m) throw new AnchorMissing(`${file}: resumeAgent: ${what}`);
     }
-    for (const s of importsOf(file, tree)) ensureImport(tree, file, s);
+    const [, sidecar, isFork] = effort;
+    const agentId = id[2];
+    const [, i, ii, def] = options;
+    if (body.indexOf(effort[0]) > options.index) throw new AnchorMissing(`${file}: resumeAgent: the restored effort comes after the runner options`);
+    body = body.replace(RESUME_OPTIONS_RE, (m) => `${i}${MARK_RESUME}: the ones its launch recorded, so its system prompt is the one its
+${i}// earlier requests were sent with; and the effort it launched at, as its own turn effort, unless this process holds one (SendMessage may have set it)
+${i}let meowLaunch = ${sidecar}?.meowLaunch;
+${i}let meowResumeParagraphs = ${sidecar}?.isObserver || ${isFork} ? [] : resumeParagraphs(meowLaunch);
+${i}if (meowResumeParagraphs.length > 0) {
+${i}  ${def} = {
+${i}    ...${def},
+${i}    meowParagraphs: meowResumeParagraphs
+${i}  };
+${i}}
+${i}if (!${sidecar}?.isObserver && typeof meowLaunch?.effort === "string" && ownTurnEffort(${agentId}) === undefined) {
+${i}  setOwnTurnEffort(${agentId}, meowLaunch.effort);
+${i}}
+${m.replace(/agentDefinition: \w+,\n/, (d) => `${d}${ii}extraMetadata: meowLaunch ? { meowLaunch } : undefined,\n`)}`);
+    tree.write(file, text.slice(0, a) + body + text.slice(b));
+  }
+  for (const s of resumeImports(file)) ensureImport(tree, file, s);
+}
+
+export default {
+  id: "subagent-paragraphs",
+  description: "subagent prompts get the per-model paragraphs for their clamped model and effort (system prompt for fresh and briefing launches, the directive for a fork), again on resume",
+  async apply(tree) {
+    patchTool(tree);
+    patchRunner(tree);
+    patchResume(tree);
   },
   async assert(tree) {
     const file = target(tree);
     const text = tree.read(file);
-    for (const s of [MARK, "directiveWithParagraphs(", "promptWithParagraphs(backgroundAgentInstructions, meowParagraphs)", ...importsOf(file, tree)]) {
+    for (const s of [MARK, "directiveWithParagraphs(", "promptWithParagraphs(backgroundAgentInstructions, meowParagraphs)", "extraMetadata: meowLaunch ? { meowLaunch } : undefined,", ...importsOf(file, tree)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
     if (!/createForkToolResultMessages\(directiveWithParagraphs\(\w+, meowForkParagraphs\), \w+\)/.test(text)) throw new AnchorMissing(`${file}: the fork directive does not get the paragraphs`);
+    if (!/\.\.\.\w+,\n *meowParagraphs\n/.test(text)) throw new AnchorMissing(`${file}: the definition does not carry the paragraphs to the runner`);
+    if ((text.match(/meowLaunch = launchRecord\(/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the fork and fresh launches do not both record what chose the paragraphs`);
     if (text.includes("today: new Date")) throw new AnchorMissing(`${file}: the date is read from a clock`);
     // the paragraphs use the clamped model and effort: patch 52's clamp comes first
     const clamp = text.indexOf("let meowEffort = ");
     if (clamp < 0 || clamp > text.indexOf("let meowForkParagraphs") || clamp > text.indexOf("let meowParagraphs")) throw new AnchorMissing(`${file}: the paragraphs are chosen before the effort is clamped`);
-    // the system prompt additions come after the instructions they end are built
+    // the system prompt additions come after the instructions they end are built, the record before the runner options
     if (text.indexOf("backgroundAgentInstructions = await getBackgroundAgentInstructions") > text.indexOf("let meowParagraphs")) throw new AnchorMissing(`${file}: the paragraphs are added before the background instructions exist`);
+    if (text.indexOf("let meowLaunch;") > text.indexOf("meowLaunch = launchRecord(") || text.indexOf("meowLaunch = launchRecord(", text.indexOf("let meowParagraphs")) > text.indexOf("extraMetadata: meowLaunch")) throw new AnchorMissing(`${file}: the launch record is used before it is made`);
     for (const name of MODULE_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the paragraphs use it`);
+    const runner = runnerFile(tree);
+    const rtext = tree.read(runner);
+    if (!/: \w+\(promptWithParagraphs\(await \w+\((\w+), [^\n]*\), \1\.meowParagraphs\)\);\n/.test(rtext) || !rtext.includes(runnerImport(runner))) throw new AnchorMissing(`${runner}: the runner does not end a built prompt with the definition's paragraphs`);
+    const resume = resumeFile(tree);
+    const stext = tree.read(resume);
+    for (const s of [MARK_RESUME, "resumeParagraphs(meowLaunch)", "meowParagraphs: meowResumeParagraphs", "setOwnTurnEffort(", "extraMetadata: meowLaunch ? { meowLaunch } : undefined,", ...resumeImports(resume)]) {
+      if (!stext.includes(s)) throw new AnchorMissing(`${resume}: missing ${s}`);
+    }
+    for (const name of RESUME_NAMES) if (!moduleBound(stext, name)) throw new AnchorMissing(`${resume}: ${name} is not bound at module level where the resume uses it`);
   },
 };

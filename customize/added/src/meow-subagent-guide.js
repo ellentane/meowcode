@@ -104,6 +104,26 @@ export function paragraphsFor({ model, effort, toolNames = [], today } = {}) {
   return out;
 }
 
+// What a launch records (in the agent's sidecar) so that a resume can give the agent the same
+// paragraphs again: a changed system prompt would cost the resumed agent its cache and, with
+// preserved thinking, its earlier thinking. Only the tool names that decide a paragraph are kept,
+// and the date is the launch's, not the resume's.
+export function launchRecord({ model, effort, toolNames = [], today } = {}) {
+  return {
+    model,
+    effort,
+    toolNames: toolNames.filter((t) => EDIT_TOOLS.includes(t) || WEB_TOOLS.includes(t)),
+    today,
+  };
+}
+
+// The paragraphs a launch record gives (none for a missing or unreadable record).
+export function resumeParagraphs(record) {
+  if (!record || typeof record !== "object") return [];
+  const { model, effort, toolNames, today } = record;
+  return paragraphsFor({ model, effort, toolNames: Array.isArray(toolNames) ? toolNames : [], today });
+}
+
 // The paragraphs go to the subagent's system prompt (a string, or the array of sections the
 // background launch builds) after everything else, as one block. None means no change at all.
 export function promptWithParagraphs(prompt, paragraphs) {

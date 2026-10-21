@@ -8,7 +8,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
+const { EFFORTS, MODELS, modelFamily, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -95,5 +95,31 @@ suite("paragraphs in a prompt", () => {
   test("without an effort only the date is added", () => {
     const p = paragraphsFor({ model: "haiku", effort: undefined, toolNames: ["Edit", "WebFetch"], today: "2026-10-21" });
     expect(p).toEqual(["The current date is 2026-10-21."]);
+  });
+});
+
+suite("paragraphs on resume", () => {
+  // every combination that decides a paragraph, as the launch saw it
+  const launches = [];
+  for (const model of ["haiku", "claude-sonnet-5-5", "opus", undefined])
+    for (const effort of ["low", "medium", "high", "xhigh", undefined])
+      for (const toolNames of [[], ["Read", "Edit"], ["Read", "WebSearch"], ["Write", "NotebookEdit", "WebFetch", "Bash"]])
+        launches.push({ model, effort, toolNames, today: "2026-10-21" });
+  test("a launch record, saved as JSON, gives the launch's paragraphs back", () => {
+    for (const launch of launches) {
+      const saved = JSON.parse(JSON.stringify(launchRecord(launch)));
+      expect(resumeParagraphs(saved)).toEqual(paragraphsFor(launch));
+    }
+  });
+  test("the record keeps only the tools that decide a paragraph, and the launch's date", () => {
+    const r = launchRecord({ model: "sonnet", effort: "low", toolNames: ["Read", "Edit", "Bash", "WebFetch"], today: "2026-10-21" });
+    expect(r).toEqual({ model: "sonnet", effort: "low", toolNames: ["Edit", "WebFetch"], today: "2026-10-21" });
+    expect(resumeParagraphs(r).at(-1)).toBe("The current date is 2026-10-21.");
+  });
+  test("no record, no paragraphs", () => {
+    expect(resumeParagraphs(undefined)).toEqual([]);
+    expect(resumeParagraphs(null)).toEqual([]);
+    expect(resumeParagraphs("x")).toEqual([]);
+    expect(resumeParagraphs({ model: "haiku", effort: "low", toolNames: "Edit" })).toEqual(paragraphsFor({ model: "haiku", effort: "low" }));
   });
 });
