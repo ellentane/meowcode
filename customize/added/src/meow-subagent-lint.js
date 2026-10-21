@@ -145,12 +145,26 @@ export function lintSubagentPrompt({ prompt, inheritContext, model } = {}) {
 // description -> the rules that failed the last time for it. A model that fails the same rule
 // twice in a row for the same task gets through the second time, with the problem as a note.
 const lastFailed = new Map();
-export const resetPromptCheckGuard = () => lastFailed.clear();
+// callId -> the verdict it got. The engine may validate the same tool call more than once (it
+// re-validates rewritten input), and the Agent tool reads the notes again at launch; neither is
+// the model's second attempt, so a call is judged once and answered the same every time.
+const judged = new Map();
+const JUDGED_MAX = 200;
+export const resetPromptCheckGuard = () => { lastFailed.clear(); judged.clear(); };
 
 const line = (e) => `${e.rule}: "${e.quote}" ${DASH} ${e.fix}`;
 
 // mode: "on" | "warn" | "off" -> { ok, message?, notes }
-export function checkSubagentPrompt({ prompt, inheritContext, model, description, mode = "on" } = {}) {
+export function checkSubagentPrompt({ callId, ...args } = {}) {
+  if (callId === undefined) return judge(args);
+  if (!judged.has(callId)) {
+    judged.set(callId, judge(args));
+    if (judged.size > JUDGED_MAX) judged.delete(judged.keys().next().value);
+  }
+  return judged.get(callId);
+}
+
+function judge({ prompt, inheritContext, model, description, mode = "on" } = {}) {
   if (mode === "off") return { ok: true, notes: [] };
   const { errors, notes } = lintSubagentPrompt({ prompt, inheritContext, model });
   if (!errors.length) {

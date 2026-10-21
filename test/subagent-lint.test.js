@@ -309,3 +309,29 @@ suite("subagent prompt check: checkSubagentPrompt", () => {
     expect(checkSubagentPrompt({ prompt: BASE + " Minimize tool calls.", model: "sonnet", description: "d", mode: "on" }).notes).toHaveLength(1);
   });
 });
+
+suite("subagent prompt check: one count per tool call", () => {
+  beforeEach(() => resetPromptCheckGuard());
+  const bad = "x";
+
+  test("the same callId validated twice bounces both times", () => {
+    const a = checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_1" });
+    const b = checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_1" });
+    expect(a.ok).toBe(false);
+    expect(b).toEqual(a);
+  });
+
+  test("a new callId with the same failing rule passes through with a note", () => {
+    expect(checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_1" }).ok).toBe(false);
+    checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_1" });
+    const next = checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_2" });
+    expect(next.ok).toBe(true);
+    expect(next.notes.join("\n")).toContain("launched anyway");
+  });
+
+  test("reading a verdict back by its callId does not count as an attempt", () => {
+    checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_1" });
+    for (let i = 0; i < 3; i++) checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_1" });
+    expect(checkSubagentPrompt({ prompt: bad, description: "d", mode: "on", callId: "toolu_3" }).ok).toBe(true);
+  });
+});
