@@ -12,7 +12,8 @@ const MARK = "// meowcode: subagent guide";
 const NOTE_RE = /let parallelEffortNote = isSnappyPelicanEnabled\(\) \? '[^\n]*' : "";/;
 const NOTE_TO = `let parallelEffortNote = ""; ${MARK}: no relative-effort advice`;
 // the statement that assembles the opening ends with the `${subagentBudgetNote}` tail
-// the two other places that advise `effort: "lower"` behind the same flag (a conditional that yields "")
+// the two other places that advise `effort: "lower"` behind the same flag (a conditional that yields "");
+// the second, in the lean delegation guidance, is gone from 2.1.310 on and is removed only where it is left
 const COST_RE = /isSnappyPelicanEnabled\(\) \? ' Several at once is also where `effort: "lower"` pays[^\n]*?' : ""/;
 const DELEGATE_RE = /\$\{isSnappyPelicanEnabled\(\) \? ' \(fan-out is where the tokens add up, so give each independent lookup[^\n]*?' : ""\}/;
 const OPENING_RE = /(  let agentToolDescription = leanRewriteEnabled \?[\s\S]*?\n\$\{subagentBudgetNote\}`\}`;\n)(  if \(isCoordinator\) \{)/;
@@ -41,7 +42,7 @@ export default {
       if (!NOTE_RE.test(text)) throw new AnchorMissing(`${file}: the relative-effort sentence in buildAgentToolDescription`);
       const m = OPENING_RE.exec(text);
       if (!m) throw new AnchorMissing(`${file}: the statement that builds the Agent tool description's opening`);
-      if (!COST_RE.test(text) || !DELEGATE_RE.test(text)) throw new AnchorMissing(`${file}: the "lower" effort advice in the delegation guidance`);
+      if (!COST_RE.test(text)) throw new AnchorMissing(`${file}: the "lower" effort advice in the delegation guidance`);
       for (const [from] of FRESH) if (count(text, from) !== 1) throw new AnchorMissing(`${file}: ${count(text, from)} times: ${from}`);
       text = text.replace(NOTE_RE, NOTE_TO).replace(COST_RE, `""`).replace(DELEGATE_RE, "");
       for (const [from, to] of FRESH) text = text.replace(from, () => to);

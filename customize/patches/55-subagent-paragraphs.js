@@ -31,7 +31,7 @@ import { fileWith, specifier, ensureImport, AnchorMissing } from "../../tools/fo
 const MARK = "// meowcode: per-model paragraphs";
 
 const FORK_RE = /^( *)if \((\w+)\) \{\n *if \((\w+)\.renderedSystemPrompt\) \{\n/m; // the fork branch: flag, tool use context
-const FORK_CALL_RE = /^( *)agentPromptMessages = createForkToolResultMessages\((\w+), (\w+)\);\n/m;
+const FORK_CALL_RE = /^( *)agentPromptMessages = createForkToolResultMessages\((\w+), (\w+)((?:, [^\n]*)?)\);\n/m; // directive, assistant message, the rest (the tool use id)
 const PROMPT_RE = /^ *let \w+ = (\w+)\.getSystemPrompt\(\{\n *toolUseContext,\n *primedAgentMemory\n *\}\);\n/m; // the selected agent
 const DEPTH_RE = /^ *let (\w+) = getAgentDepth\(\w+\.agentContext\) \+ 1;\n/m;
 const LAUNCH_RE = /^ *let \{\n *effectiveIsolation,\n *\w+,\n *(\w+)\n *\} = resolveLaunchMode\(/m; // shouldRunAsync
@@ -100,7 +100,7 @@ function patchTool(tree) {
       if (!m) throw new AnchorMissing(`${file}: launchAgent: ${what}`);
     }
     const [, , forkFlag, tuc] = fork;
-    const [, ci, directive, assistantMessage] = call;
+    const [, ci, directive, assistantMessage, rest] = call;
     const selected = prompt[1];
     const resolved = model[1];
     const runOptions = RUN_OPTIONS_RE(selected).exec(body);
@@ -112,7 +112,7 @@ function patchTool(tree) {
 ${ci}let meowForkTools = ${tuc}.options.tools.map(tool => tool.name);
 ${ci}let meowForkParagraphs = paragraphsFor(${choice("meowForkTools")});
 ${ci}meowLaunch = launchRecord(${choice("meowForkTools")});
-${ci}agentPromptMessages = createForkToolResultMessages(directiveWithParagraphs(${directive}, meowForkParagraphs), ${assistantMessage});
+${ci}agentPromptMessages = createForkToolResultMessages(directiveWithParagraphs(${directive}, meowForkParagraphs), ${assistantMessage}${rest});
 `)
       .replace(POOL_RE, (m, i, poolName) => `${m}${i}${MARK}: the tools the agent really gets decide which ones apply; they end its system prompt
 ${i}if (!${forkFlag}) {
@@ -223,7 +223,7 @@ export default {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
     if (!/let meowPool = addWebFetchAgentTool\(\w+, \w+, \w+, \{[^}]*\}\);\n *let meowTools = resolveTools\(\w+, meowPool, /.test(text)) throw new AnchorMissing(`${file}: the paragraphs' tools do not see WebFetch where the runner admits it`);
-    if (!/createForkToolResultMessages\(directiveWithParagraphs\(\w+, meowForkParagraphs\), \w+\)/.test(text)) throw new AnchorMissing(`${file}: the fork directive does not get the paragraphs`);
+    if (!/createForkToolResultMessages\(directiveWithParagraphs\(\w+, meowForkParagraphs\), \w+[,)]/.test(text)) throw new AnchorMissing(`${file}: the fork directive does not get the paragraphs`);
     if (!/\.\.\.\w+,\n *meowParagraphs\n/.test(text)) throw new AnchorMissing(`${file}: the definition does not carry the paragraphs to the runner`);
     if ((text.match(/meowLaunch = launchRecord\(/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the fork and fresh launches do not both record what chose the paragraphs`);
     if (text.includes("today: new Date")) throw new AnchorMissing(`${file}: the date is read from a clock`);
