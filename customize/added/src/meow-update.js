@@ -51,6 +51,7 @@ export const STAGE_LABEL = {
   fetch: "getting the release",
   names: "carrying names over",
   customize: "making it Meowcode",
+  repair: "fixing its patches",
   build: "building",
   verify: "checking the build",
   install: "installing",

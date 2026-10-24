@@ -154,6 +154,18 @@ per turn at the same level, over many turns.
    minute and a half.
 3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and
    its assert. Gates: no brand terms left anywhere, every patch asserted, patched modules parse.
+   When customize fails in an update, the update repairs it (`tools/fork/stages/repair.js`) the
+   way it is done by hand. A headless agent on the installed build gets the failure, the new
+   tree and the upstream diff, and changes only `customize/` until customize passes. Then
+   customize, build, verify and the drill run on the fix, and a second agent reviews it against
+   each patch's intent. If all of that passes, the pipeline commits the fix in this repo's style
+   and installs; `/update` and the notification name the patches and the commit. A failed gate or
+   a rejected review goes back to the agent once. Anything short of a commit restores
+   `customize/`, saves the attempt under `~/.local/share/meowcode/fork/repairs/` and stops as
+   before. No repair runs while `customize/`, `tools/` or `test/` has uncommitted changes, or
+   from `bun fork build`. `MEOWCODE_REPAIR=off` turns repair off. `MEOWCODE_REPAIR_MODEL`
+   (default `claude-opus-5-5`) and `MEOWCODE_REPAIR_BUDGET` (USD per agent run, default 15)
+   tune it.
 4. **build**: one self-contained binary. Every file the code reads at runtime is embedded at the
    `/$bunfs/root/...` path upstream's binary uses, so nothing is read from the checkout and the
    binary runs from anywhere. `--version` names the build: `2.1.296 (Meowcode 3319a807)`.

@@ -90,6 +90,7 @@ function status(st) {
   else if (latest) lines.push(`Latest release ${latest} (checked ${ago(st.latest.at)} ago): up to date.`);
   if (st.last && !st.last.ok) lines.push(`Last update failed at ${st.last.stage ?? "?"}: ${st.last.error}\n\`/update log\` has the details.`);
   if (st.last?.drift) lines.push(`Edits you had made in src/ were saved to ${st.last.drift}.`);
+  if (st.last?.ok && st.last.repaired) lines.push(`It fixed ${st.last.repaired.patches.join(", ") || "customize"} itself (commit ${st.last.repaired.commit.slice(0, 8)}): ${st.last.repaired.summary}`);
   const older = (st.history ?? []).slice(0, -1);
   if (older.length) lines.push(`\`/update rollback\` returns to build ${older[older.length - 1].split("-")[1]}.`);
   return lines.join("\n");
@@ -145,6 +146,9 @@ function logTail() {
   try { return lastLine(fs.readFileSync(LOG, "utf8").split("\n").slice(-20).filter((l) => !l.startsWith("===")).join("\n")); } catch { return ""; }
 }
 
+// a release whose patches the update fixed itself (tools/fork/stages/repair.js) says so
+const repairedLine = (last) => last?.repaired ? `fixed ${last.repaired.patches.join(", ") || "customize"} for it, commit ${last.repaired.commit.slice(0, 8)} · ` : "";
+
 function finish(flow, st) {
   // state.last is this run's only if it was written after the run started
   const fresh = Date.parse(st.last?.at ?? 0) >= Date.parse(getFlow(flow.id).startedAt) - 5000;
@@ -167,7 +171,7 @@ function finish(flow, st) {
   }
   // the outcome as its own message, once no reply is streaming (it would land inside the reply)
   const note = ok
-    ? updateNote({ flow: flow.id, kind: "done", from: flow.from, to: flow.to, build }, `Meowcode ${flow.to} is installed\n${restart}`)
+    ? updateNote({ flow: flow.id, kind: "done", from: flow.from, to: flow.to, build }, `Meowcode ${flow.to} is installed\n${repairedLine(st.last)}${restart}`)
     : updateNote({ flow: flow.id, kind: "failed", from: flow.from, to: flow.to },
       `The update to ${flow.to} stopped${st.last?.stage ? ` at ${st.last.stage}` : ""}\n${lastLine(st.last?.error)} · your current build keeps working; /update log has the details`);
   const post = () => {

@@ -4,7 +4,7 @@
 //   latest [--notes]       check the newest release (a few bytes); --notes also readies its notes
 //   notes [<from> <to>]    what changed upstream since the installed release (--json for /update)
 //   skip <version>         don't offer this release again (the statusline stops showing it)
-//   update [<version>]     fetch -> names -> customize -> build -> verify -> install
+//   update [<version>]     fetch -> names -> customize (-> repair) -> build -> verify -> install
 //   build                  customize + build + verify the current upstream tree, then drill; no install
 //   drill                  move every file the fork touches; it must still customize, build, start
 //   rollback               back to the previous build (instant)
@@ -27,6 +27,7 @@ import { carry, commitTree, adopt } from "./stages/names.js";
 import { customize, checkTree } from "./stages/customize.js";
 import { build } from "./stages/build.js";
 import { verify } from "./stages/verify.js";
+import { repair } from "./stages/repair.js";
 import { install, rollback, buildBin, prune } from "./stages/install.js";
 import { normalize, BUNFS } from "./stages/normalize.js";
 import { releaseNotes, formatNotes } from "./stages/notes.js";
@@ -65,8 +66,10 @@ function treeVersion(dir) {
 }
 
 // ---- progress ---------------------------------------------------------------------
+// a repair runs as part of customize (stages/repair.js), and the bar keeps its six steps
+const STEP_OF = { repair: "customize" };
 function stage(name, label) {
-  const step = STAGES.indexOf(name) + 1;
+  const step = STAGES.indexOf(STEP_OF[name] ?? name) + 1;
   updateState((s) => ({ run: { ...(s.run ?? {}), pid: process.pid, label, stage: name, step, of: STAGES.length, stageAt: new Date().toISOString() } }));
   log(`── ${step}/${STAGES.length} ${name}`);
 }
@@ -134,16 +137,35 @@ async function namedTree(version) {
   return { dir: adopt(dir, commit), commit, carried: true };
 }
 
-async function produce(version, { label }) {
+// `repair`: a customize that fails is handed to stages/repair.js, which fixes customize/, has
+// this build, verify and drill the fix, and commits it (update only: `build` is for your edits)
+async function produce(version, { label, repair: mayRepair = false }) {
   stage("names", label);
   const named = await namedTree(version);
+  try {
+    return await make(version, named, label);
+  } catch (e) {
+    if (!mayRepair || e.stage !== "customize") throw e;
+    const { drill } = await import("./stages/drill.js");
+    const gate = async () => {
+      const r = await make(version, named, label);
+      stage("verify", label);
+      await drill(BRANCH);
+      return r;
+    };
+    return await repair({ version, named, failure: e.message, gate, onStage: (s) => stage(s, label) });
+  }
+}
+
+async function make(version, named, label) {
   const id = `${version}-${forkHash(named.commit)}`;
   const bin = buildBin(id);
   const tree = at("work", id, "src");
   // a verified build is reused only with its tree (installing copies it to src/)
   if (!(fs.existsSync(bin) && readState().verified?.[id] && fs.existsSync(tree))) {
     stage("customize", label);
-    await customize(named.dir, tree);
+    try { await customize(named.dir, tree); }
+    catch (e) { throw Object.assign(e, { stage: "customize" }); }
     stage("build", label);
     build(tree, bin, { buildId: id.split("-")[1] });
     stage("verify", label);
@@ -178,8 +200,9 @@ async function cmdUpdate(args) {
     else { version = await latest(); updateState({ latest: { version, at: new Date().toISOString() } }); }
     await fetchRelease(version);
     const label = `update ${version}`;
-    const { id, tree, carried } = await produce(version, { label });
+    const { id, tree, carried, repaired } = await produce(version, { label, repair: true });
     const st = readState();
+    // a repair made a new build, so it never ends here
     if (st.installed?.id === id && fs.realpathSync(CURRENT) === buildBin(id) && !args.includes("--force")) {
       log(`already on ${id}`);
       updateState({ last: { ok: true, id, at: new Date().toISOString(), note: "up to date" } });
@@ -188,9 +211,11 @@ async function cmdUpdate(args) {
     stage("install", label);
     install(id, version);
     const drift = syncSrc(tree);
-    updateState({ last: { ok: true, id, drift, at: new Date().toISOString() } });
-    console.log(`installed ${id}${drift ? ` (src/ edits saved: ${drift})` : ""}. New sessions use it; restart open ones to switch.`);
-    if (quiet) notify(`Meowcode ${version} installed`, `Build ${id}. New sessions use it; restart open ones to switch.${drift ? " Your src/ edits were saved as a diff." : ""}`);
+    const fixed = repaired && { commit: repaired.commit, patches: repaired.patches, summary: repaired.summary };
+    updateState({ last: { ok: true, id, drift, repaired: fixed, at: new Date().toISOString() } });
+    const fixNote = fixed ? ` Fixed ${fixed.patches.join(", ") || "customize"} for it (commit ${fixed.commit.slice(0, 8)}).` : "";
+    console.log(`installed ${id}${drift ? ` (src/ edits saved: ${drift})` : ""}.${fixNote} New sessions use it; restart open ones to switch.`);
+    if (quiet) notify(`Meowcode ${version} installed`, `Build ${id}.${fixNote} New sessions use it; restart open ones to switch.${drift ? " Your src/ edits were saved as a diff." : ""}`);
     if (carried) startNamesPass();
   } catch (e) {
     updateState({ last: { ok: false, error: e.message.slice(0, 600), version, stage: readState().run?.stage, at: new Date().toISOString() } });
