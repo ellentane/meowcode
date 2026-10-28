@@ -1,9 +1,10 @@
 // The cat's floor (default renderer): a band of 4 rows between the live status rows and the prompt
 // box (patch 69), full width, 3 rows for the cat and 1 of headroom. Below 24 rows or 40 columns,
-// in fullscreen (the screen view draws it there), with a screen reader, or while this window
-// doesn't hold the cat, it draws nothing. The band is the only thing subscribed to the cat, so a
-// cat frame never re-renders the prompt or the footer, and anything that throws in it hides it for
-// the session instead of reaching the session.
+// in fullscreen, with a screen reader, or while this window doesn't hold the cat, it draws nothing.
+// The band is the only thing subscribed to the cat, so a cat frame never re-renders the prompt or
+// the footer, and anything that throws in it hides it for the session instead of reaching the
+// session. In fullscreen the renderer draws the cat (screen-view.js) with the runtime and the
+// looks this view hands it.
 //
 // It also tells the runtime what it knows: the terminal's size, focus and reduced motion.
 
@@ -18,6 +19,7 @@ import { detectMascotStyle, restingPaint, MASCOT_WIDTH, MASCOT_HEIGHT } from "..
 import { petSprite } from "./sprites.js";
 import { emit } from "./senses.js";
 import { useCatRuntime, useCatRender } from "./runtime.js";
+import { setCatLook, setScreenRuntime } from "./screen-view.js";
 
 ReactExports();
 
@@ -102,6 +104,20 @@ function Floor() {
     rt?.setScreen({ columns, rows, renderer: fullscreen ? "fullscreen" : "default", reducedMotion: Boolean(reducedMotion) });
     if (shown) rt?.setWorld(floorWorld(columns));
   }, [rt, columns, rows, fullscreen, reducedMotion, shown]);
+
+  // fullscreen: the renderer draws the cat (screen-view.js); it needs the runtime and the looks
+  useEffect(() => {
+    setScreenRuntime(fullscreen && !hidden ? rt : null);
+    if (!fullscreen) return;
+    setCatLook({
+      sprite: (pose, facing) => petSprite(pose, facing, STYLE),
+      paint: restingPaint(theme),
+      eyes: theme?.meow_background,
+      yarn: theme?.meow_body,
+      subtle: theme?.subtle,
+      effects: Object.fromEntries(Object.entries(EFFECT_COLOR).map(([g, name]) => [g, theme?.[name]])),
+    });
+  }, [rt, fullscreen, hidden, theme]);
 
   const render = useCatRender(rt);
   if (!shown || !render) return null;

@@ -60,6 +60,7 @@ export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
     tool: null,
     yarn: null,
     spot: null,
+    held: null,
     meow: false,
     petTimes: [],
     idleSince: 0,
@@ -128,6 +129,14 @@ function hear(s, m) {
       } else if (m.action === "come") {
         s.cues.greet = t;
         s.meow = false;
+      } else if (m.action === "hold" && Number.isFinite(m.x) && Number.isFinite(m.y)) {
+        s.held = { x: m.x, y: m.y }; // picked up with the mouse: it hangs from the pointer
+      } else if (m.action === "drop") {
+        s.held = null;
+      } else if (m.action === "bat" && s.yarn) {
+        const away = Math.sign(s.yarn.x - (s.body.x + Math.floor(CAT_W / 2))) || 1;
+        s.yarn = { ...s.yarn, vx: away * 8, until: Math.max(s.yarn.until, t + 10) };
+        s.cues.play = t;
       }
       break;
   }
@@ -216,6 +225,15 @@ function tick(s, dt, senses, moments, random) {
   if (snap.status !== "idle" || snap.typing || moments.length) s.idleSince = s.t;
   s.inner = elapse(s.inner, dt, { asleep: s.behavior.name === "sleep", active: snap.status === "working" });
 
+  if (s.held) {
+    // hanging from the pointer by the scruff: its middle under the pointer, the pointer on its face row
+    const x = s.held.x - Math.floor(CAT_W / 2);
+    s.body = clampIntoWorld({ ...s.body, x, y: s.held.y + 1, vx: 0, vy: 0, grounded: false }, s.world);
+    s.body.grounded = false;
+    s.pose = "stretch";
+    s.effects = s.effects.map((e) => ({ ...e, ttl: e.ttl - dt })).filter((e) => e.ttl > 0);
+    return;
+  }
   const ctx = makeCtx(s, dt, snap, mode, reducedMotion, random);
   const current = s.behavior.name;
   const cut = interrupt(ctx, current);

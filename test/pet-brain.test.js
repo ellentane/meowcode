@@ -98,6 +98,26 @@ suite("the brain", () => {
     }
     expect(stops).toBeGreaterThan(0);
   });
+  test("picked up it follows the pointer; dropped it falls and lands", () => {
+    const world = { width: 80, height: 20, platforms: [{ x0: 0, x1: 79, y: 19 }, { x0: 30, x1: 60, y: 8 }], props: [] };
+    const frames = run({}, 4, { world, moments: [
+      { at: 1, moment: { type: "interact", action: "hold", x: 44, y: 3 } },
+      { at: 1.5, moment: { type: "interact", action: "hold", x: 46, y: 4 } },
+      { at: 2, moment: { type: "interact", action: "drop", x: 46, y: 4 } },
+    ] });
+    const held = frames.find((f) => f.t >= 1.6 && f.t < 2);
+    expect(held.render.x + 4).toBe(46);
+    expect(held.render.y).toBe(5);
+    expect(frames.at(-1).render).toMatchObject({ y: 8 });
+  });
+  test("a click on the yarn sends it rolling", () => {
+    const frames = run({}, 3, { moments: [
+      { at: 0.5, moment: { type: "interact", action: "play" } },
+      { at: 2, moment: { type: "interact", action: "bat" } },
+    ] });
+    const x = (t) => frames.find((f) => Math.abs(f.t - t) < 0.05).render.props[0].x;
+    expect(Math.abs(x(2.5) - x(2))).toBeGreaterThan(1);
+  });
   test("a nap lasts while nothing happens", () => {
     const frames = run({}, 60, { moments: [{ at: 1, moment: { type: "interact", action: "nap" } }] });
     expect(frames.filter((f) => f.t > 5).every((f) => f.behavior === "sleep")).toBe(true);
