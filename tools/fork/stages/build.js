@@ -55,7 +55,10 @@ export function stage(tree, dir) {
 export function compile(dir, entrypoints, outfile, { buildId } = {}) {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
   const tmp = path.join(path.dirname(outfile), `.${path.basename(outfile)}.tmp`);
-  const args = ["build", "entry.js", ...entrypoints, "--compile", "--target=bun", "--root", ".",
+  // bytecode, as upstream's own binary ships (its modules start `// @bun @bytecode`): parsing the
+  // whole program as source took ~0.9 s at every start, bytecode ~0.05 s. The code is ESM, and
+  // Bun only compiles ESM to bytecode when told the format.
+  const args = ["build", "entry.js", ...entrypoints, "--compile", "--target=bun", "--format=esm", "--bytecode", "--root", ".",
     "--asset-naming", "[dir]/[name].[ext]", "--entry-naming", "[dir]/[name].[ext]", "--outfile", tmp,
     ...(buildId ? ["--define", `MEOWCODE_BUILD_ID=${JSON.stringify(buildId)}`] : [])];
   const r = spawnSync("bun", args, { cwd: dir, encoding: "utf8", maxBuffer: 1 << 26 });

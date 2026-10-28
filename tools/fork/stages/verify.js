@@ -2,6 +2,7 @@
 //
 //   version       --version names the release and this build
 //   help          --help works
+//   startup       --version answers within STARTUP_MS (median of three): the build is bytecode
 //   no-login      a print-mode run with an empty config asks for /login (the app boots)
 //   contained     no checkout or store path inside the binary; runs from an empty directory
 //   tui           the interactive UI renders under a pty: banner, prompt
@@ -45,6 +46,9 @@ function cleanEnv() {
   return env;
 }
 
+// a bytecode build starts in ~50 ms and one parsed from source in ~900 ms; well clear of both
+const STARTUP_MS = 300;
+
 export function verify(bin, { version, buildId, tree }) {
   const results = [];
   const check = (name, fn) => {
@@ -60,6 +64,10 @@ export function verify(bin, { version, buildId, tree }) {
       const want = `${version} (Meowcode ${buildId})`;
       const got = run(["--version"]).stdout.trim();
       return [got === want, `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`];
+    });
+    check("startup", () => {
+      const times = [0, 1, 2].map(() => { const t = performance.now(); run(["--version"]); return performance.now() - t; }).sort((a, b) => a - b);
+      return [times[1] < STARTUP_MS, `${Math.round(times[1])} ms (limit ${STARTUP_MS} ms)`];
     });
     check("help", () => { const r = run(["--help"]); return [r.status === 0 && /Usage/i.test(r.stdout), `exit ${r.status}`]; });
     check("no-login", () => {
