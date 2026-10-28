@@ -26,6 +26,7 @@ const RECENT_PENALTY = 0.4;
 const RECENT_DECAY_S = 20;
 const LIVELY_BONUS = 0.15;
 const STAY_BONUS = 0.2;
+const KEEP = 0.45; // what the running behavior scores at least when the brain thinks again: it ends itself
 const YARN_S = 20;
 const PRIORITY_OVER = 0.8;
 
@@ -156,9 +157,9 @@ function makeCtx(s, dt, snap, mode, reducedMotion, random) {
 
 function score(b, ctx, current) {
   let v = b.score(ctx);
-  if (!(v > 0)) return -Infinity;
-  if (b.name !== current) v -= RECENT_PENALTY * Math.exp(-(ctx.t - (ctx.s.ended[b.name] ?? -Infinity)) / RECENT_DECAY_S);
-  else v += STAY_BONUS;
+  if (b.name === current) v = Math.max(v, KEEP) + STAY_BONUS;
+  else if (!(v > 0)) return -Infinity;
+  else v -= RECENT_PENALTY * Math.exp(-(ctx.t - (ctx.s.ended[b.name] ?? -Infinity)) / RECENT_DECAY_S);
   if (ctx.mode === "lively" && !b.calm) v += LIVELY_BONUS;
   return v + RANDOM_WEIGHT * ctx.random();
 }

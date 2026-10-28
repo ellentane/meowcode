@@ -86,6 +86,17 @@ suite("the brain", () => {
     expect(frames.at(-1).behavior).toBe("sleep");
     expect(frames.at(-1).render.pose).toBe("sleep");
   });
+  test("a nap lasts while nothing happens", () => {
+    const frames = run({}, 60, { moments: [{ at: 1, moment: { type: "interact", action: "nap" } }] });
+    expect(frames.filter((f) => f.t > 5).every((f) => f.behavior === "sleep")).toBe(true);
+  });
+  test("a greeting walks all the way to the prompt", () => {
+    const world = { ...floor, prompt: { x: 8 } };
+    const frames = run({}, 12, { world, moments: [{ at: 1, moment: { type: "returned" } }] });
+    const greeting = frames.filter((f) => f.behavior === "greet");
+    expect(greeting.length).toBeGreaterThan(0);
+    expect(Math.min(...greeting.map((f) => Math.abs(f.render.x + 4 - 8)))).toBeLessThanOrEqual(1);
+  });
   test("calm mode never walks; lively mode walks while you type", () => {
     const calm = xs(run({ status: "working" }, 60, { mode: "calm" }));
     expect(Math.max(...calm) - Math.min(...calm)).toBeLessThanOrEqual(1);
