@@ -2,8 +2,8 @@
 // from. Created lazily by the first view that mounts (never at import), only in interactive
 // sessions with the cat on.
 //
-// Ticks: 5 a second while the cat moves (one per frame: the views redraw for it at most every
-// 200 ms, each redraw being a whole Ink frame), 3 at rest, none while the window is unfocused or
+// Ticks: 4 a second while the cat moves (one per frame: the views redraw for it at most every
+// 250 ms, each redraw being a whole Ink frame), 3 at rest, none while the window is unfocused or
 // the cat is elsewhere (then only the 2 s heartbeat runs). A moment from the senses brings the next tick
 // forward so reactions don't wait for a resting tick. Only the session holding the cat runs the
 // brain and writes pet.json (every 60 s, on exit). Anything that throws hides the cat for the rest
@@ -21,7 +21,7 @@ import { loadPet, savePet, petPath, newInner, elapse, sanitizeName } from "./moo
 import { houseDir, createHouse, HEARTBEAT_MS } from "./house.js";
 import { catMode, readCatMode } from "./settings.js";
 
-const FRAME_MS = 200; // the views redraw for the cat at most this often: each redraw is a whole Ink frame
+const FRAME_MS = 250; // the views redraw for the cat at most this often: each redraw is a whole Ink frame
 const MOVING_MS = FRAME_MS; // a tick per frame while it moves; more would only be thrown away
 const POKE_MS = 100; // how soon a moment from the senses is answered
 const RESTING_MS = 333;
@@ -59,8 +59,8 @@ function peekPet(file, now) {
 // -> runtime, or null when the cat is off or the session isn't interactive. `config` is the
 // global config, or a function returning it (read from upstream when left out); the setting is
 // read again on every heartbeat, so /config's "Cat" row takes effect within two seconds. `step`
-// replaces the brain in tests.
-export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step = brainStep } = {}) {
+// replaces the brain and `seed` its randomness in tests.
+export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step = brainStep, seed } = {}) {
   const readMode = () => (config === undefined ? readCatMode(env) : catMode(env, typeof config === "function" ? config() : config));
   let mode = readMode();
   if (mode === "off" || !interactive) return null;
@@ -99,7 +99,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let beatCancel = null;
   const timers = new Set();
   const subs = new Set();
-  const random = rng(script ? 1 : (started ^ process.pid) >>> 0);
+  const random = rng(script ? 1 : seed ?? (started ^ process.pid) >>> 0);
 
   const notify = () => {
     for (const fn of subs)

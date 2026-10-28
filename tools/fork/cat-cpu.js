@@ -1,4 +1,4 @@
-// What the living cat costs: `bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap]`.
+// What the living cat costs: `bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap | --idle]`.
 //
 // Runs the binary's interactive UI under the pty harness with a throwaway config (onboarding done,
 // the cat set to lively) and MEOWCODE_CAT_SCRIPT feeding it a busy session: the model working, a
@@ -6,7 +6,7 @@
 // it reads the process's CPU time (utime + stime from /proc/<pid>/stat) over the measured window,
 // then does the same with MEOWCODE_CAT=off: the difference is the cat's own share of one core
 // (the app alone idles at about 1.7% under the harness). Exits 1 when the cat's share is over 1%.
-// --nap measures a cat asleep in a quiet session instead.
+// --nap measures a cat asleep in a quiet session instead, --idle one left to itself.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +22,7 @@ const bin = args.find((a) => !a.startsWith("--") && !/^\d+$/.test(a));
 const seconds = Number(args[args.indexOf("--seconds") + 1]) || 60;
 const mode = args.includes("--mode") ? args[args.indexOf("--mode") + 1] : "adaptive";
 const napping = args.includes("--nap"); // a cat asleep in a quiet session: the floor of what it costs
+const idle = args.includes("--idle"); // a quiet session, the cat left to itself: the usual case
 if (!bin || !fs.existsSync(bin)) {
   console.error("usage: bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap]");
   process.exit(2);
@@ -51,6 +52,7 @@ async function childOf(pid) {
 // a busy session, looped for the whole run
 function script(total) {
   if (napping) return `${JSON.stringify({ at: 0, event: { type: "interact", action: "nap" } })}\n`;
+  if (idle) return `${JSON.stringify({ at: 0, event: { type: "status", status: "idle", blockedOn: null } })}\n`;
   const lines = [{ at: 0, event: { type: "status", status: "working", blockedOn: null } }];
   for (let t = 2000; t < total * 1000; t += 4000) {
     lines.push({ at: t, event: { type: "tool", phase: "start", name: "Bash" } });
@@ -92,6 +94,6 @@ async function measure(cat) {
 const on = await measure(true);
 const off = await measure(false);
 const share = on - off;
-console.log(`cat on (${mode}, ${napping ? "napping" : "busy session"}): ${on.toFixed(2)}% of a core over ${seconds} s; off: ${off.toFixed(2)}%`);
+console.log(`cat on (${mode}, ${napping ? "napping" : idle ? "quiet session" : "busy session"}): ${on.toFixed(2)}% of a core over ${seconds} s; off: ${off.toFixed(2)}%`);
 console.log(`the cat's own share: ${share.toFixed(2)}% (limit ${LIMIT}%)`);
 process.exit(share > LIMIT ? 1 : 0);

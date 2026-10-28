@@ -42,7 +42,7 @@ function fakeTime(start = 1_000_000) {
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const running = [];
 function start(opts) {
-  const rt = startCat({ interactive: true, ...opts });
+  const rt = startCat({ interactive: true, seed: 1, ...opts });
   if (rt) running.push(rt);
   return rt;
 }
@@ -80,15 +80,15 @@ suite("startCat", () => {
     expect(startCat({ env: {}, interactive: false, config: {} })).toBe(null);
     expect(startCat({ env: {}, interactive: true, config: { meowCat: "off" } })).toBe(null);
   });
-  test("ticks 5 Hz moving (a tick per frame), 3 Hz resting, only heartbeats while unfocused", () => {
+  test("ticks 4 Hz moving (a tick per frame), 3 Hz resting, only heartbeats while unfocused", () => {
     const clock = fakeTime();
     const env = envFor();
-    start({ env, config: {}, ...clock });
+    start({ env, config: { meowCat: "lively" }, ...clock });
     clock.advance(2000);
     expect(clock.delays).toContain(333);
     emit({ type: "status", status: "working", blockedOn: null });
-    clock.advance(8000);
-    expect(clock.delays).toContain(200);
+    clock.advance(30_000);
+    expect(clock.delays).toContain(250);
     // 100 ms only as the answer to an event (a poke), never as the moving rate
     expect(clock.delays.filter((d) => d === 100).length).toBeLessThan(5);
     emit({ type: "focus", focused: false });
@@ -99,7 +99,7 @@ suite("startCat", () => {
     expect(clock.delays.every((d) => d === 2000)).toBe(true);
     emit({ type: "focus", focused: true });
     clock.advance(1000);
-    expect(clock.delays.some((d) => d === 100 || d === 200 || d === 333)).toBe(true);
+    expect(clock.delays.some((d) => d === 100 || d === 250 || d === 333)).toBe(true);
   });
   test("one window holds the cat; the other renders nothing but keeps beating", () => {
     const clock = fakeTime();
@@ -221,16 +221,17 @@ suite("startCat", () => {
     // z appears and goes every 2.5 s: a handful of changes, not 15 a second
     expect(draws).toBeLessThanOrEqual(6);
   });
-  test("never redraws more than 5 times a second, even running", () => {
+  test("never redraws more than 4 times a second, even running", () => {
     const clock = fakeTime();
     const rt = start({ env: envFor(), config: { meowCat: "lively" }, ...clock });
     clock.advance(500);
     rt.interact("play"); // it runs after the yarn
-    let draws = 0;
-    rt.subscribe(() => draws++);
+    const at = [];
+    rt.subscribe(() => at.push(clock.now()));
     clock.advance(10_000);
-    expect(draws).toBeGreaterThan(5);
-    expect(draws).toBeLessThanOrEqual(50);
+    expect(at.length).toBeGreaterThan(5);
+    const gaps = at.slice(1).map((t, i) => t - at[i]);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(250);
   });
   test("coming back after ten minutes away: it greets you", () => {
     const clock = fakeTime();

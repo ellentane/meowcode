@@ -67,7 +67,7 @@ export const BEHAVIORS = [
     calm: true,
     score: () => 0.22,
     start: timed(3, 5),
-    update: (ctx) => (over(ctx) ? "done" : { pose: Math.floor(ctx.t * 2) % 2 ? "groom" : "sit" }),
+    update: (ctx) => (over(ctx) ? "done" : { pose: Math.floor(ctx.t * 1.25) % 2 ? "groom" : "sit" }),
   },
   {
     name: "look",
@@ -205,7 +205,7 @@ export const BEHAVIORS = [
       ctx.data.until = ctx.t + 2;
     },
     update: (ctx) =>
-      WRITES.has(ctx.s.tool?.name) || !over(ctx) ? { pose: Math.floor(ctx.t * 4) % 2 ? "type" : "sit" } : "done",
+      WRITES.has(ctx.s.tool?.name) || !over(ctx) ? { pose: Math.floor(ctx.t * 2) % 2 ? "type" : "sit" } : "done",
   },
   {
     name: "stretch",
