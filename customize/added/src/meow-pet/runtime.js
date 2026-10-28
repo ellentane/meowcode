@@ -181,7 +181,9 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     const out = step(brain, dt, { snapshot: snapshot(), moments: drain(), mode, reducedMotion: screen.reducedMotion }, random);
     brain = out.state;
     behavior = out.behavior;
-    const key = JSON.stringify(out.render);
+    // what the views draw: an effect's remaining time is not a reason to redraw
+    const r = out.render;
+    const key = JSON.stringify([r.x, r.y, r.pose, r.facing, r.effects.map((e) => [e.glyph, e.dx, e.dy]), r.props]);
     if (key !== renderKey) {
       renderKey = key;
       render = out.render;

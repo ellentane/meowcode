@@ -195,6 +195,19 @@ suite("startCat", () => {
     expect(rt.render()).not.toBe(null);
     expect(rt.status().mode).toBe("lively");
   });
+  test("a fading effect doesn't redraw the view every tick", () => {
+    const clock = fakeTime();
+    const rt = start({ env: envFor(), config: {}, ...clock });
+    clock.advance(500);
+    rt.interact("nap");
+    clock.advance(5000);
+    expect(rt.status().behavior).toBe("sleep");
+    let draws = 0;
+    rt.subscribe(() => draws++);
+    clock.advance(5000);
+    // z appears and goes every 2.5 s: a handful of changes, not 15 a second
+    expect(draws).toBeLessThanOrEqual(6);
+  });
   test("coming back after ten minutes away: it greets you", () => {
     const clock = fakeTime();
     const rt = start({ env: envFor(), config: {}, ...clock });
