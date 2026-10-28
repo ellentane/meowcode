@@ -1,0 +1,302 @@
+// The cat's brain: step(state, dt, senses, random) -> { state, render, behavior }. Pure: no React,
+// no I/O, no clock of its own; the runtime passes the time that went by, the senses and a seeded
+// random source, so the same inputs give the same cat.
+//
+// Each step applies the moments the senses drained (mood, cues), lets the running behavior turn
+// into an intent, moves the body and returns `render` = { x, y, pose, facing, effects, props } for
+// the views. Choosing: every allowed behavior scores itself, plus 0.15 of randomness, less a
+// penalty when it ran in the last minute or so; the best one holds at least 3 s, except that a
+// priority reaction scoring over 0.8 cuts in. Adaptive mode allows only calm behaviors while you
+// type or a reply streams; calm mode only calm ones (and never walks); lively everything.
+// Reduced motion keeps every behavior but never walks or jumps.
+//
+// A step over 0.25 s is split; one over 60 s is time away: elapse() as sleep, then a fresh start.
+
+import { stepBody, clampIntoWorld, platformBelow, CAT_W, MAX_STEP } from "./body.js";
+import { applyMoment, elapse } from "./mood.js";
+import { BEHAVIORS, BEHAVIOR_BY_NAME } from "./behaviors.js";
+
+export { BEHAVIORS };
+
+const HOLD_S = 3;
+const THINK_S = 1;
+const AWAY_S = 60;
+const RANDOM_WEIGHT = 0.15;
+const RECENT_PENALTY = 0.4;
+const RECENT_DECAY_S = 20;
+const LIVELY_BONUS = 0.15;
+const STAY_BONUS = 0.2;
+const YARN_S = 20;
+const PRIORITY_OVER = 0.8;
+
+// mulberry32
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const groundY = (world, x) => platformBelow(world, x, 0)?.y ?? Math.max(2, world.height - 1);
+
+export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
+  const x = Math.max(0, Math.floor(world.width / 2 - CAT_W / 2));
+  return {
+    seed,
+    inner,
+    world,
+    body: { x, y: groundY(world, x), vx: 0, vy: 0, facing: "right", grounded: true },
+    t: 0,
+    clock: now,
+    behavior: { name: "sit", since: 0, data: { until: HOLD_S } },
+    nextThink: HOLD_S,
+    ended: {},
+    cues: {},
+    effects: [],
+    tool: null,
+    yarn: null,
+    spot: null,
+    meow: false,
+    petTimes: [],
+    idleSince: 0,
+    pose: "sit",
+  };
+}
+
+export function setWorld(state, world) {
+  const body = clampIntoWorld(state.body, world);
+  const yarn = state.yarn && { ...state.yarn, x: Math.min(Math.max(state.yarn.x, 0), Math.max(0, world.width - 1)) };
+  return { ...state, world, body, yarn };
+}
+
+function allowed(b, mode, snap) {
+  if (b.calm || b.priority) return true;
+  if (mode === "calm") return false;
+  if (mode === "lively") return true;
+  return !snap.typing && !snap.streaming;
+}
+
+function hear(s, m) {
+  const t = s.t;
+  switch (m.type) {
+    case "tool":
+      if (m.phase === "start") {
+        s.tool = { name: m.name, since: t };
+        if (m.name === "Bash") s.cues.bash = t;
+        if (/^(Read|Grep|Glob|WebFetch|WebSearch)$/.test(m.name)) s.cues.read = t;
+        if (/^(Edit|Write|NotebookEdit|MultiEdit)$/.test(m.name)) s.cues.write = t;
+      } else {
+        if (s.tool?.name === m.name) s.tool = null;
+        if (m.ok === false) s.cues.error = t;
+      }
+      break;
+    case "turn":
+      s.tool = null;
+      if (m.outcome === "ok") s.cues.turnOk = t;
+      else if (m.outcome === "error") s.cues.error = t;
+      break;
+    case "submit":
+      s.cues.submit = t;
+      if (m.named || m.meow) {
+        s.cues.greet = t;
+        s.meow = Boolean(m.meow);
+      }
+      break;
+    case "returned":
+      s.cues.greet = t;
+      s.meow = false;
+      break;
+    case "interact":
+      if (m.action === "pet") {
+        s.cues.pet = t;
+        s.petTimes = [...s.petTimes.filter((p) => t - p <= 10), t];
+      } else if (m.action === "treat") s.cues.treat = t;
+      else if (m.action === "play") {
+        s.cues.play = t;
+        const ahead = s.body.facing === "left" ? -6 : CAT_W + 6;
+        const x = Math.min(Math.max(s.body.x + ahead, 0), Math.max(0, s.world.width - 1));
+        s.yarn = { x, y: s.body.y, vx: 0, until: t + YARN_S };
+      } else if (m.action === "nap") s.cues.nap = t;
+      else if (m.action === "wake") s.cues.wake = t;
+      else if (m.action === "spot" && Number.isFinite(m.x)) {
+        s.cues.spot = t;
+        s.spot = { x: m.x, y: Number.isFinite(m.y) ? m.y : s.body.y };
+      } else if (m.action === "come") {
+        s.cues.greet = t;
+        s.meow = false;
+      }
+      break;
+  }
+}
+
+function makeCtx(s, dt, snap, mode, reducedMotion, random) {
+  const promptX = Number.isFinite(s.world.prompt?.x) ? s.world.prompt.x : s.world.width - 14;
+  return {
+    t: s.t,
+    dt,
+    random,
+    snap,
+    mode,
+    inner: s.inner,
+    body: s.body,
+    world: s.world,
+    s,
+    data: s.behavior.data,
+    noWalk: reducedMotion || mode === "calm",
+    promptX,
+    cued: (name, seconds) => s.cues[name] !== undefined && s.t - s.cues[name] <= seconds,
+    effect: (glyph, dx, dy, ttl) => {
+      s.effects = [...s.effects, { glyph, dx, dy, ttl }];
+    },
+  };
+}
+
+function score(b, ctx, current) {
+  let v = b.score(ctx);
+  if (!(v > 0)) return -Infinity;
+  if (b.name !== current) v -= RECENT_PENALTY * Math.exp(-(ctx.t - (ctx.s.ended[b.name] ?? -Infinity)) / RECENT_DECAY_S);
+  else v += STAY_BONUS;
+  if (ctx.mode === "lively" && !b.calm) v += LIVELY_BONUS;
+  return v + RANDOM_WEIGHT * ctx.random();
+}
+
+function begin(s, name, ctx) {
+  s.ended = { ...s.ended, [s.behavior.name]: s.t };
+  s.behavior = { name, since: s.t, data: {} };
+  ctx.data = s.behavior.data;
+  BEHAVIOR_BY_NAME[name].start(ctx);
+  s.nextThink = s.t + HOLD_S;
+}
+
+// The best allowed behavior; `current` (if any) competes with its stay bonus.
+function choose(ctx, mode, snap, current) {
+  let best = "sit";
+  let bestScore = -Infinity;
+  for (const b of BEHAVIORS) {
+    if (!allowed(b, mode, snap)) continue;
+    const v = score(b, ctx, current);
+    if (v > bestScore) {
+      best = b.name;
+      bestScore = v;
+    }
+  }
+  return best;
+}
+
+// A priority reaction that should cut in now, or null.
+function interrupt(ctx, current) {
+  const cur = BEHAVIOR_BY_NAME[current];
+  const curScore = cur?.priority ? cur.score(ctx) : -Infinity;
+  let best = null;
+  let bestScore = PRIORITY_OVER;
+  for (const b of BEHAVIORS) {
+    if (!b.priority || b.name === current) continue;
+    const v = b.score(ctx);
+    if (v > bestScore && v > curScore) {
+      best = b.name;
+      bestScore = v;
+    }
+  }
+  return best;
+}
+
+function tick(s, dt, senses, moments, random) {
+  const { snapshot: snap, mode = "adaptive", reducedMotion = false } = senses;
+  s.t += dt;
+  s.clock += dt * 1000;
+  for (const m of moments) {
+    if (!m || typeof m !== "object") continue;
+    s.inner = applyMoment(s.inner, m, s.clock);
+    hear(s, m);
+  }
+  if (snap.status !== "idle" || snap.typing || moments.length) s.idleSince = s.t;
+  s.inner = elapse(s.inner, dt, { asleep: s.behavior.name === "sleep", active: snap.status === "working" });
+
+  const ctx = makeCtx(s, dt, snap, mode, reducedMotion, random);
+  const current = s.behavior.name;
+  const cut = interrupt(ctx, current);
+  if (cut) begin(s, cut, ctx);
+  else if (!allowed(BEHAVIOR_BY_NAME[current], mode, snap)) begin(s, choose(ctx, mode, snap, null), ctx);
+  else if (s.t >= s.nextThink) {
+    const next = choose(ctx, mode, snap, current);
+    if (next !== current) begin(s, next, ctx);
+    else s.nextThink = s.t + THINK_S;
+  }
+
+  let intent = BEHAVIOR_BY_NAME[s.behavior.name].update(ctx, dt);
+  if (intent === "done") {
+    s.ended = { ...s.ended, [s.behavior.name]: s.t }; // so it pays the recent penalty below
+    begin(s, choose(ctx, mode, snap, null), ctx);
+    intent = BEHAVIOR_BY_NAME[s.behavior.name].update(ctx, dt);
+    if (intent === "done") intent = { pose: "sit" };
+  }
+  const move = ctx.noWalk ? { walk: 0, run: false, jump: 0 } : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0 };
+  s.body = stepBody(s.body, dt, s.world, move);
+  if (!move.walk && intent.face) s.body = { ...s.body, facing: intent.face };
+
+  if (s.yarn) {
+    const y = { ...s.yarn };
+    y.x += y.vx * dt;
+    y.vx *= Math.pow(0.3, dt); // rolls to a stop
+    if (Math.abs(y.vx) < 0.3) y.vx = 0;
+    const max = Math.max(0, s.world.width - 1);
+    if (y.x < 0 || y.x > max) {
+      y.x = Math.min(Math.max(y.x, 0), max);
+      y.vx = -y.vx * 0.5;
+    }
+    s.yarn = s.t >= y.until ? null : y;
+  }
+  s.effects = s.effects.map((e) => ({ ...e, ttl: e.ttl - dt })).filter((e) => e.ttl > 0);
+
+  let pose = intent.pose;
+  if (!s.body.grounded) pose = pose === "startled" ? pose : "walk2";
+  else if (!pose) pose = Math.abs(s.body.vx) > 0.1 ? (Math.floor(s.body.x) % 2 ? "walk1" : "walk2") : "stand";
+  s.pose = pose;
+}
+
+function render(s) {
+  return {
+    x: Math.round(s.body.x),
+    y: Math.round(s.body.y),
+    pose: s.pose,
+    facing: s.body.facing,
+    effects: s.effects.map(({ glyph, dx, dy, ttl }) => ({ glyph, dx, dy, ttl })),
+    props: s.yarn ? [{ kind: "yarn", x: Math.round(s.yarn.x), y: Math.round(s.yarn.y) }] : [],
+  };
+}
+
+// senses: { snapshot, moments, mode, reducedMotion }
+export function step(state, dt, senses, random) {
+  const s = { ...state, behavior: { ...state.behavior, data: { ...state.behavior.data } }, cues: { ...state.cues } };
+  if (s.yarn) s.yarn = { ...s.yarn }; // behaviors bat it in place
+  const moments = senses.moments ?? [];
+  dt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+  if (dt > AWAY_S) {
+    // time away: the cat slept through it
+    s.inner = elapse(s.inner, dt, { asleep: true, active: false });
+    s.t += dt;
+    s.clock += dt * 1000;
+    s.body = clampIntoWorld({ ...s.body, vx: 0, vy: 0 }, s.world);
+    s.effects = [];
+    s.yarn = null;
+    s.spot = null;
+    s.tool = null;
+    s.idleSince = s.t;
+    const name = s.inner.energy < 0.25 ? "sleep" : "sit";
+    begin(s, name, makeCtx(s, 0, senses.snapshot, senses.mode, senses.reducedMotion, random));
+    tick(s, 0, senses, moments, random);
+  } else {
+    let left = dt;
+    let first = true;
+    do {
+      const d = Math.min(left, MAX_STEP);
+      tick(s, d, senses, first ? moments : [], random);
+      first = false;
+      left -= d;
+    } while (left > 1e-9);
+  }
+  return { state: s, render: render(s), behavior: s.behavior.name };
+}
