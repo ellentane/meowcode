@@ -1,11 +1,12 @@
-// What the living cat costs: `bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--compare] [--mode lively] [--nap]`.
+// What the living cat costs: `bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap]`.
 //
 // Runs the binary's interactive UI under the pty harness with a throwaway config (onboarding done,
 // the cat set to lively) and MEOWCODE_CAT_SCRIPT feeding it a busy session: the model working, a
 // Bash command every few seconds, an error now and then, the yarn and a pet. After 10 s of warm-up
-// it reads the process's CPU time (utime + stime from /proc/<pid>/stat) over the measured window
-// and prints it as a share of one core. Exits 1 above 1%. --compare runs it again with
-// MEOWCODE_CAT=off and prints both, so the cat's own share can be told from the app's idle cost.
+// it reads the process's CPU time (utime + stime from /proc/<pid>/stat) over the measured window,
+// then does the same with MEOWCODE_CAT=off: the difference is the cat's own share of one core
+// (the app alone idles at about 1.7% under the harness). Exits 1 when the cat's share is over 1%.
+// --nap measures a cat asleep in a quiet session instead.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,11 +20,10 @@ const WARMUP_S = 10;
 const args = process.argv.slice(2);
 const bin = args.find((a) => !a.startsWith("--") && !/^\d+$/.test(a));
 const seconds = Number(args[args.indexOf("--seconds") + 1]) || 60;
-const compare = args.includes("--compare");
-const mode = args.includes("--mode") ? args[args.indexOf("--mode") + 1] : "lively";
+const mode = args.includes("--mode") ? args[args.indexOf("--mode") + 1] : "adaptive";
 const napping = args.includes("--nap"); // a cat asleep in a quiet session: the floor of what it costs
 if (!bin || !fs.existsSync(bin)) {
-  console.error("usage: bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--compare]");
+  console.error("usage: bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap]");
   process.exit(2);
 }
 
@@ -90,9 +90,8 @@ async function measure(cat) {
 }
 
 const on = await measure(true);
-console.log(`cat on (${mode}, ${napping ? "napping" : "busy session"}): ${on.toFixed(2)}% of a core over ${seconds} s`);
-if (compare) {
-  const off = await measure(false);
-  console.log(`cat off: ${off.toFixed(2)}% of a core; the cat's own share: ${(on - off).toFixed(2)}%`);
-}
-process.exit(on > LIMIT ? 1 : 0);
+const off = await measure(false);
+const share = on - off;
+console.log(`cat on (${mode}, ${napping ? "napping" : "busy session"}): ${on.toFixed(2)}% of a core over ${seconds} s; off: ${off.toFixed(2)}%`);
+console.log(`the cat's own share: ${share.toFixed(2)}% (limit ${LIMIT}%)`);
+process.exit(share > LIMIT ? 1 : 0);
