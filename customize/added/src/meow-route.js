@@ -172,9 +172,12 @@ export function routedEffortLabel(label, baselineLevel, routedLevel, usePrefix, 
 }
 
 // ---- the turn log ----------------------------------------------------------------------------
-// what the shell expands ~ to (HOME), as meow-yolo.js reads it
+// in the session's config directory (CLAUDE_CONFIG_DIR, which the meowcode launcher points at
+// ~/.local/share/meowcode/config), else ~/.claude as upstream defaults it; ~ is HOME, as
+// meow-yolo.js reads it
 const home = () => process.env.HOME || os.homedir();
-export const routeLogPath = () => path.join(home(), ".claude", "meowcode", "route-log.jsonl");
+const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(home(), ".claude");
+export const routeLogPath = () => path.join(configDir(), "meowcode", "route-log.jsonl");
 
 // One JSON line per turn. Never throws: a turn must not fail over its log line.
 export function logTurn(entry) {

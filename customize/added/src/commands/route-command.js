@@ -2,7 +2,7 @@
 // logged while the experiment is on, routed or not, so the table sets turns by level against
 // each other and the routed turns against the unrouted ones, per turn:
 //
-//   Self-routing (on): 6 turns in ~/.claude/meowcode/route-log.jsonl
+//   Self-routing (on): 6 turns in ~/.local/share/meowcode/config/meowcode/route-log.jsonl
 //
 //   level      turns  cost/turn  time/turn
 //   low            2    $0.3125       4.5s

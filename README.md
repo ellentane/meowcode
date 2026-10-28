@@ -122,7 +122,7 @@ reason) at the start of a turn or when the work changes. It changes effort only,
 applies from the next request without a cache write where the model supports per-message effort
 (otherwise it costs one cache write), and ends at your next message, when `/effort`
 applies again. The footer shows the routed level for about 10 seconds and the spinner shows it while
-requests run. Each turn is logged to `~/.claude/meowcode/route-log.jsonl` while the setting is on,
+requests run. Each turn is logged to `meowcode/route-log.jsonl` in the config directory (`~/.local/share/meowcode/config` under the launcher) while the setting is on,
 routed or not, with the usage and cost of the main session's own requests only (subagents running
 meanwhile are not counted). `/route stats` reads that log: turns by level, cost and time per turn, and routed
 turns set against unrouted ones. Read the comparison with care: the model routes harder tasks to

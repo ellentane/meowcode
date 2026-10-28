@@ -4,7 +4,7 @@
 //     totals as it starts (after patch 62's reset, so a level still in force is a carried-over
 //     route) and, once it is done (where upstream marks the turn done), logs its line: while
 //     subagentSelfRouting is on, every turn that made a request appends one JSON line to
-//     ~/.claude/meowcode/route-log.jsonl, routed or not (unrouted turns are the baseline). The
+//     meowcode/route-log.jsonl in the config directory, routed or not (unrouted turns are the baseline). The
 //     line's usage and cost are the growth over the turn of the main loop's own totals: where
 //     upstream logs a request's success (logApiSuccess) and counts it as the main loop's
 //     (isTrackedMainThreadSource, the same test its session usage totals use), the request's
@@ -150,7 +150,7 @@ async function patchCommand(tree) {
 
 export default {
   id: "route-stats",
-  description: "with self-routing on, every main turn appends a line to ~/.claude/meowcode/route-log.jsonl; /route stats sums it up",
+  description: "with self-routing on, every main turn appends a line to the config directory's meowcode/route-log.jsonl; /route stats sums it up",
   async apply(tree) {
     patchLog(tree);
     patchUsage(tree);

@@ -74,10 +74,11 @@ suite("summarizeRouteLog", () => {
 });
 
 suite("logTurn", () => {
-  test("appends one JSON line per turn under ~/.claude/meowcode, creating the directory", () => {
+  test("appends one JSON line per turn under ~/.claude/meowcode without CLAUDE_CONFIG_DIR, creating the directory", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "route-log-"));
-    const before = process.env.HOME;
+    const before = process.env.HOME, beforeConfig = process.env.CLAUDE_CONFIG_DIR;
     process.env.HOME = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
     try {
       const file = routeLogPath();
       expect(file).toBe(path.join(home, ".claude", "meowcode", "route-log.jsonl"));
@@ -90,32 +91,46 @@ suite("logTurn", () => {
       expect(readRouteLog()).toEqual([FIXTURE[0], FIXTURE[3]]);
     } finally {
       process.env.HOME = before;
+      if (beforeConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = beforeConfig;
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+  test("goes in the session's config directory when CLAUDE_CONFIG_DIR names one", () => {
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = "/x/meowcode/config";
+    try {
+      expect(routeLogPath()).toBe(path.join("/x/meowcode/config", "meowcode", "route-log.jsonl"));
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = before;
     }
   });
   test("a failed append returns false instead of throwing", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "route-log-"));
-    const before = process.env.HOME;
+    const before = process.env.HOME, beforeConfig = process.env.CLAUDE_CONFIG_DIR;
     process.env.HOME = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
     try {
       fs.writeFileSync(path.join(home, ".claude"), "a file where the directory should be");
       expect(logTurn(FIXTURE[0])).toBe(false);
       expect(readRouteLog()).toEqual([]);
     } finally {
       process.env.HOME = before;
+      if (beforeConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = beforeConfig;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
   test("readRouteLog skips lines that don't parse", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "route-log-"));
-    const before = process.env.HOME;
+    const before = process.env.HOME, beforeConfig = process.env.CLAUDE_CONFIG_DIR;
     process.env.HOME = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
     try {
       fs.mkdirSync(path.dirname(routeLogPath()), { recursive: true });
       fs.writeFileSync(routeLogPath(), `${JSON.stringify(FIXTURE[1])}\n{"cut off\n\n`);
       expect(readRouteLog()).toEqual([FIXTURE[1]]);
     } finally {
       process.env.HOME = before;
+      if (beforeConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = beforeConfig;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
