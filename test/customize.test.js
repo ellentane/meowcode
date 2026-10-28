@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openTree, fileWith, specifier, AnchorMissing } from "../tools/fork/lib/patch.js";
-import { resolveAddedImports } from "../tools/fork/stages/customize.js";
+import { resolveAddedImports, loadPatches } from "../tools/fork/stages/customize.js";
 
 const tree = (files) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-customize-"));
@@ -72,3 +72,16 @@ describe("patch helpers that survive moved files", () => {
   });
 });
 
+
+describe("loading patches", () => {
+  // repair's gate customizes again in the same process once its agent has edited the patches; a
+  // cached module would hand the gate the patches from before the fix (every repair failed so)
+  test("a patch edited since the last load is read afresh", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-patches-"));
+    const file = path.join(dir, "50-x.js");
+    fs.writeFileSync(file, 'export default { id: "x", description: "before" };\n');
+    expect((await loadPatches(dir)).map((p) => p.description)).toEqual(["before"]);
+    fs.writeFileSync(file, 'export default { id: "x", description: "after" };\n');
+    expect((await loadPatches(dir)).map((p) => [p.file, p.description])).toEqual([["50-x.js", "after"]]);
+  });
+});

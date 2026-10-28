@@ -23,8 +23,7 @@ const CUSTOMIZE = path.join(REPO, "customize");
 const ADDED = path.join(CUSTOMIZE, "added/src");
 const require = createRequire(import.meta.url);
 
-export async function loadPatches() {
-  const dir = path.join(CUSTOMIZE, "patches");
+export async function loadPatches(dir = path.join(CUSTOMIZE, "patches")) {
   const out = [];
   // read afresh each time: repair's gate customizes again in this process after the fix edits
   // the patches, and Bun would hand back the modules as first imported (a query string doesn't help)
