@@ -89,19 +89,33 @@ export function petPath(env = process.env) {
   return path.join(base, "meowcode", "pet.json");
 }
 
+// Text from a file or another session, safe to show: control characters and escape sequences
+// stripped, trimmed, cut to `max` characters with an ellipsis; null when nothing is left.
+export function sanitizeText(raw, max) {
+  const t = strip(raw);
+  if (!t) return null;
+  const chars = [...t];
+  return chars.length <= max ? t : `${chars.slice(0, max - 1).join("")}…`;
+}
+
 // Strips control characters and escape sequences (so a name can never drive the terminal),
 // trims, and returns null when nothing or more than 20 characters are left.
 export function sanitizeName(raw) {
+  const name = strip(raw);
+  if (name === null) return null;
+  const length = [...name].length;
+  return length >= 1 && length <= NAME_MAX ? name : null;
+}
+
+function strip(raw) {
   if (typeof raw !== "string") return null;
-  const name = raw
+  return raw
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "") // CSI
     .replace(/\x1b[\]PX^_][\s\S]*?(?:\x07|\x1b\\|$)/g, "") // OSC, DCS and other strings
     .replace(/\x1b[\s\S]?/g, "")
     .replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  const length = [...name].length;
-  return length >= 1 && length <= NAME_MAX ? name : null;
 }
 
 const num = (v, lo, hi, fallback) => (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : fallback);

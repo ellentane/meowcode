@@ -65,6 +65,18 @@ export function ledges(screen, keepOut = []) {
   return out;
 }
 
+// The rows of the prompt box, kept out: from its top rule (the nearest row above the cursor that is
+// mostly ─) to the bottom of the screen; from the cursor row down when there is no rule.
+export function promptKeepOut(screen, cursorRow) {
+  if (!(cursorRow >= 0) || cursorRow >= screen.height) return [];
+  for (let y = cursorRow - 1; y >= 0 && y >= cursorRow - 12; y--) {
+    let rule = 0;
+    for (let x = 0; x < screen.width; x++) if (screen.at(x, y).char === "─") rule++;
+    if (rule >= screen.width / 2) return [{ y0: y, y1: screen.height - 1 }];
+  }
+  return [{ y0: cursorRow, y1: screen.height - 1 }];
+}
+
 // ---------------------------------------------------------------- drawing
 
 // The cells of a render, placed: [{ x, y, ch, kind: body|face|effect|yarn, sx, sy, glyph }].
@@ -259,7 +271,7 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     if (!sameRows(hashes, rowHashes)) {
       rowHashes = hashes;
       const cursorRow = Number.isInteger(ctx.cursor?.y) ? ctx.cursor.y : -1;
-      platforms = ledges(s, cursorRow >= 0 ? [{ y0: cursorRow, y1: cursorRow }] : []);
+      platforms = ledges(s, promptKeepOut(s, cursorRow));
       if (platforms.length) {
         const lowest = Math.max(...platforms.map((p) => p.y));
         rt.setWorld({ width: screen.width, height: lowest + 1, platforms, props: [], prompt: { x: Number.isInteger(ctx.cursor?.x) ? ctx.cursor.x : screen.width - 14 }, screen: true });
@@ -274,12 +286,19 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
   }
 }
 
+// Whether the last frame has the cat in it: the renderer must not scroll-copy those cells (patch 71
+// ORs this into the frame's overlayActive, as upstream does for its selection highlight).
+export function catOverlay() {
+  return written.length > 0;
+}
+
 // The pointer, from the renderer's handlers (patch 71). True when the cat took the event.
 export function catPointer(kind, col, row) {
   try {
     const rt = peekCatRuntime();
     if (off || !rt) return false;
     if (kind === "down") {
+      grab = null; // a release we never saw ends the last grab
       if (!hitTest(written, col, row)) return false;
       grab = { col, row, moved: false };
       return true;

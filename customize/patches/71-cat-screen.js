@@ -5,6 +5,8 @@
 //     passes) and cell writer (the function that writes a cell's char through
 //     `.setCell(<screen>.cells, `), and gets the frame's cursor and the renderer's scheduleRender
 //     to ask for frames when the cat moves;
+//   - the frame's overlay flag (`overlayActive` in the renderer call) is also set while the cat is
+//     on screen, so a scrolling frame isn't made by copying the last one, cat and all;
 //   - the pointer: handlePointerPress (after its `altScreenActive` check), handlePointerDrag and
 //     handlePointerRelease (first thing) give the event to the cat first; a press on the cat picks
 //     it up, a drag carries it, a release drops or pets it;
@@ -19,7 +21,9 @@ import { ensureImport, fileWith, specifier, escapeRe, AnchorMissing } from "../.
 const MARK = "// meowcode: the cat";
 const SCRIM_RE = /^( *)scrimFrame\(([\w$]+)\.screen, this\.stylePool, ([\w$]+), [\w$]+\); \/\/ meowcode: dialog scrim\n/m;
 const WRITER_RE = /^function ([\w$]+)\(([\w$]+), [\w$]+, [\w$]+, [\w$]+\) \{\n(?:(?!\n\})[\s\S])*?\.setCell\(\2\.cells, /m;
-const importOf = (file) => `import { catFrame, catPointer, catClick } from "${specifier(file, "meow-pet/screen-view.js")}";`;
+const importOf = (file) => `import { catFrame, catPointer, catClick, catOverlay } from "${specifier(file, "meow-pet/screen-view.js")}";`;
+// the frame's overlay flag in the renderer call: `this.renderer({ ..., overlayActive: <x>\n })`
+const OVERLAY_RE = /(this\.renderer\(\{\n(?:[ \t]+[^\n]*\n)*?[ \t]+overlayActive: )([\w$]+)\n/;
 
 const target = (tree) => fileWith(tree, "// meowcode: dialog scrim", "vendor/ink/screen-renderer.js");
 
@@ -40,6 +44,10 @@ function sites(text, file) {
   const [line, indent, frame, cellAt] = scrim;
   const frameLine = `${indent}catFrame(${frame}.screen, this.stylePool, ${cellAt}, ${writer[1]}, { alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender }); ${MARK}\n`;
   const out = [{ at: scrim.index, text: frameLine }];
+  // a frame with the cat in it is not scroll-copied: the copy would shift the cat's cells with it
+  const ov = OVERLAY_RE.exec(text);
+  if (!ov) throw new AnchorMissing(`${file}: the renderer call's overlayActive (this.renderer({ ..., overlayActive: x }))`);
+  out.push({ at: ov.index + ov[1].length + ov[2].length, text: " || catOverlay()" });
 
   const press = method(text, "handlePointerPress", file);
   const guard = /^ *if \(!this\.altScreenActive\) \{\n *return false;\n *\}\n/.exec(text.slice(press.at));
@@ -78,7 +86,7 @@ export default {
     const text = tree.read(file);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: missing ${importOf(file)}`);
     // each insertion is where sites() would put it in the text without them
-    const bare = text.split("\n").filter((l) => !l.endsWith(MARK)).join("\n");
+    const bare = text.split("\n").filter((l) => !l.endsWith(MARK)).join("\n").replace(" || catOverlay()", "");
     for (const s of sites(bare, file)) if (!text.includes(s.text)) throw new AnchorMissing(`${file}: missing ${JSON.stringify(s.text.trim())}`);
     if ((text.match(new RegExp(escapeRe(MARK), "g")) ?? []).length !== 5) throw new AnchorMissing(`${file}: the cat is wired in ${(text.match(new RegExp(escapeRe(MARK), "g")) ?? []).length} places, not 5`);
   },

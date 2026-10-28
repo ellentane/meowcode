@@ -31,7 +31,7 @@ export function createSenseHub() {
     const lower = typeof text === "string" ? text.toLowerCase() : "";
     const named =
       catName && new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(catName)}(?![\\p{L}\\p{N}])`, "u").test(lower) ? catName : null;
-    return { type: "submit", meow: lower.includes("meow"), named };
+    return { type: "submit", meow: /(?<![\p{L}\p{N}])meow+(?![\p{L}\p{N}])/u.test(lower), named };
   }
 
   function push(moment) {

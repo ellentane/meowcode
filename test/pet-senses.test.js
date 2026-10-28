@@ -67,6 +67,13 @@ suite("the sense hub", () => {
     setNameForSenses(null);
     off();
   });
+  test("Review M4: the app's own name is not a meow", () => {
+    const off = subscribe(() => {});
+    emit({ type: "submit", text: "update meowcode please" });
+    emit({ type: "submit", text: "meowww!" });
+    expect(drain().map((m) => m.meow)).toEqual([false, true]);
+    off();
+  });
   test("the moment queue keeps the newest 64", () => {
     const off = subscribe(() => {});
     for (let i = 0; i < 100; i++) emit({ type: "tool", phase: "start", name: `T${i}` });

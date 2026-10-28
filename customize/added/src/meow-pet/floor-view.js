@@ -116,7 +116,7 @@ function Floor() {
   const reducedMotion = usePrefersReducedMotion();
   const focused = useTerminalFocus();
   const theme = useResolvedTheme();
-  const rt = useCatRuntime();
+  const rt = useCatRuntime(!hidden); // with a screen reader there is no cat at all
   const shown = !hidden && !fullscreen && floorRows({ rows, columns }) > 0;
 
   useEffect(() => {
@@ -141,8 +141,9 @@ function Floor() {
     });
   }, [rt, fullscreen, hidden, theme]);
 
-  const render = useCatRender(rt);
-  const trace = useCatTraces(rt);
+  // only a shown floor redraws for the cat (in fullscreen the renderer draws it)
+  const render = useCatRender(shown ? rt : null);
+  const trace = useCatTraces(shown ? rt : null);
   if (!shown || (!render && !trace)) return null;
   const paint = restingPaint(theme);
   const rowsOf = render ? floorCells(render, columns) : traceCells(trace, columns, Date.now());

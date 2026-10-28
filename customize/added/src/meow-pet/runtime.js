@@ -17,7 +17,7 @@ import path from "node:path";
 import { useEffect, useState, useSyncExternalStore } from "../vendor/react/react.js";
 import { defaultHub } from "./senses.js";
 import { createBrain, step as brainStep, setWorld as brainSetWorld, enter as brainEnter, rng } from "./brain.js";
-import { loadPet, savePet, petPath, newInner, elapse, sanitizeName } from "./mood.js";
+import { loadPet, savePet, petPath, newInner, elapse, sanitizeName, sanitizeText } from "./mood.js";
 import { houseDir, createHouse, HEARTBEAT_MS } from "./house.js";
 import { hyprAvailable, liveHypr, neighbors, cellSize, toRow } from "./hypr.js";
 import { catMode, readCatMode } from "./settings.js";
@@ -55,7 +55,7 @@ function readScript(file) {
 function peekPet(file, now) {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    return { ...newInner(now), ...raw };
+    return { ...newInner(now), ...raw, name: sanitizeName(raw?.name) };
   } catch {
     return newInner(now);
   }
@@ -317,7 +317,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
     save(t); // the receiver loads the cat from pet.json
     house.handoff(t, { to: to.id, side, y_px: catPx(), vx: brain.body.vx, behavior });
-    leaveTrace(t, side, to.title);
+    leaveTrace(t, side, sanitizeText(to.title, 40));
   }
 
   function leaveTrace(t, side, title) {
@@ -353,6 +353,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   }
 
   function beat() {
+    beatCancel?.(); // called directly too (/cat come): never two heartbeat loops
     beatCancel = null;
     const t = now();
     const was = mode;
@@ -392,7 +393,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
         wake();
       } else if (!holds && brain) {
         // someone took the cat (through the door, or /cat come in another window)
-        leaveTrace(t, null, house.sessions(t).find((o) => o.id === house.holder(t))?.title);
+        leaveTrace(t, null, sanitizeText(house.sessions(t).find((o) => o.id === house.holder(t))?.title, 40));
       }
       if (brain) senseHouse(t);
       else othersFocused = false;
@@ -508,7 +509,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       let holderTitle = null;
       try {
         const h = house?.holder(t);
-        holderTitle = h ? house.sessions(t).find((s) => s.id === h)?.title ?? null : null;
+        holderTitle = h ? sanitizeText(house.sessions(t).find((s) => s.id === h)?.title, 40) : null;
       } catch {}
       const wasBroken = broken;
       broken = false;
@@ -564,29 +565,65 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
 // ---------------------------------------------------------------- the views' side
 
-let shared; // undefined: not started yet; null: off
+const RETRY_MS = 2000;
 
-// The session's runtime, started on first use and stopped on exit.
+// Holds the session's runtime: started on first use; while the cat is off in /config, asked again
+// at most every two seconds, so turning it on takes effect without a restart. `never`: off for
+// the whole run (MEOWCODE_CAT=off, not a terminal), never asked again.
+export function runtimeSlot(start, now = Date.now, { never = false } = {}) {
+  let rt = null;
+  let askedAt = -Infinity;
+  return {
+    get() {
+      if (rt) return rt;
+      if (never && askedAt > -Infinity) return null;
+      if (now() - askedAt < RETRY_MS) return null;
+      askedAt = now();
+      try {
+        rt = start() ?? null;
+      } catch {
+        rt = null;
+      }
+      return rt;
+    },
+  };
+}
+
+const slot = runtimeSlot(
+  () => {
+    const rt = startCat({ interactive: Boolean(process.stdout.isTTY) });
+    if (rt) process.once("exit", () => rt.stop());
+    return rt;
+  },
+  Date.now,
+  { never: process.env.MEOWCODE_CAT === "off" || !process.stdout.isTTY },
+);
+
+// The session's runtime, or null while the cat is off.
 export function getCatRuntime() {
-  if (shared === undefined) {
-    shared = null;
-    try {
-      shared = startCat({ interactive: Boolean(process.stdout.isTTY) });
-      if (shared) process.once("exit", () => shared?.stop());
-    } catch {
-      shared = null;
-    }
-  }
-  return shared;
+  return slot.get();
 }
 
 // The runtime once the view has drawn its first frame (the cat never delays startup).
-export function useCatRuntime() {
+// enabled: false (a screen reader) never starts it. While it is off in /config, the view asks again
+// every few seconds, so the /config row takes effect without a restart.
+export function useCatRuntime(enabled = true) {
   const [rt, setRt] = useState(null);
   useEffect(() => {
-    setRt(getCatRuntime());
-  }, []);
-  return rt;
+    if (!enabled || rt) return undefined;
+    const ask = () => {
+      const got = getCatRuntime();
+      if (got) setRt(got);
+      return got;
+    };
+    if (ask()) return undefined;
+    const h = setInterval(() => {
+      if (ask()) clearInterval(h);
+    }, 5000);
+    h.unref?.();
+    return () => clearInterval(h);
+  }, [enabled, rt]);
+  return enabled ? rt : null;
 }
 
 const noSubscribe = () => () => {};

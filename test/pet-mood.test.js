@@ -8,7 +8,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/mood.js`);
 const suite = present ? describe : describe.skip;
-const { newInner, applyMoment, elapse, petPath, loadPet, savePet, sanitizeName } = present
+const { newInner, applyMoment, elapse, petPath, loadPet, savePet, sanitizeName, sanitizeText } = present
   ? await import(`${SRC}/meow-pet/mood.js`)
   : {};
 
@@ -146,6 +146,11 @@ suite("sanitizeName", () => {
   test("strips control characters and escape sequences", () => {
     expect(sanitizeName("\x1b[31mevil\x1b[0m")).toBe("evil");
     expect(sanitizeName("a\x07b\x9bc\u202ed")).toBe("abcd");
+  });
+  test("Review M6: any text shown in /cat is cleaned and cut to length", () => {
+    expect(sanitizeText("\x1b]0;x\x07my-project\n", 40)).toBe("my-project");
+    expect(sanitizeText("a".repeat(60), 40)).toBe("a".repeat(39) + "…");
+    expect(sanitizeText(undefined, 40)).toBe(null);
   });
   test("refuses empty and over-long names", () => {
     expect(sanitizeName("")).toBe(null);

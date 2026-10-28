@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/runtime.js`);
 const suite = present ? describe : describe.skip;
-const { startCat } = present ? await import(`${SRC}/meow-pet/runtime.js`) : {};
+const { startCat, runtimeSlot } = present ? await import(`${SRC}/meow-pet/runtime.js`) : {};
 const { catMode } = present ? await import(`${SRC}/meow-pet/settings.js`) : {};
 const { emit, subscribe, createSenseHub } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
 
@@ -237,6 +237,22 @@ suite("startCat", () => {
     const gaps = at.slice(1).map((t, i) => t - at[i]);
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(250);
   });
+  test("Review I2: /cat come doesn't add heartbeats", () => {
+    const clock = fakeTime();
+    const run = tmp("meow-run-");
+    start({ env: envFor(run), config: {}, hub: createSenseHub(), ...clock });
+    clock.advance(500);
+    const hubB = createSenseHub();
+    const b = start({ env: envFor(run), config: {}, hub: hubB, ...clock });
+    hubB.feed({ type: "focus", focused: false });
+    clock.advance(500);
+    b.interact("come"); // through the door: b takes it
+    b.interact("come");
+    clock.delays.length = 0;
+    clock.advance(20_000);
+    // two sessions, a beat every 2 s each
+    expect(clock.delays.filter((d) => d === 2000).length).toBeLessThanOrEqual(22);
+  });
   test("coming back after ten minutes away: it greets you", () => {
     const clock = fakeTime();
     const rt = start({ env: envFor(), config: {}, ...clock });
@@ -255,5 +271,29 @@ suite("startCat", () => {
     const rt = start({ env, config: {}, ...clock });
     clock.advance(500);
     expect(rt.status().inner.energy).toBeCloseTo(1, 3);
+  });
+});
+
+suite("the session's runtime", () => {
+  test("Review I3: a cat that was off in /config starts once it is turned on", () => {
+    let t = 0, on = false, starts = 0;
+    const slot = runtimeSlot(() => (starts++, on ? { id: "rt" } : null), () => t);
+    expect(slot.get()).toBe(null);
+    t = 500;
+    expect(slot.get()).toBe(null);
+    expect(starts).toBe(1); // asked again only after a while
+    on = true;
+    t = 2500;
+    expect(slot.get()).toEqual({ id: "rt" });
+    t = 9000;
+    expect(slot.get()).toEqual({ id: "rt" });
+    expect(starts).toBe(2);
+  });
+  test("off for this run (MEOWCODE_CAT=off, not a terminal) is never asked again", () => {
+    let starts = 0;
+    const slot = runtimeSlot(() => (starts++, null), () => 0, { never: true });
+    slot.get();
+    slot.get();
+    expect(starts).toBe(1);
   });
 });

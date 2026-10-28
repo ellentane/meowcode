@@ -7,7 +7,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/screen-view.js`);
 const suite = present ? describe : describe.skip;
-const { ledges, catCells, paintCat, eraseCat, hitTest, catClickKind } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
+const { ledges, catCells, paintCat, eraseCat, hitTest, catClickKind, promptKeepOut, catPointer, setScreenRuntime } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
 const { rng } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { petSprite } = present ? await import(`${SRC}/meow-pet/sprites.js`) : {};
 const quadrant = (pose, facing) => petSprite(pose, facing, "quadrant");
@@ -73,6 +73,21 @@ suite("ledges", () => {
   });
 });
 
+suite("the prompt box", () => {
+  test("Review I1: the rows from the prompt box's top rule down are kept out", () => {
+    const rule = "─".repeat(40);
+    const s = screenFrom(["", "", "", "  hello world, this is text  ", "", "", "", rule, "❯ a", "  b", "  c", "  longer line of text here", rule], 40, 13);
+    expect(promptKeepOut(s, 8)).toEqual([{ y0: 7, y1: 12 }]);
+    const all = ledges(s, promptKeepOut(s, 8));
+    expect(all.map((l) => l.y)).toEqual([2, 6]);
+  });
+  test("no rule above the cursor: from the cursor row down", () => {
+    const s = screenFrom(["", "", "", "text text text text", "❯ x"], 40, 5);
+    expect(promptKeepOut(s, 4)).toEqual([{ y0: 4, y1: 4 }]);
+    expect(promptKeepOut(s, -1)).toEqual([]);
+  });
+});
+
 suite("drawing", () => {
   test("the cat's cells sit at its place, its feet on row y", () => {
     const cells = catCells(render(), quadrant);
@@ -127,6 +142,15 @@ suite("drawing", () => {
 });
 
 suite("the mouse", () => {
+  test("Review M2: a press that misses the cat forgets an old grab, so a drag-select is not swallowed", () => {
+    const calls = [];
+    setScreenRuntime({ interact: (...x) => calls.push(x) });
+    expect(catPointer("down", 3, 3)).toBe(false);
+    expect(catPointer("move", 10, 3)).toBe(false);
+    expect(catPointer("up", 10, 3)).toBe(false);
+    expect(calls).toEqual([]);
+    setScreenRuntime(null);
+  });
   test("a click on the cat pets it; on the yarn knocks it along; on blank space it is a spot; on text nothing", () => {
     const s = screenFrom(["", "", "", "  hello world, this is text  "]);
     const r = render({ props: [{ kind: "yarn", x: 20, y: 2 }] });
@@ -161,7 +185,10 @@ function setScreenCell(screen, x2, y2, cell) {
 }
 class Ink {
   onRender() {
-    let renderedFrame = this.renderer({});
+    let renderedFrame = this.renderer({
+      prevFrameContaminated: frameContaminated,
+      overlayActive: H
+    });
     scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim
     if (renderedFrame.layoutShifted || frameContaminated) {
       renderedFrame.screen.damage = full;
@@ -207,7 +234,12 @@ describe("patch 71: cat screen", () => {
     await patch71.apply(t);
     const s = t.read("vendor/ink/screen-renderer.js");
     expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
-    expect(s).toContain('import { catFrame, catPointer, catClick } from "../../meow-pet/screen-view.js";');
+    expect(s).toContain('import { catFrame, catPointer, catClick, catOverlay } from "../../meow-pet/screen-view.js";');
+  });
+  test("Review C1: while the cat is on screen the renderer treats the frame as overlaid (no scroll blit of old cat cells)", async () => {
+    const t = rtree();
+    await patch71.apply(t);
+    expect(t.read("vendor/ink/screen-renderer.js")).toContain("      overlayActive: H || catOverlay()\n");
   });
   test("the pointer handlers and the click dispatch ask the cat first", async () => {
     const t = rtree();
