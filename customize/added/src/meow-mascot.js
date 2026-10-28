@@ -98,7 +98,9 @@ function sextant(bits) {
 //   feet: "both", "left", "right" (which paws are on the ground)
 //   arms: "down", "up" (both raised beside the ears), "one-up" (right paw)
 //   nose: a one-pixel muzzle bump on the right edge (nearly side-on)
-function drawCat({ l = 2, r = 15, ears = 2, tail = null, feet = "both", arms = "down", nose = false }) {
+//   crouch: the body one pixel lower and the ears flatter (pounce, loaf, sleep)
+//   curl: no feet; the tail wraps along the bottom (loaf, sleep)
+function drawCat({ l = 2, r = 15, ears = 2, tail = null, feet = "both", arms = "down", nose = false, crouch = false, curl = false }) {
   const px = Array.from({ length: PX_H }, () => Array(PX_W).fill(false));
   const on = (x, y) => {
     if (x >= 0 && x < PX_W && y >= 0 && y < PX_H) px[y][x] = true;
@@ -106,14 +108,22 @@ function drawCat({ l = 2, r = 15, ears = 2, tail = null, feet = "both", arms = "
   const span = (a, b, y) => {
     for (let x = a; x <= b; x++) on(x, y);
   };
-  for (let y = 3; y <= 6; y++) span(l, r, y); // head and body
-  span(l + 1, r - 1, 7); // rounded bottom
+  const d = crouch ? 1 : 0;
+  for (let y = 3 + d; y <= 6 + d; y++) span(l, r, y); // head and body
+  span(l + 1, r - 1, 7 + d); // rounded bottom
   // Ears: triangles on the head corners, outer edge straight up.
-  for (let y = 0; y <= 2; y++) {
+  // (crouched, they start a row lower and lose their tip into the head)
+  for (let y = d; y <= 2 + d; y++) {
     if (ears === 2) {
-      span(l, l + y, y);
-      span(r - y, r, y);
-    } else span(l + 1, l + 1 + y, y);
+      span(l, l + y - d, y);
+      span(r - y + d, r, y);
+    } else span(l + 1, l + 1 + y - d, y);
+  }
+  if (curl) {
+    // the tail comes round the right side and along the bottom
+    [[r + 1, 5 + d], [r + 1, 6 + d], [r, 8]].forEach(([x, y]) => on(x, y));
+    span(l + 1, r - 1, 8);
+    return px;
   }
   if (feet !== "right") span(l + 2, l + 4, 8);
   if (feet !== "left") span(r - 4, r - 2, 8);
@@ -155,6 +165,17 @@ const FRONT = { l: 2, r: 15 };
 function sextantCells(spec) {
   const full = { ...FRONT, ...spec };
   return cellsFromPixels(drawCat(full), full);
+}
+
+// The pet's poses (meow-pet/sprites.js) draw through this: `spec` is drawCat's options plus
+// `face`; `mirror` turns the cat to face left and `flip` turns it upside down.
+export function catPixels(spec, { mirror = false, flip = false } = {}) {
+  const full = { ...FRONT, ...spec };
+  let px = drawCat(full);
+  if (flip) px = px.reverse();
+  if (!mirror) return cellsFromPixels(px, full);
+  px = px.map((row) => row.reverse());
+  return cellsFromPixels(px, { ...full, l: PX_W - 1 - full.r, r: PX_W - 1 - full.l }, true);
 }
 
 // Turn frames, facing right. The left ones are mirror images.
@@ -227,6 +248,11 @@ function parseRow(row) {
     else cells.push({ ch, face });
   }
   return cells;
+}
+
+// Quadrant rows in the `{...}` notation -> cells; `mirror` turns the cat to face left.
+export function catRows(rows, { mirror = false } = {}) {
+  return (mirror ? rows.map(mirrorRow) : rows).map(parseRow);
 }
 
 // ------------------------------------------------------------------ poses
