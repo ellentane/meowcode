@@ -53,7 +53,13 @@ and sleeps when nothing happens. While you type it only does calm things and wat
 your prompt saying its name or "meow" brings it over. It has a mood, energy and a bond with you
 that carry across sessions in `meowcode/pet.json` under the config directory; nothing it feels
 goes down because you were away. There is one cat for the machine: with several sessions open,
-one of them holds it (`$XDG_RUNTIME_DIR/meowcode/house/`).
+one of them holds it (`$XDG_RUNTIME_DIR/meowcode/house/`). On Hyprland, windows side by side on
+a workspace are joined: the cat walks off one window's edge and comes in at the same height in the
+next, and a session that needs you (a permission question) pulls it over to sit by that prompt
+with `?`. The window it left shows paw prints toward that edge and where it went for a minute.
+Focus a window it can't walk to (another workspace, or no Hyprland) for a few seconds and it comes
+in through the door; `/cat come` calls it from either. Each session finds its window by setting
+its terminal title to a token for a moment.
 
 `/cat` says how it is; `/cat pet`, `play` (a yarn ball), `treat`, `name <name>`, `nap`, `wake`,
 `come` (to this window), `off` and `on` (this window only). `/config` has a "Cat" row: off, calm
