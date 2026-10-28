@@ -80,7 +80,7 @@ suite("startCat", () => {
     expect(startCat({ env: {}, interactive: false, config: {} })).toBe(null);
     expect(startCat({ env: {}, interactive: true, config: { meowCat: "off" } })).toBe(null);
   });
-  test("ticks 10 Hz moving, 3 Hz resting, only heartbeats while unfocused", () => {
+  test("ticks 5 Hz moving (a tick per frame), 3 Hz resting, only heartbeats while unfocused", () => {
     const clock = fakeTime();
     const env = envFor();
     start({ env, config: {}, ...clock });
@@ -88,7 +88,9 @@ suite("startCat", () => {
     expect(clock.delays).toContain(333);
     emit({ type: "status", status: "working", blockedOn: null });
     clock.advance(8000);
-    expect(clock.delays).toContain(100);
+    expect(clock.delays).toContain(200);
+    // 100 ms only as the answer to an event (a poke), never as the moving rate
+    expect(clock.delays.filter((d) => d === 100).length).toBeLessThan(5);
     emit({ type: "focus", focused: false });
     clock.advance(500);
     clock.delays.length = 0;
@@ -97,7 +99,7 @@ suite("startCat", () => {
     expect(clock.delays.every((d) => d === 2000)).toBe(true);
     emit({ type: "focus", focused: true });
     clock.advance(1000);
-    expect(clock.delays.some((d) => d === 100 || d === 333)).toBe(true);
+    expect(clock.delays.some((d) => d === 100 || d === 200 || d === 333)).toBe(true);
   });
   test("one window holds the cat; the other renders nothing but keeps beating", () => {
     const clock = fakeTime();
@@ -194,6 +196,17 @@ suite("startCat", () => {
     clock.advance(2500);
     expect(rt.render()).not.toBe(null);
     expect(rt.status().mode).toBe("lively");
+  });
+  test("a sleeping cat ticks at the resting rate though its z fades", () => {
+    const clock = fakeTime();
+    const rt = start({ env: envFor(), config: {}, ...clock });
+    clock.advance(500);
+    rt.interact("nap");
+    clock.advance(5000);
+    expect(rt.status().behavior).toBe("sleep");
+    clock.delays.length = 0;
+    clock.advance(10_000);
+    expect(clock.delays.filter((d) => d !== 2000).every((d) => d === 333)).toBe(true);
   });
   test("a fading effect doesn't redraw the view every tick", () => {
     const clock = fakeTime();

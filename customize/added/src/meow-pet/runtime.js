@@ -2,8 +2,9 @@
 // from. Created lazily by the first view that mounts (never at import), only in interactive
 // sessions with the cat on.
 //
-// Ticks: 10 a second while the cat moves, 3 at rest, none while the window is unfocused or the cat
-// is elsewhere (then only the 2 s heartbeat runs). A moment from the senses brings the next tick
+// Ticks: 5 a second while the cat moves (one per frame: the views redraw for it at most every
+// 200 ms, each redraw being a whole Ink frame), 3 at rest, none while the window is unfocused or
+// the cat is elsewhere (then only the 2 s heartbeat runs). A moment from the senses brings the next tick
 // forward so reactions don't wait for a resting tick. Only the session holding the cat runs the
 // brain and writes pet.json (every 60 s, on exit). Anything that throws hides the cat for the rest
 // of the session, writes one line to meowcode/cat.log and never reaches the caller.
@@ -20,8 +21,9 @@ import { loadPet, savePet, petPath, newInner, elapse, sanitizeName } from "./moo
 import { houseDir, createHouse, HEARTBEAT_MS } from "./house.js";
 import { catMode, readCatMode } from "./settings.js";
 
-const MOVING_MS = 100;
 const FRAME_MS = 200; // the views redraw for the cat at most this often: each redraw is a whole Ink frame
+const MOVING_MS = FRAME_MS; // a tick per frame while it moves; more would only be thrown away
+const POKE_MS = 100; // how soon a moment from the senses is answered
 const RESTING_MS = 333;
 const SAVE_MS = 60_000;
 const AWAY_MS = 10 * 60 * 1000;
@@ -167,7 +169,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   // brings the next tick forward (a moment came in) or starts ticking again
   function wake() {
     if (!brain || !focused || hidden || dead || stopped) return;
-    if (!tickCancel || tickAt - now() > MOVING_MS) scheduleTick(MOVING_MS);
+    if (!tickCancel || tickAt - now() > POKE_MS) scheduleTick(POKE_MS);
   }
 
   function tick() {
@@ -195,7 +197,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
     if (t - lastSave >= SAVE_MS) save(t);
     const b = brain.body;
-    const moving = b.vx !== 0 || !b.grounded || brain.effects.length > 0 || Boolean(brain.yarn) || key !== renderKey;
+    // a fading effect is fine at the resting rate; a change held back by the frame cap is not
+    const moving = b.vx !== 0 || !b.grounded || Boolean(brain.yarn?.vx) || key !== renderKey;
     scheduleTick(moving ? MOVING_MS : RESTING_MS);
   }
   const guardedTick = guard(tick);
