@@ -17,7 +17,8 @@ import path from "node:path";
 const POLLS = 5;
 const POLL_MS = 100;
 const NEAR_CELLS = 2; // edges this close (in cells) touch
-const EVENTS = new Set(["movewindow", "openwindow", "closewindow", "activewindow", "workspace", "windowtitle", "focusedmon"]);
+// what changes where windows are (focus and title changes, many a second on a busy desktop, don't)
+const EVENTS = new Set(["movewindow", "openwindow", "closewindow", "workspace", "focusedmon"]);
 
 export const hyprAvailable = (env = process.env) => Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
 

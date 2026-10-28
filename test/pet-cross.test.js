@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 // two sessions on one machine: a in the left window, b in the right one (or none with hypr: false)
-function pair({ hypr = true, clients = fixture, focus = "a" } = {}) {
+function pair({ hypr = true, clients = fixture, focus = "a", mode = "lively", known = true } = {}) {
   const clock = fakeTime();
   const env = { XDG_RUNTIME_DIR: tmp("cross-run-"), CLAUDE_CONFIG_DIR: tmp("cross-cfg-") };
   const make = (i) => {
@@ -56,7 +56,7 @@ function pair({ hypr = true, clients = fixture, focus = "a" } = {}) {
     const rt = startCat({
       env,
       interactive: true,
-      config: { meowCat: "lively" },
+      config: { meowCat: mode },
       seed: 1,
       hub,
       hypr: hypr ? { window: () => clients[i], clients: () => clients } : null,
@@ -70,8 +70,8 @@ function pair({ hypr = true, clients = fixture, focus = "a" } = {}) {
   const a = make(0);
   clock.advance(100);
   const b = make(1);
-  a.hub.feed({ type: "focus", focused: focus === "a" });
-  b.hub.feed({ type: "focus", focused: focus === "b" });
+  a.hub.feed({ type: "focus", focused: focus === "a" || focus === "both", known });
+  b.hub.feed({ type: "focus", focused: focus === "b" || focus === "both", known });
   clock.advance(2100);
   return { a, b, clock, env };
 }
@@ -142,6 +142,46 @@ suite("through the door", () => {
     // a still has it, or it walked over: never both, never through the door
     expect(a.rt.status().holding !== b.rt.status().holding).toBe(true);
     if (b.rt.status().holding) expect(a.rt.traces()).toMatchObject({ side: "right" });
+  });
+});
+
+suite("final review", () => {
+  test("C1: sessions that never learned their focus never fight over the cat", () => {
+    const { a, b, clock, env } = pair({ hypr: false, focus: "both", known: false });
+    const cat = path.join(env.XDG_RUNTIME_DIR, "meowcode", "house", "cat.json");
+    const holders = new Set();
+    for (let i = 0; i < 40; i++) {
+      clock.advance(250);
+      expect(a.rt.status().holding && b.rt.status().holding).toBe(false);
+      holders.add(JSON.parse(fs.readFileSync(cat, "utf8")).holder);
+    }
+    expect(holders.size).toBe(1);
+  });
+  test("I2: the cat comes through the door with everything it felt a moment ago", () => {
+    const { a, b, clock } = pair({ hypr: false });
+    for (let i = 0; i < 5; i++) a.rt.interact("pet");
+    clock.advance(1000);
+    a.hub.feed({ type: "focus", focused: false });
+    b.hub.feed({ type: "focus", focused: true });
+    clock.advance(8000);
+    expect(b.rt.status().holding).toBe(true);
+    expect(b.rt.status().inner.counts.pets).toBe(5);
+    expect(b.rt.status().inner.bond).toBeCloseTo(0.05, 5);
+  });
+  test("I1: a neighbor the cat won't walk to (calm mode) still gets it through the door", () => {
+    const { a, b, clock } = pair({ mode: "calm" });
+    a.hub.feed({ type: "focus", focused: false });
+    b.hub.feed({ type: "focus", focused: true });
+    clock.advance(20_000);
+    expect(b.rt.status().holding).toBe(true);
+  });
+  test("I1: a hidden holder (/cat off) lets the cat go to the window you look at", () => {
+    const { a, b, clock } = pair();
+    a.rt.interact("off");
+    a.hub.feed({ type: "focus", focused: false });
+    b.hub.feed({ type: "focus", focused: true });
+    clock.advance(20_000);
+    expect(b.rt.status().holding).toBe(true);
   });
 });
 

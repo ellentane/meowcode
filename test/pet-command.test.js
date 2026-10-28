@@ -16,7 +16,7 @@ function fakeRuntime({ holding = true, holderTitle = null, behavior = "sit", inn
     interact(action, args) {
       calls.push([action, args]);
       if (action === "name") return holding && Boolean(args?.name);
-      if (["off", "on"].includes(action)) return true;
+      if (["off", "on", "come"].includes(action)) return true;
       return holding;
     },
     status: () => ({ holding, holderTitle, behavior, inner: inner ?? newInner(0), mode: "adaptive", hidden, dead: false, broken }),
@@ -51,11 +51,15 @@ suite("/cat", () => {
   });
   test("pet, play, treat, nap, wake, come, off and on reach the runtime", () => {
     for (const action of ["pet", "play", "treat", "nap", "wake", "come", "off", "on"]) {
-      const rt = fakeRuntime();
+      const rt = fakeRuntime({ holding: action !== "come" }); // come: only from a window without the cat
       const out = catCommandText([action], rt, newInner(0));
       expect(rt.calls.at(-1)?.[0]).toBe(action);
       expect(out.length).toBeGreaterThan(0);
     }
+  });
+  test("/cat come where the cat already is says so; elsewhere it is on its way", () => {
+    expect(catCommandText(["come"], fakeRuntime(), newInner(0))).toMatch(/right here/);
+    expect(catCommandText(["come"], fakeRuntime({ holding: false }), newInner(0))).toMatch(/on its way/);
   });
   test("a damaged memory file is mentioned once", () => {
     const out = catCommandText([], fakeRuntime({ broken: true }), newInner(0));

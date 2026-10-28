@@ -109,6 +109,11 @@ suite("exits", () => {
     expect(b.exited).toBeUndefined();
     expect(b).toMatchObject({ y: 3, grounded: true });
   });
+  test("Review I3: a world change doesn't pull a cat back from an open side", () => {
+    const b = clampIntoWorld({ x: 75, y: 3, vx: 5, vy: 0, facing: "right", grounded: true }, open);
+    expect(b.x).toBe(75);
+    expect(clampIntoWorld({ x: 75, y: 3, vx: 5, vy: 0, facing: "right", grounded: true }, floor).x).toBe(71);
+  });
   test("an edge with no neighbor is a wall", () => {
     let b = { x: 10, y: 3, vx: 0, vy: 0, facing: "left", grounded: true };
     for (let i = 0; i < 40; i++) b = stepBody(b, 0.1, open, { walk: -1, run: false, jump: 0 });

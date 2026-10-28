@@ -201,6 +201,22 @@ export function createHouse({ dir, id, now }) {
         return true;
       }));
     },
+    // Asks the holder for the cat (the window you look at): it saves and hands it over through the
+    // door at its next beat. cat.json keeps the request until a handoff replaces it.
+    want(t) {
+      return Boolean(withLock(() => {
+        const cat = readJson(catFile);
+        if (!cat?.holder || cat.holder === id) return false;
+        writeJson(catFile, { ...cat, wanted: { id, at: t } });
+        return true;
+      }));
+    },
+    // A request for the cat from another live session, or null.
+    wanted(t) {
+      const w = readJson(catFile)?.wanted;
+      if (!w || w.id === id || !sessions(t).some((s) => s.id === w.id)) return null;
+      return w;
+    },
     // The handoff waiting for this session, once: its `side` is the edge the cat comes in by.
     takeHandoff(t) {
       const cat = readJson(catFile);

@@ -14,7 +14,7 @@ import { Box2 as Box, Text, useIsScreenReaderEnabled, useIsFullscreen } from "..
 import { useResolvedTheme } from "../ui/theme/theme-provider.js";
 import { usePrefersReducedMotion } from "../ui/hooks/flags/reduced-motion.js";
 import { useTerminalSize } from "../ui/hooks/terminal/use-terminal-size.js";
-import { useTerminalFocus } from "../ui/hooks/terminal/terminal-focus-clock.js";
+import { useTerminalFocus, useTerminalFocusState } from "../ui/hooks/terminal/terminal-focus-clock.js";
 import { detectMascotStyle, restingPaint, MASCOT_WIDTH, MASCOT_HEIGHT } from "../meow-mascot.js";
 import { petSprite } from "./sprites.js";
 import { emit } from "./senses.js";
@@ -70,6 +70,8 @@ export function floorCells(render, columns, style = STYLE) {
 
 const TRACE_MS = 60_000;
 const PRINTS = 6;
+// display width of one character: 2 for East Asian wide and emoji, else 1
+const wide = (ch) => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(ch) || ch.codePointAt(0) >= 0x1f300;
 
 // The floor after the cat left this window (trace: { side, at, title, name }, from the runtime):
 // paw prints fading toward the edge it left by and, dim at that edge, where it went. Same rows of
@@ -82,10 +84,17 @@ export function traceCells(trace, columns, now) {
     const x = trace.side === "right" ? columns - 2 - i * 4 : 1 + i * 4;
     if (x >= 0 && x < columns) rows[FLOOR_ROWS - 1][x] = { ch: "·", kind: "trace", color: "subtle" };
   }
-  const label = [...`${trace.name ?? "The cat"} → ${trace.title ?? "another window"}`].slice(0, Math.max(0, columns - 2));
+  // the label as cells, a wide character taking its cell and an empty one after it
+  const label = [];
+  for (const ch of `${trace.name ?? "The cat"} → ${trace.title ?? "another window"}`) {
+    const w = wide(ch) ? 2 : 1;
+    if (label.length + w > columns - 2) break;
+    label.push({ ch, kind: "trace", color: "subtle" });
+    if (w === 2) label.push({ ch: "", kind: "trace", color: "subtle" });
+  }
   const start = trace.side === "right" ? columns - 1 - label.length : 1;
-  label.forEach((ch, i) => {
-    rows[FLOOR_ROWS - 2][start + i] = { ch, kind: "trace", color: "subtle" };
+  label.forEach((cell, i) => {
+    rows[FLOOR_ROWS - 2][start + i] = cell;
   });
   return rows;
 }
@@ -115,13 +124,14 @@ function Floor() {
   const { columns, rows } = useTerminalSize();
   const reducedMotion = usePrefersReducedMotion();
   const focused = useTerminalFocus();
+  const focusState = useTerminalFocusState(); // "unknown" until the terminal reports focus
   const theme = useResolvedTheme();
   const rt = useCatRuntime(!hidden); // with a screen reader there is no cat at all
   const shown = !hidden && !fullscreen && floorRows({ rows, columns }) > 0;
 
   useEffect(() => {
-    if (focused !== undefined) emit({ type: "focus", focused: focused !== false });
-  }, [focused]);
+    if (focused !== undefined) emit({ type: "focus", focused: focused !== false, known: focusState !== "unknown" });
+  }, [focused, focusState]);
   useEffect(() => {
     rt?.setScreen({ columns, rows, renderer: fullscreen ? "fullscreen" : "default", reducedMotion: Boolean(reducedMotion) });
     if (shown) rt?.setWorld(floorWorld(columns));

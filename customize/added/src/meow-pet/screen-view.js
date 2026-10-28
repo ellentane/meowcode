@@ -99,10 +99,11 @@ export function catCells(render, sprite) {
 const inside = (s, x, y) => x >= 0 && y >= 0 && x < s.width && y < s.height;
 const isCat = (c) => c.kind === "body" || c.kind === "face";
 
-// Draws `cells` where the screen is blank; the cat itself only if every cell of it is blank.
+// Draws `cells` where the screen is blank; the cat itself only if every cell of it on the screen is
+// blank (part of it may be off the screen, walking out).
 // look: { styleOf(cell) -> styleId }. -> what was written: [{ x, y, char, kind, styleId }]
 export function paintCat(screen, cells, look) {
-  if (!cells.filter(isCat).every((c) => inside(screen, c.x, c.y) && screen.blank(c.x, c.y))) return [];
+  if (!cells.filter(isCat).every((c) => !inside(screen, c.x, c.y) || screen.blank(c.x, c.y))) return [];
   const written = [];
   // props behind the cat, the cat, then effects in front
   const order = [...cells.filter((c) => !isCat(c) && c.kind !== "effect"), ...cells.filter(isCat), ...cells.filter((c) => c.kind === "effect")];

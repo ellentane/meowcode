@@ -35,7 +35,8 @@ export function platformBelow(world, x, y) {
 // Puts a body back inside the world after the world changed (a resize, a ledge that scrolled away).
 export function clampIntoWorld(body, world) {
   const b = { ...body };
-  b.x = Math.min(Math.max(b.x, 0), maxX(world));
+  // an open side lets it stand part way out (it is walking through)
+  b.x = Math.min(Math.max(b.x, world.exits?.left ? -CAT_W + 1 : 0), world.exits?.right ? world.width - 1 : maxX(world));
   if (b.y < CAT_H - 1) {
     b.y = CAT_H - 1;
     if (b.vy < 0) b.vy = 0;

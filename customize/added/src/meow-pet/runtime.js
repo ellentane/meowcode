@@ -31,6 +31,7 @@ const AWAY_MS = 10 * 60 * 1000;
 const DEFAULT_WORLD = { width: 80, height: 4, platforms: [{ x0: 0, x1: 79, y: 3 }], props: [] };
 const MOMENTS = new Set(["tool", "turn", "submit", "interact", "returned", "house"]);
 const DOOR_MS = 3000; // focus held this long brings the cat through the door
+const WALK_GRACE_MS = 12_000; // a window the cat could walk to asks through the door after this
 const TRACE_MS = 60_000; // paw prints in the window it left
 const CALL_MS = 15_000; // /cat come in a neighbor: how long the call pulls
 const FLOOR_FROM_BOTTOM = 7; // the floor band's feet row, counted from the terminal's last row
@@ -91,6 +92,10 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let world = DEFAULT_WORLD; // the view's, with exits where a neighbor window has a session
   let trace = null; // { side, at, title, name } after the cat left this window
   let focusSince = started; // focused since when (null: not focused)
+  let focusKnown = false; // the terminal reports focus (else `focused` is only upstream's guess)
+  let wantedAt = -Infinity; // when this session last asked for the cat
+  let lostAt = -Infinity; // when the cat last left this session
+  let unwatch = null; // the house folder watch
   let calledAt = null; // /cat come in a window the holder can walk to
   let houseNews = ""; // the last house moment told to the brain
   let othersFocused = false;
@@ -130,6 +135,10 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     render = null;
     tickCancel?.();
     beatCancel?.();
+    try {
+      hypr?.stop?.();
+      unwatch?.();
+    } catch {}
     for (const c of timers) c();
     try {
       unlisten();
@@ -321,6 +330,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   }
 
   function leaveTrace(t, side, title) {
+    lostAt = t;
     trace = { side, at: t, title: title ?? null, name: brain?.inner?.name ?? null };
     brain = null;
     render = null;
@@ -370,33 +380,55 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
         house?.leave(t);
         notify();
       }
+      // off in /config: no geometry either (comes back with a restart or the next start)
+      hypr?.stop?.();
+      hypr = null;
       beatCancel = schedule(guardedBeat, HEARTBEAT_MS);
       return;
     }
     if (house) {
       const before = house.sessions(t).find((o) => o.id === house.holder(t)) ?? null;
       house.beat(t, info());
-      let holds = house.holds(t);
-      if (!holds && focused && focusSince !== null && t - focusSince >= DOOR_MS) {
-        // focused here for a while: the cat comes through the door, unless it can walk here
+      const holds = house.holds(t);
+      if (!holds && focused && focusKnown && focusSince !== null && t - focusSince >= DOOR_MS && t - wantedAt >= DOOR_MS) {
+        // looked at for a while: ask for the cat through the door, unless it can walk here (then
+        // only if it hasn't come after a while: calm, hidden, or the holder can't see this window)
+        // a window waiting for you keeps it
         const holder = house.sessions(t).find((o) => o.id === house.holder(t));
         const walkable = holder && Object.values(sides(t, [holder])).some(Boolean);
-        if (holder && !walkable) {
-          house.claim(t, { force: true });
-          holds = house.holds(t);
+        const since = Math.max(focusSince, lostAt, calledAt ?? -Infinity);
+        if (holder && !holder.waiting && (!walkable || t - since >= WALK_GRACE_MS)) {
+          wantedAt = t;
+          house.want(t);
         }
       }
-      if (holds && !brain) {
+      if (holds && brain) {
+        // another window asked for the cat: unless this one is where you are looking, save and hand it over
+        const w = house.wanted(t);
+        const mineNow = focused && focusKnown && focusSince !== null && focusSince > (w?.at ?? Infinity);
+        if (w && !mineNow && !info().waiting) {
+          save(t);
+          const to = house.sessions(t).find((o) => o.id === w.id);
+          house.handoff(t, { to: w.id, side: null, y_px: catPx(), vx: 0, behavior });
+          leaveTrace(t, null, sanitizeText(to?.title, 40));
+        }
+      }
+      if (holds && !brain && house.holds(t)) {
+        const h = house.takeHandoff(t);
+        const from = h?.from ? house.sessions(t).find((o) => o.id === h.from) : before && before.id !== id ? before : null;
         hold(t);
-        arrive(t, house.takeHandoff(t), before && before.id !== id ? before : null);
+        arrive(t, h, from);
         trace = null;
+        calledAt = null;
         wake();
       } else if (!holds && brain) {
         // someone took the cat (through the door, or /cat come in another window)
         leaveTrace(t, null, sanitizeText(house.sessions(t).find((o) => o.id === house.holder(t))?.title, 40));
       }
-      if (brain) senseHouse(t);
-      else othersFocused = false;
+      if (brain) {
+        senseHouse(t);
+        wake(); // a window you look at elsewhere keeps it going here
+      } else othersFocused = false;
     } else if (!brain) {
       hold(t);
       wake();
@@ -414,6 +446,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const t = now();
       if (event.type === "typing" || event.type === "submit") lastActive = t;
       if (event.type === "focus") {
+        focusKnown = event.known !== false;
         if (focused && !event.focused) lastActive = t;
         if (!focused && event.focused) focusSince = t;
         if (!event.focused) focusSince = null;
@@ -485,10 +518,11 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
             house.beat(t, info());
             return true;
           }
-          if (house) house.claim(t, { force: true });
+          if (!house) return Boolean(brain);
+          wantedAt = t;
+          house.want(t);
           beat();
-          feed({ type: "interact", action: "come" });
-          return Boolean(brain);
+          return true;
         }
         case "name": {
           const name = sanitizeName(args.name);
@@ -542,7 +576,6 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   };
 
   // a handoff or a claim shows up at once, not at the next beat
-  let unwatch = null;
   if (house && schedule === realSchedule) {
     try {
       let soon = null;

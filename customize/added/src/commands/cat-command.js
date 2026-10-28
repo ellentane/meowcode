@@ -99,7 +99,8 @@ export function catCommandText(args, runtime, inner) {
     case "wake":
       return runtime.interact("wake") ? `${name} wakes up and stretches.` : whereItIs(status, inner);
     case "come":
-      return runtime.interact("come") ? `${name} comes in through the door.` : `${name} can't come right now.`;
+      if (status.holding) return `${name} is right here.`;
+      return runtime.interact("come") ? `${name} is on its way.` : `${name} can't come right now.`;
     case "off":
       runtime.interact("off");
       return `${name} is hidden in this window. /cat on brings it back.`;

@@ -110,6 +110,11 @@ suite("drawing", () => {
     eraseCat(s, written, look);
     expect(s.at(w.x, w.y).char).toBe("Q");
   });
+  test("Review I3: half way out of the screen, the part still on it is drawn", () => {
+    const s = screenFrom(["", "", "", "  hello world, this is text plus some more"], 40, 4);
+    const written = paintCat(s, catCells(render({ x: 35 }), quadrant), look);
+    expect(written.filter((w) => w.kind === "body" || w.kind === "face").length).toBeGreaterThan(5);
+  });
   test("a cat that would cover text is not drawn at all", () => {
     const s = screenFrom(["", "      abc", "", "  hello world, this is text  "]);
     expect(paintCat(s, catCells(render(), quadrant), look)).toEqual([]);

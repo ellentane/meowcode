@@ -70,6 +70,11 @@ suite("traces", () => {
     expect(text(rows)[2]).toContain("Mochi → proj");
     expect(text(rows)[2].trimEnd().length).toBeLessThanOrEqual(60);
   });
+  test("a wide name keeps the row as wide as the band", () => {
+    const rows = traceCells({ side: "right", at: 0, title: "プロジェクト", name: "猫ちゃん" }, 30, 1_000);
+    const width = (r) => r.reduce((n, c) => n + (c.ch === "" ? 0 : /[\u3000-\u9fff\uff00-\uffef]/.test(c.ch) ? 2 : 1), 0);
+    for (const r of rows) expect(width(r)).toBe(30);
+  });
   test("they fade: fewer prints as the minute goes by", () => {
     const count = (age) => text(traceCells({ side: "left", at: 0, title: null, name: null }, 60, age))[3].split("·").length - 1;
     expect(count(1_000)).toBeGreaterThan(count(50_000));
