@@ -21,9 +21,10 @@
 //     delivery that went through. The task is replaced in the task registry the way upstream
 //     updates tasks (a new object, so the footer row's memo sees the new text, patch 58);
 //   - deliver's result, whatever route delivered it, ends with `effort now: <level>` (withEffortNow);
-//   - an idle agent the message wakes is resumed (resumeAgent), which builds its task record again:
-//     the record takes the agent's own turn effort when it has one (patch 52 falls back to the
-//     definition's effort), so the row keeps the level SendMessage set.
+//   - an idle agent the message wakes is resumed (resumeAgent), which builds its task record again
+//     from the arguments its foreground and background task creators share: they take the agent's
+//     own turn effort when it has one (patch 52 falls back to the definition's effort), so the row
+//     keeps the level SendMessage set.
 // A teammate's id is its name in its team, so a team made again (after /clear) reuses it: an
 // in-process teammate's spawn (handleSpawnInProcess) clears what was set for its ids before it
 // starts (clearOwnTurnEffort). A subagent's spawn already sets its own (patch 54).
@@ -45,7 +46,10 @@ const moduleBound = (text, name) =>
 const target = (tree) => fileWith(tree, "broadcast (to: \"*\") is no longer supported", "tools/messaging/send-message.js");
 const resumeFile = (tree) => fileWith(tree, "subagent_resume_fork_prompt_missing", "agent/subagents/subagent-resume.js");
 const RESUME_ID_RE = /^ *let (\w+) = \w+\.get\((\w+)\);\n *let \w+ = isLocalAgent\(\1\) \? \1\.result : undefined;\n/m;
-const RESUME_TASK_RE = /^( *)let \w+ = createBackgroundedLocalAgentTask\(\{\n( *)/m;
+// the creators' shared arguments: `let shared = {` ... `createBackgroundedLocalAgentTask({ ...shared,`
+const RESUME_TASK_RE = /createBackgroundedLocalAgentTask\(\{\n *\.\.\.(\w+),\n/;
+const RESUME_ARGS_RE = (shared) => new RegExp(`^( *)let ${escapeRe(shared)} = \\{\\n( *)`, "m");
+const RESUME_FG_RE = (shared) => new RegExp(`createForegroundLocalAgentTask\\(\\{\\n *\\.\\.\\.${escapeRe(shared)},\\n`);
 const spawnFile = (tree) => fileWith(tree, "[handleSpawnInProcess] Started agent execution for", "agent/teams/spawn-teammate.js");
 const SPAWN_START_RE = /^( *)startInProcessAgent\(\{\n *identity: (\w+)\.identity,\n/m;
 const spawnImport = (file) => `import { clearOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
@@ -194,8 +198,10 @@ ${vi}}${text.slice(v.start)}`;
       const t = RESUME_TASK_RE.exec(rtext);
       const at = t ? rtext.lastIndexOf("\nasync function ", t.index) : -1;
       const id = at < 0 ? null : RESUME_ID_RE.exec(rtext.slice(at, t.index));
-      if (!t || !id) throw new AnchorMissing(`${resume}: resumeAgent: the task record (taskRegistry.get(agentId)) and the resumed task's creation`);
-      rtext = rtext.replace(RESUME_TASK_RE, (m, i, ii) => `${m}effort: ownTurnEffort(${id[2]}), ${MARK}: the level SendMessage (or the launch) set, if any\n${ii}`);
+      const args = id && RESUME_ARGS_RE(t[1]).exec(rtext.slice(at, t.index));
+      if (!t || !id || !args || !RESUME_FG_RE(t[1]).test(rtext.slice(at + args.index, t.index))) throw new AnchorMissing(`${resume}: resumeAgent: the task record (taskRegistry.get(agentId)) and the resumed task's arguments (let shared = { ... }, spread by createForegroundLocalAgentTask and createBackgroundedLocalAgentTask)`);
+      const argsAt = at + args.index;
+      rtext = rtext.slice(0, argsAt) + rtext.slice(argsAt).replace(args[0], (m) => `${m}effort: ownTurnEffort(${id[2]}), ${MARK}: the level SendMessage (or the launch) set, if any\n${args[2]}`);
       tree.write(resume, rtext);
     }
     ensureImport(tree, resume, resumeImport(resume));
@@ -243,7 +249,8 @@ ${i}clearOwnTurnEffort(${result}.identity.agentId, ${result}.identity.resumableA
     for (const n of MODULE_NAMES) if (!moduleBound(text, n)) throw new AnchorMissing(`${file}: ${n} is not bound at module level`);
     const resume = resumeFile(tree);
     const rtext = tree.read(resume);
-    if (!/= createBackgroundedLocalAgentTask\(\{\n *effort: ownTurnEffort\(\w+\), /.test(rtext)) throw new AnchorMissing(`${resume}: the resumed task does not record the agent's own turn effort`);
+    const shared = RESUME_TASK_RE.exec(rtext)?.[1];
+    if (!shared || !new RegExp(`^ *let ${escapeRe(shared)} = \\{\\n *effort: ownTurnEffort\\(\\w+\\), `, "m").test(rtext) || !RESUME_FG_RE(shared).test(rtext)) throw new AnchorMissing(`${resume}: the resumed task does not record the agent's own turn effort`);
     if (!moduleBound(rtext, "ownTurnEffort")) throw new AnchorMissing(`${resume}: ownTurnEffort is not bound at module level`);
     const spawn = spawnFile(tree);
     const stext = tree.read(spawn);

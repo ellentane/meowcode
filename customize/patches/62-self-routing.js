@@ -18,15 +18,18 @@
 //     results come back there too; neither passes through here, so neither clears it;
 //   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while a
 //     routed level is in force the notice reads `◐ medium → ● high (routed)`. Upstream builds the
-//     label twice, plain and with its waits-for-the-next-message flag, and shows the second; the
-//     routed level comes from a store hook and is folded into both before the notice's memo guard,
-//     which compares that text, so a route and its end each show the notice anew, for upstream's
-//     10 seconds as an /effort change does. It is not held longer: the notice slot shows one
-//     notice at a time, so a held one would keep every other notice waiting until the user's
-//     next message, and a pinned one is drawn as a warning;
+//     label twice, plain and with its waits-for-the-next-message flag (computed on its own line
+//     between the two), and shows the second, from the notice's effect and from the effect that
+//     re-posts it while the flag holds; the routed level comes from a store hook and is folded
+//     into both before the notice's memo guard, which compares that text, so a route and its end
+//     each show the notice anew, for upstream's 10 seconds as an /effort change does. It is not
+//     held longer: the notice slot shows one notice at a time, so a held one would keep every
+//     other notice waiting until the user's next message, and a pinned one is drawn as a warning;
 //   - the spinner (thinking-spinner.js, the status line under the working message): the main
 //     agent's spinner (upstream's own test, agentId undefined or the current agent) names the
-//     routed level, ` with low effort (routed)`, since that is what its requests go out at. The
+//     routed level, ` with low effort (routed)`, since that is what its requests go out at. It
+//     takes the place of the turn effort and of the request's sent effort, which upstream's
+//     suffix prefers and which stays the user's top-level level under the per-message marker. The
 //     level comes from a store hook called on every render; the component is not memoised;
 //   - the transcript: the Route call's result adds a display-only system row (subtype
 //     meow_route), drawn dim by meow-route.js: `routed to high: <reason>`.
@@ -58,10 +61,11 @@ const RUN_START = "\n  run = async (";
 const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), /;
 const OVERRIDE_RE = /^( *)this\._turnModelOverride = /m;
 
-// the footer: the label function (by its text), the label and its waiting form, and the notice
-// built from them (it shows the waiting form)
+// the footer: the label function (by its text), the label, the waits flag and the waiting form,
+// and the notice built from them (it shows the waiting form, past the effect that re-posts it)
 const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, \w+ = false, \w+ = false\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  return `\$\{\w+ \? "effort:" : (\w+)\(\2\)\} \$\{\2\}/m;
-const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let (\\w+) = ${escapeRe(fn)}\\((\\w+), (\\w+), (\\w+)\\);\\n\\1let (\\w+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\w+\\);\\n`, "m");
+const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let (\\w+) = ${escapeRe(fn)}\\((\\w+), (\\w+), (\\w+)\\);\\n\\1let (\\w+) = [^\\n]*;\\n\\1let (\\w+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\6\\);\\n`, "m");
+const NOTICE_SPAN = 3000; // from the labels past the effect that re-posts the waiting form
 const NOTICE_RE = (shown, msg) => new RegExp(`kind: "feedback",\\n( *)text: ${escapeRe(shown)} \\?\\? ${escapeRe(msg)},\\n *priority: "high",\\n *timeoutMs: 1e4\\n`);
 
 function patchSession(tree) {
@@ -113,9 +117,9 @@ ${m}`);
     if (!fn) throw new AnchorMissing(`${file}: the effort label function (level, ultracode, screenReader, waits: \`\${prefix ? "effort:" : icon(level)} \${level}...\`)`);
     const [, labelFn, , iconFn] = fn;
     const call = LABEL_CALL_RE(labelFn).exec(text);
-    if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader); let shown = ${labelFn}(level, ultracode, screenReader, waits))`);
-    const [, ci, msg, level, , prefix, shown] = call;
-    const notice = NOTICE_RE(shown, msg).exec(text.slice(call.index, call.index + 1500));
+    if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader); let waits = ...; let shown = ${labelFn}(level, ultracode, screenReader, waits))`);
+    const [, ci, msg, level, , prefix, , shown] = call;
+    const notice = NOTICE_RE(shown, msg).exec(text.slice(call.index, call.index + NOTICE_SPAN));
     if (!notice) throw new AnchorMissing(`${file}: the effort notice's notification (text: ${shown} ?? ${msg}, timeoutMs: 1e4)`);
     text = text.replace(call[0], () => `${call[0]}${ci}${MARK}: the routed level beside the user's while it is in force, folded into the text the
 ${ci}// notice's memo guard compares, so a route and its end both redraw the notice, and into the text it shows
@@ -168,9 +172,10 @@ ${i}let meowRoutedEffort = ${fg[1]} ? mainTurnEffort(${perTurn}) : undefined;
 // ---- the spinner ------------------------------------------------------------------------------
 const SPINNER_NEEDLE = "Use /clear to start fresh when switching topics";
 const spinnerImport = (file) => `import { useRoutedEffort, routedEffortSuffix } from "${specifier(file, "meow-route.js")}";`;
-// upstream's main-agent test and the effort suffix, in the spinner's status line component
+// upstream's main-agent test and the effort suffix (model, session, turn effort, sent effort), in
+// the spinner's status line component
 const CURRENT_RE = /^ *let (\w+) = (\w+) === undefined \|\| \2 === currentAgentId\(\);\n/m;
-const SUFFIX_RE = /^( *)let (\w+) = (\w+)\((\w+) \?\? \w+\(\), (\w+), (\w+) \?\? undefined\);\n/m;
+const SUFFIX_RE = /^( *)let (\w+) = (\w+)\((\w+) \?\? \w+\(\), (\w+), (\w+) \?\? undefined, (\w+) \?\? undefined\);\n/m;
 
 async function patchSpinner(tree) {
   const fn = await functionContaining(tree, SPINNER_NEEDLE);
@@ -179,14 +184,14 @@ async function patchSpinner(tree) {
   if (!body.includes(MARK)) {
     const cur = CURRENT_RE.exec(body);
     const suf = SUFFIX_RE.exec(body);
-    if (!cur || !suf || cur.index > suf.index) throw new AnchorMissing(`${fn.file}:${fn.name}: the main-agent test (agentId === undefined || agentId === currentAgentId()) before the effort suffix (fn(model ?? default(), session, turnEffort ?? undefined))`);
+    if (!cur || !suf || cur.index > suf.index) throw new AnchorMissing(`${fn.file}:${fn.name}: the main-agent test (agentId === undefined || agentId === currentAgentId()) before the effort suffix (fn(model ?? default(), session, turnEffort ?? undefined, sentEffort ?? undefined))`);
     if (/^ *let \$ = \w+\(\d+\);/m.test(body)) throw new AnchorMissing(`${fn.file}:${fn.name}: now memoised; the routed level must join its memo guard`);
     const [, isCurrent] = cur;
-    const [line, i, suffix, , , , turnEffort] = suf;
+    const [line, i, suffix, , , , turnEffort, sentEffort] = suf;
     body = body.replace(line, () => `${i}${MARK}: the main agent's requests go out at the routed level; the hook runs on every render
 ${i}let meowRoutedEffort = useRoutedEffort();
 ${i}let meowSpinnerRouted = ${isCurrent} ? meowRoutedEffort : null;
-${line.replace(`, ${turnEffort} ?? undefined);`, `, meowSpinnerRouted ?? ${turnEffort} ?? undefined);`)}${i}${suffix} = routedEffortSuffix(${suffix}, meowSpinnerRouted);
+${line.replace(`, ${turnEffort} ?? undefined, ${sentEffort} ?? undefined);`, `, meowSpinnerRouted ?? ${turnEffort} ?? undefined, meowSpinnerRouted ?? ${sentEffort} ?? undefined);`)}${i}${suffix} = routedEffortSuffix(${suffix}, meowSpinnerRouted);
 `);
     tree.write(fn.file, text.slice(0, fn.start) + body + text.slice(fn.end));
   }
@@ -238,9 +243,11 @@ export default {
     if (reset < run.indexOf('"tengu_concurrent_onquery_detected"') || reset > run.search(OVERRIDE_RE)) throw new AnchorMissing(`${file}: the reset is not between the concurrency guard and the turn's start`);
     const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1(\w+) = routedEffortLabel\(\2, \w+, meowRoutedEffort, \w+, \w+\);\n\1(\w+) = routedEffortLabel\(\3, \w+, meowRoutedEffort, \w+, \w+\);\n/m.exec(text);
     if (!label) throw new AnchorMissing(`${file}: the effort notice does not show the routed level`);
-    if (!text.slice(label.index, label.index + 1500).includes(`text: ${label[3]} ?? ${label[2]},`)) throw new AnchorMissing(`${file}: the effort notice does not show the routed text`);
-    const guard = text.indexOf(` !== ${label[2]} ||`, label.index);
-    if (guard < 0 || guard > label.index + 600) throw new AnchorMissing(`${file}: the routed text is not what the notice's memo guard compares`);
+    const shownAt = text.slice(label.index, label.index + NOTICE_SPAN).indexOf(`text: ${label[3]} ?? ${label[2]},`);
+    if (shownAt < 0) throw new AnchorMissing(`${file}: the effort notice does not show the routed text`);
+    // the memo guard of the effect that posts the notice
+    const guard = text.lastIndexOf("\n  if ($[", label.index + shownAt);
+    if (guard < label.index || !text.slice(guard, text.indexOf(") {\n", guard)).includes(` !== ${label[2]} ||`)) throw new AnchorMissing(`${file}: the routed text is not what the notice's memo guard compares`);
 
     const engine = engineFile(tree);
     const etext = tree.read(engine);
@@ -254,7 +261,7 @@ export default {
     const stext = tree.read(sp.file);
     const sbody = stext.slice(sp.start, sp.end);
     if (!stext.includes(spinnerImport(sp.file))) throw new AnchorMissing(`${sp.file}: missing ${spinnerImport(sp.file)}`);
-    if (!/^( *)let meowRoutedEffort = useRoutedEffort\(\);\n\1let meowSpinnerRouted = \w+ \? meowRoutedEffort : null;\n\1let (\w+) = \w+\([^\n]*, meowSpinnerRouted \?\? \w+ \?\? undefined\);\n\1\2 = routedEffortSuffix\(\2, meowSpinnerRouted\);\n/m.test(sbody)) throw new AnchorMissing(`${sp.file}:${sp.name}: the spinner does not name the routed level`);
+    if (!/^( *)let meowRoutedEffort = useRoutedEffort\(\);\n\1let meowSpinnerRouted = \w+ \? meowRoutedEffort : null;\n\1let (\w+) = \w+\([^\n]*, meowSpinnerRouted \?\? \w+ \?\? undefined, meowSpinnerRouted \?\? \w+ \?\? undefined\);\n\1\2 = routedEffortSuffix\(\2, meowSpinnerRouted\);\n/m.test(sbody)) throw new AnchorMissing(`${sp.file}:${sp.name}: the spinner does not name the routed level`);
     if (/^ *let \$ = \w+\(\d+\);/m.test(sbody)) throw new AnchorMissing(`${sp.file}:${sp.name}: now memoised; the routed level must join its memo guard`);
     for (const n of ["useRoutedEffort", "routedEffortSuffix", "currentAgentId"]) if (!moduleBound(stext, n)) throw new AnchorMissing(`${sp.file}: ${n} is not bound at module level`);
 
