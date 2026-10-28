@@ -1,4 +1,4 @@
-// What the living cat costs: `bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap | --idle]`.
+// What the living cat costs: `bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap | --idle] [--fullscreen]`.
 //
 // Runs the binary's interactive UI under the pty harness with a throwaway config (onboarding done,
 // the cat set to lively) and MEOWCODE_CAT_SCRIPT feeding it a busy session: the model working, a
@@ -23,6 +23,7 @@ const seconds = Number(args[args.indexOf("--seconds") + 1]) || 60;
 const mode = args.includes("--mode") ? args[args.indexOf("--mode") + 1] : "adaptive";
 const napping = args.includes("--nap"); // a cat asleep in a quiet session: the floor of what it costs
 const idle = args.includes("--idle"); // a quiet session, the cat left to itself: the usual case
+const fullscreen = args.includes("--fullscreen"); // the fullscreen renderer (the cat drawn in the frame loop)
 if (!bin || !fs.existsSync(bin)) {
   console.error("usage: bun tools/fork/cat-cpu.js <binary> [--seconds 60] [--mode adaptive] [--nap]");
   process.exit(2);
@@ -69,6 +70,7 @@ async function measure(cat) {
     const cwd = path.join(dir, "cwd"), config = path.join(dir, "config");
     fs.mkdirSync(cwd, { recursive: true });
     fs.mkdirSync(config, { recursive: true });
+    if (fullscreen) fs.writeFileSync(path.join(config, "settings.json"), JSON.stringify({ tui: "fullscreen" }));
     fs.writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, theme: "dark", meowCat: mode, projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
     const file = path.join(dir, "cat.jsonl");
     fs.writeFileSync(file, script(WARMUP_S + seconds + 5));
@@ -94,6 +96,6 @@ async function measure(cat) {
 const on = await measure(true);
 const off = await measure(false);
 const share = on - off;
-console.log(`cat on (${mode}, ${napping ? "napping" : idle ? "quiet session" : "busy session"}): ${on.toFixed(2)}% of a core over ${seconds} s; off: ${off.toFixed(2)}%`);
+console.log(`cat on (${mode}${fullscreen ? ", fullscreen" : ""}, ${napping ? "napping" : idle ? "quiet session" : "busy session"}): ${on.toFixed(2)}% of a core over ${seconds} s; off: ${off.toFixed(2)}%`);
 console.log(`the cat's own share: ${share.toFixed(2)}% (limit ${LIMIT}%)`);
 process.exit(share > LIMIT ? 1 : 0);
