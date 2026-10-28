@@ -225,7 +225,7 @@ suite("subagent prompt check: checkSubagentPrompt", () => {
   const bad = BASE + " You MUST check every file in the module.";
 
   test("a good prompt is ok", () => {
-    expect(checkSubagentPrompt({ prompt: BASE, description: "d", mode: "on" })).toEqual({ ok: true, notes: [] });
+    expect(checkSubagentPrompt({ prompt: BASE, description: "d", mode: "on" })).toEqual({ ok: true, notes: [], outcome: "passed", rules: [] });
   });
   test("mode defaults to on", () => {
     expect(checkSubagentPrompt({ prompt: bad, description: "d" }).ok).toBe(false);
@@ -301,8 +301,18 @@ suite("subagent prompt check: checkSubagentPrompt", () => {
     expect(checkSubagentPrompt({ prompt: bad, description: "d", mode: "on" }).ok).toBe(false);
   });
   test("off: ok, no notes, nothing checked", () => {
-    expect(checkSubagentPrompt({ prompt: bad + " Be thorough.", description: "d", mode: "off" })).toEqual({ ok: true, notes: [] });
-    expect(checkSubagentPrompt({ prompt: "x", description: "d", mode: "off" })).toEqual({ ok: true, notes: [] });
+    expect(checkSubagentPrompt({ prompt: bad + " Be thorough.", description: "d", mode: "off" })).toEqual({ ok: true, notes: [], outcome: "off", rules: [] });
+    expect(checkSubagentPrompt({ prompt: "x", description: "d", mode: "off" })).toEqual({ ok: true, notes: [], outcome: "off", rules: [] });
+  });
+  test("the outcome the subagent log records, with the rules behind it", () => {
+    const first = checkSubagentPrompt({ prompt: CONTEXT_ONLY + " You MUST do it.", description: "o", mode: "on" });
+    expect([first.outcome, first.rules]).toEqual(["bounced", ["deliverable", "pressure"]]);
+    const again = checkSubagentPrompt({ prompt: CONTEXT_ONLY + " You MUST do it.", description: "o", mode: "on" });
+    expect([again.ok, again.outcome, again.rules]).toEqual([true, "repeat", ["deliverable", "pressure"]]);
+    const warned = checkSubagentPrompt({ prompt: bad, description: "w", mode: "warn" });
+    expect([warned.outcome, warned.rules]).toEqual(["warned", ["pressure"]]);
+    const noted = checkSubagentPrompt({ prompt: BASE + " Be thorough.", description: "n", mode: "on" });
+    expect([noted.outcome, noted.rules]).toEqual(["passed", []]);
   });
   test("model and inheritContext are passed through", () => {
     expect(checkSubagentPrompt({ prompt: "fix the retry bug in the upload module now", inheritContext: true, description: "d", mode: "on" }).ok).toBe(true);

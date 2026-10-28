@@ -154,7 +154,10 @@ export const resetPromptCheckGuard = () => { lastFailed.clear(); judged.clear();
 
 const line = (e) => `${e.rule}: "${e.quote}" ${DASH} ${e.fix}`;
 
-// mode: "on" | "warn" | "off" -> { ok, message?, notes }
+// mode: "on" | "warn" | "off" -> { ok, message?, notes, outcome, rules }. `outcome` is what the
+// subagent log records for the call: "passed", "warned" (warn mode let errors through as notes),
+// "repeat" (launched with a rule that failed on the last call too), "bounced" or "off"; `rules`
+// are the error rules behind it (none for passed and off).
 export function checkSubagentPrompt({ callId, ...args } = {}) {
   if (callId === undefined) return judge(args);
   if (!judged.has(callId)) {
@@ -165,13 +168,13 @@ export function checkSubagentPrompt({ callId, ...args } = {}) {
 }
 
 function judge({ prompt, inheritContext, model, description, mode = "on" } = {}) {
-  if (mode === "off") return { ok: true, notes: [] };
+  if (mode === "off") return { ok: true, notes: [], outcome: "off", rules: [] };
   const { errors, notes } = lintSubagentPrompt({ prompt, inheritContext, model });
   if (!errors.length) {
     if (typeof description === "string") lastFailed.delete(description);
-    return { ok: true, notes };
+    return { ok: true, notes, outcome: "passed", rules: [] };
   }
-  if (mode === "warn") return { ok: true, notes: [...errors.map(line), ...notes] };
+  if (mode === "warn") return { ok: true, notes: [...errors.map(line), ...notes], outcome: "warned", rules: errors.map((e) => e.rule) };
 
   const before = typeof description === "string" ? lastFailed.get(description) : undefined;
   const repeated = errors.filter((e) => before?.has(e.rule));
@@ -179,12 +182,14 @@ function judge({ prompt, inheritContext, model, description, mode = "on" } = {})
   if (!blocking.length) {
     // the same problem a second time in a row: let it launch
     lastFailed.delete(description);
-    return { ok: true, notes: [...repeated.map((e) => `${line(e)} (flagged on the last call too; launched anyway)`), ...notes] };
+    return { ok: true, notes: [...repeated.map((e) => `${line(e)} (flagged on the last call too; launched anyway)`), ...notes], outcome: "repeat", rules: repeated.map((e) => e.rule) };
   }
   if (typeof description === "string") lastFailed.set(description, new Set(errors.map((e) => e.rule)));
   return {
     ok: false,
     message: "The subagent prompt was not launched. Rewrite it and call Agent again:\n" + blocking.map((e) => `- ${line(e)}`).join("\n"),
     notes,
+    outcome: "bounced",
+    rules: blocking.map((e) => e.rule),
   };
 }
