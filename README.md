@@ -129,6 +129,18 @@ turns set against unrouted ones. Read the comparison with care: the model routes
 higher levels, so routed turns cost more per turn for that reason as well. A fair signal is cost
 per turn at the same level, over many turns.
 
+Every Agent launch is logged to `meowcode/subagent-log.jsonl` in the same config directory: the
+agent type, the model as capped, the effort as resolved, the context path (with the briefing's
+size), the description, whether it ran in the background and the prompt check's verdict (passed,
+warned, or launched after a repeat failure). Each prompt the check sends back gets a line with the
+rules it broke, and each launch gets one when it ends (completed, failed or killed, foreground or
+background): its duration, upstream's token figure for it, and the usage and credited cost of its
+own requests (a subagent it launched counts on its own line). `/subagents stats` reads the log:
+launches by model and effort and by context path, each with the share completed, the median time,
+tokens and cost, then the bounces by rule and the share of checked calls bounced. Teammates,
+remote agents and workflow agents are not logged. The same care applies: harder tasks get bigger
+models and more effort, so the rows are not a controlled comparison.
+
 ## How a release becomes a build
 
 1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key). If
