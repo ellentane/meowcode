@@ -379,6 +379,17 @@ function resolveRgb(theme, color) {
   return typeof value === "string" ? parseRgb(value) : null;
 }
 
+// The resting cat's paint (no shimmer) for `theme` and `color`, as MeowMascot picks it: the
+// gradient in truecolor, the palette pair on 16-colour themes, else the plain colour. The living
+// cat (meow-pet/) draws its own sprite cells with it.
+export function restingPaint(theme, color = "meow_body") {
+  const base = resolveRgb(theme, color);
+  const themeValue = theme?.[color];
+  if ((chalk.level ?? 0) >= 3 && base !== null) return shimmerPaint(base, null);
+  if (typeof themeValue === "string" && themeValue.startsWith("ansi:")) return ansiShimmerPaint(themeValue, null);
+  return () => color;
+}
+
 // --------------------------------------------------------------- animation
 
 const FRAME_MS = 70;

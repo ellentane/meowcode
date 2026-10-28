@@ -1,0 +1,146 @@
+// The cat's floor (default renderer): a band of 4 rows between the live status rows and the prompt
+// box (patch 69), full width, 3 rows for the cat and 1 of headroom. Below 24 rows or 40 columns,
+// in fullscreen (the screen view draws it there), with a screen reader, or while this window
+// doesn't hold the cat, it draws nothing. The band is the only thing subscribed to the cat, so a
+// cat frame never re-renders the prompt or the footer, and anything that throws in it hides it for
+// the session instead of reaching the session.
+//
+// It also tells the runtime what it knows: the terminal's size, focus and reduced motion.
+
+import { jsx } from "../vendor/react/jsx-runtime.js";
+import { useEffect, ComponentExport, ReactExports } from "../vendor/react/react.js";
+import { Box2 as Box, Text, useIsScreenReaderEnabled, useIsFullscreen } from "../ink/renderer/renderer.js";
+import { useResolvedTheme } from "../ui/theme/theme-provider.js";
+import { usePrefersReducedMotion } from "../ui/hooks/flags/reduced-motion.js";
+import { useTerminalSize } from "../ui/hooks/terminal/use-terminal-size.js";
+import { useTerminalFocus } from "../ui/hooks/terminal/terminal-focus-clock.js";
+import { detectMascotStyle, restingPaint, MASCOT_WIDTH, MASCOT_HEIGHT } from "../meow-mascot.js";
+import { petSprite } from "./sprites.js";
+import { emit } from "./senses.js";
+import { useCatRuntime, useCatRender } from "./runtime.js";
+
+ReactExports();
+
+export const FLOOR_ROWS = 4;
+const MIN_ROWS = 24;
+const MIN_COLUMNS = 40;
+const PROMPT_X = 8; // where it sits when a session waits for you: over the start of the prompt
+const STYLE = detectMascotStyle();
+
+// Effects and props in theme colours.
+const EFFECT_COLOR = { "♥": "meow_body", "♪": "suggestion", "!": "warning", "?": "permission", z: "subtle" };
+const PROPS = { yarn: { ch: "◉", color: "meow_body" } };
+
+export function floorRows({ rows, columns }) {
+  return rows >= MIN_ROWS && columns >= MIN_COLUMNS ? FLOOR_ROWS : 0;
+}
+
+export function floorWorld(columns) {
+  return { width: columns, height: FLOOR_ROWS, platforms: [{ x0: 0, x1: columns - 1, y: FLOOR_ROWS - 1 }], props: [], prompt: { x: PROMPT_X } };
+}
+
+// The band as FLOOR_ROWS rows of `columns` cells { ch, kind, sx?, sy?, color? }, kind being blank,
+// body or face (sprite cells; sx, sy their place in the sprite), effect or yarn. Anything outside
+// the band is clipped.
+export function floorCells(render, columns, style = STYLE) {
+  const rows = Array.from({ length: FLOOR_ROWS }, () => Array.from({ length: columns }, () => ({ ch: " ", kind: "blank" })));
+  const put = (x, y, cell) => {
+    if (y >= 0 && y < FLOOR_ROWS && x >= 0 && x < columns) rows[y][x] = cell;
+  };
+  const top = render.y - (MASCOT_HEIGHT - 1);
+  for (const p of render.props ?? []) {
+    const look = PROPS[p.kind];
+    if (look) put(p.x, p.y, { ch: look.ch, kind: p.kind, color: look.color });
+  }
+  const sprite = petSprite(render.pose, render.facing, style);
+  for (let sy = 0; sy < MASCOT_HEIGHT; sy++)
+    for (let sx = 0; sx < MASCOT_WIDTH; sx++) {
+      const c = sprite[sy][sx];
+      // blank sprite cells stay see-through, so a prop behind the cat still shows
+      if (c.face || c.ch !== " ") put(render.x + sx, top + sy, { ch: c.ch, kind: c.face ? "face" : "body", sx, sy });
+    }
+  for (const e of render.effects ?? [])
+    [...String(e.glyph)].forEach((ch, i) => {
+      put(render.x + e.dx + i, top + e.dy, { ch, kind: "effect", color: EFFECT_COLOR[e.glyph] ?? EFFECT_COLOR[ch] ?? "subtle" });
+    });
+  return rows;
+}
+
+function FloorRow({ cells, paint }) {
+  // adjacent cells drawn alike merge into one <Text>
+  const spans = [];
+  for (const c of cells) {
+    const face = c.kind === "face";
+    const color = c.kind === "body" || face ? paint(c.sx, c.sy) : c.color ?? null;
+    const last = spans.at(-1);
+    if (last && last.face === face && (last.color === color || (c.kind === "blank" && !face))) last.text += c.ch;
+    else spans.push({ text: c.ch, face, color });
+  }
+  return jsx(Text, {
+    children: spans.map((s, i) =>
+      s.face
+        ? jsx(Text, { color: "meow_background", backgroundColor: s.color, children: s.text }, i)
+        : jsx(Text, { color: s.color ?? undefined, children: s.text }, i),
+    ),
+  });
+}
+
+function Floor() {
+  const hidden = useIsScreenReaderEnabled();
+  const fullscreen = useIsFullscreen();
+  const { columns, rows } = useTerminalSize();
+  const reducedMotion = usePrefersReducedMotion();
+  const focused = useTerminalFocus();
+  const theme = useResolvedTheme();
+  const rt = useCatRuntime();
+  const shown = !hidden && !fullscreen && floorRows({ rows, columns }) > 0;
+
+  useEffect(() => {
+    if (focused !== undefined) emit({ type: "focus", focused: focused !== false });
+  }, [focused]);
+  useEffect(() => {
+    rt?.setScreen({ columns, rows, renderer: fullscreen ? "fullscreen" : "default", reducedMotion: Boolean(reducedMotion) });
+    if (shown) rt?.setWorld(floorWorld(columns));
+  }, [rt, columns, rows, fullscreen, reducedMotion, shown]);
+
+  const render = useCatRender(rt);
+  if (!shown || !render) return null;
+  const paint = restingPaint(theme);
+  return jsx(Box, {
+    flexDirection: "column",
+    flexShrink: 0,
+    height: FLOOR_ROWS,
+    children: floorCells(render, columns).map((cells, y) => jsx(FloorRow, { cells, paint }, y)),
+  });
+}
+
+// Hides the floor for the rest of the session after a throw.
+let Boundary = null;
+function boundary() {
+  if (!Boundary)
+    Boundary = class MeowFloorBoundary extends ComponentExport {
+      constructor(props) {
+        super(props);
+        this.state = { failed: false };
+      }
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      componentDidCatch() {}
+      render() {
+        return this.state.failed ? null : this.props.children;
+      }
+    };
+  return Boundary;
+}
+
+export function MeowFloor() {
+  return jsx(boundary(), { children: jsx(Floor, {}) });
+}
+
+// The element patch 69 adds to the live status rows: one, made on first use, so their memo holds.
+let element = null;
+export function meowFloor() {
+  element ??= jsx(MeowFloor, {});
+  return element;
+}
