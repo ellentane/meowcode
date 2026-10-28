@@ -10,6 +10,7 @@ const {
   gradientPartner,
   shimmerPaint,
   spriteCells,
+  withShades,
 } = await import(`${SRC}/meow-mascot.js`);
 
 // Every facing used by the turn / coin-hop sequences in the mascot renderer.
@@ -21,7 +22,7 @@ const SEQUENCE_FACINGS = [
 
 const poses = [
   ...Object.keys(NAMED_POSES),
-  ...["open", "left", "right", "closed", "wink"].flatMap((eyes) =>
+  ...["open", "left", "right", "closed", "wink", "shades"].flatMap((eyes) =>
     ["down", "up", "one-up"].flatMap((arms) =>
       ["both", "left", "right"].map((feet) => ({ eyes, arms, feet })),
     ),
@@ -45,7 +46,7 @@ describe.each(STYLES)("%s sprite", (style) => {
   });
 
   test("front poses show their face in the middle row", () => {
-    for (const [eyes, glyph] of [["open", "●"], ["closed", "‿"], ["left", "●"], ["wink", "‿"]]) {
+    for (const [eyes, glyph] of [["open", "●"], ["closed", "‿"], ["left", "●"], ["wink", "‿"], ["shades", "■-ω-■"]]) {
       const middle = spriteCells({ eyes, arms: "down", feet: "both" }, style)[1];
       const face = middle.filter((c) => c.face).map((c) => c.ch).join("");
       expect(face).toContain(glyph);
@@ -133,5 +134,16 @@ describe("colour", () => {
         for (let x = 0; x < MASCOT_WIDTH; x++) seen.add(paint(x, y));
     }
     expect(seen.size).toBeLessThan(200);
+  });
+});
+
+describe("yolo sunglasses", () => {
+  test("a front pose in yolo mode wears them, even mid-blink", () => {
+    expect(withShades("default", true).eyes).toBe("shades");
+    expect(withShades({ eyes: "closed", arms: "up", feet: "left" }, true)).toEqual({ eyes: "shades", arms: "up", feet: "left" });
+  });
+  test("other modes and side-on turn frames keep their own faces", () => {
+    expect(withShades("default", false)).toBe("default");
+    expect(withShades({ facing: "right-30" }, true)).toEqual({ facing: "right-30" });
   });
 });

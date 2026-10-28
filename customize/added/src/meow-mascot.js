@@ -26,6 +26,7 @@ import { useState, useEffect } from "./vendor/react/react.js";
 import { useResolvedTheme, useCurrentTheme as useThemeName } from "./ui/theme/theme-provider.js";
 import { chalkInstance as chalk } from "./vendor/chalk/chalk.js";
 import { usePrefersReducedMotion } from "./ui/hooks/flags/reduced-motion.js";
+import { useOptionalAppState } from "./ui/hooks/session/app-state-context.js";
 import { useTerminalSize } from "./ui/hooks/terminal/use-terminal-size.js";
 
 // "rgb(r,g,b)" -> {r, g, b}; kept here rather than imported, so the mascot doesn't depend on
@@ -56,6 +57,7 @@ const FACE = {
   right: "  ● ω ●",
   closed: " ‿ ω ‿ ",
   wink: " ● ω ‿ ",
+  shades: " ■-ω-■ ", // yolo mode
 };
 
 export function detectMascotStyle(env = process.env) {
@@ -429,6 +431,16 @@ function useIdleAnimation(enabled) {
   return state;
 }
 
+const yoloSelector = (state) => state?.toolPermissionContext?.mode === "bypassPermissions";
+
+// Sunglasses replace the eyes of a front-facing pose (a blink or a glance doesn't show through
+// them); turn frames, drawn side-on, keep their own faces.
+export function withShades(pose, yolo) {
+  if (!yolo || (pose && typeof pose === "object" && "facing" in pose)) return pose;
+  const p = (typeof pose === "string" ? NAMED_POSES[pose] : pose) ?? NAMED_POSES.default;
+  return { ...p, eyes: "shades" };
+}
+
 function isDefaultPose(pose) {
   return pose === undefined || pose === "default";
 }
@@ -462,6 +474,9 @@ export function MeowMascot(props = {}) {
   const hidden = useIsHidden();
   const theme = useResolvedTheme();
   const reducedMotion = usePrefersReducedMotion();
+  // a session in yolo mode gets a cat in sunglasses; outside the app (onboarding) there is no
+  // mode and the cat looks as always
+  const yolo = useOptionalAppState(yoloSelector) === true;
   const base = resolveRgb(theme, color);
   const truecolor = (chalk.level ?? 0) >= 3 && base !== null;
   const themeValue = theme?.[color];
@@ -474,6 +489,7 @@ export function MeowMascot(props = {}) {
 
   let shownPose = pose;
   if (live && fidget && isDefaultPose(pose)) shownPose = { ...NAMED_POSES.default, ...fidget };
+  shownPose = withShades(shownPose, yolo);
 
   const shown = reducedMotion ? null : scripted ? shimmer : progress;
   const painter =
