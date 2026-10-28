@@ -21,6 +21,7 @@ import { houseDir, createHouse, HEARTBEAT_MS } from "./house.js";
 import { catMode, readCatMode } from "./settings.js";
 
 const MOVING_MS = 100;
+const FRAME_MS = 200; // the views redraw for the cat at most this often: each redraw is a whole Ink frame
 const RESTING_MS = 333;
 const SAVE_MS = 60_000;
 const AWAY_MS = 10 * 60 * 1000;
@@ -81,6 +82,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let behavior = null;
   let render = null;
   let renderKey = "";
+  let shownAt = -Infinity; // when the views were last told to redraw
   let focused = true;
   let hidden = false;
   let dead = false;
@@ -184,14 +186,16 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     // what the views draw: an effect's remaining time is not a reason to redraw
     const r = out.render;
     const key = JSON.stringify([r.x, r.y, r.pose, r.facing, r.effects.map((e) => [e.glyph, e.dx, e.dy]), r.props]);
-    if (key !== renderKey) {
+    // a change waits for the next tick when the last redraw was under FRAME_MS ago
+    if (key !== renderKey && t - shownAt >= FRAME_MS) {
       renderKey = key;
       render = out.render;
+      shownAt = t;
       notify();
     }
     if (t - lastSave >= SAVE_MS) save(t);
     const b = brain.body;
-    const moving = b.vx !== 0 || !b.grounded || brain.effects.length > 0 || Boolean(brain.yarn);
+    const moving = b.vx !== 0 || !b.grounded || brain.effects.length > 0 || Boolean(brain.yarn) || key !== renderKey;
     scheduleTick(moving ? MOVING_MS : RESTING_MS);
   }
   const guardedTick = guard(tick);

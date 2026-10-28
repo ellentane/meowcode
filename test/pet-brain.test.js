@@ -86,6 +86,18 @@ suite("the brain", () => {
     expect(frames.at(-1).behavior).toBe("sleep");
     expect(frames.at(-1).render.pose).toBe("sleep");
   });
+  test("pacing stops at each end before turning back", () => {
+    const frames = run({ status: "working" }, 60);
+    const pacing = frames.filter((f) => f.behavior === "pace");
+    expect(pacing.length).toBeGreaterThan(50);
+    // a stop: a second or more in one place, in the middle of pacing
+    let streak = 1, stops = 0;
+    for (let i = 1; i < pacing.length; i++) {
+      streak = pacing[i].render.x === pacing[i - 1].render.x && pacing[i].t - pacing[i - 1].t < 0.15 ? streak + 1 : 1;
+      if (streak === 10) stops++;
+    }
+    expect(stops).toBeGreaterThan(0);
+  });
   test("a nap lasts while nothing happens", () => {
     const frames = run({}, 60, { moments: [{ at: 1, moment: { type: "interact", action: "nap" } }] });
     expect(frames.filter((f) => f.t > 5).every((f) => f.behavior === "sleep")).toBe(true);

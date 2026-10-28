@@ -136,8 +136,13 @@ export const BEHAVIORS = [
     },
     update: (ctx) => {
       if (over(ctx)) return "done";
+      // at each end it stops and looks back before the next leg
+      if (ctx.t < (ctx.data.restUntil ?? 0)) return { pose: "stand", face: ctx.data.leg ? "right" : "left" };
       const go = walkTo(ctx, ctx.data.ends[ctx.data.leg]);
-      if (go.arrived) ctx.data.leg = 1 - ctx.data.leg;
+      if (go.arrived) {
+        ctx.data.leg = 1 - ctx.data.leg;
+        ctx.data.restUntil = ctx.t + between(ctx, 1, 2.5);
+      }
       return go;
     },
   },

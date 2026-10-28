@@ -208,6 +208,17 @@ suite("startCat", () => {
     // z appears and goes every 2.5 s: a handful of changes, not 15 a second
     expect(draws).toBeLessThanOrEqual(6);
   });
+  test("never redraws more than 5 times a second, even running", () => {
+    const clock = fakeTime();
+    const rt = start({ env: envFor(), config: { meowCat: "lively" }, ...clock });
+    clock.advance(500);
+    rt.interact("play"); // it runs after the yarn
+    let draws = 0;
+    rt.subscribe(() => draws++);
+    clock.advance(10_000);
+    expect(draws).toBeGreaterThan(5);
+    expect(draws).toBeLessThanOrEqual(50);
+  });
   test("coming back after ten minutes away: it greets you", () => {
     const clock = fakeTime();
     const rt = start({ env: envFor(), config: {}, ...clock });
