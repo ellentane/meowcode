@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 import { applyRebrand } from "../lib/rebrand.js";
 import { rebrandAssets } from "../lib/assets.js";
 import { openTree, parseModule, AnchorMissing } from "../lib/patch.js";
@@ -20,12 +21,17 @@ import { REPO, sh, log } from "../lib/run.js";
 
 const CUSTOMIZE = path.join(REPO, "customize");
 const ADDED = path.join(CUSTOMIZE, "added/src");
+const require = createRequire(import.meta.url);
 
 export async function loadPatches() {
   const dir = path.join(CUSTOMIZE, "patches");
   const out = [];
-  for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".js")).sort())
+  // read afresh each time: repair's gate customizes again in this process after the fix edits
+  // the patches, and Bun would hand back the modules as first imported (a query string doesn't help)
+  for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".js")).sort()) {
+    delete require.cache[path.join(dir, f)];
     out.push({ file: f, ...(await import(pathToFileURL(path.join(dir, f)).href)).default });
+  }
   return out;
 }
 
