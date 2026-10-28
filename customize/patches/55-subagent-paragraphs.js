@@ -1,9 +1,10 @@
 // Every subagent's prompt gets Meow's per-model paragraphs (keep working, verification, no extra
 // review rounds, the date) for its clamped model and effort (patch 52), chosen by
 // paragraphsFor (meow-subagent-guide.js). In launchAgent (agent tool):
-//   - fresh and briefing launches: once the tool pool is assembled, the paragraphs for the tools
-//     the agent really gets (the pool resolved for its definition as the runner resolves it,
-//     WebFetch admitted again by addWebFetchAgentTool where the runner admits it) end
+//   - fresh and briefing launches: once the tool pool is assembled (upstream's pool helper, given
+//     the tool use context, the permission context and the session's MCP tools), the paragraphs
+//     for the tools the agent really gets (the pool resolved for its definition as the runner
+//     resolves it, WebFetch admitted again by addWebFetchAgentTool where the runner admits it) end
 //     the system prompt: they are appended to the background launch instructions that become the
 //     runner's override prompt, and put on the agent definition (`meowParagraphs`) for the
 //     launches that pass no override (a worktree or another cwd), where the runner (runAgentQuery)
@@ -35,7 +36,7 @@ const FORK_CALL_RE = /^( *)agentPromptMessages = createForkToolResultMessages\((
 const PROMPT_RE = /^ *let \w+ = (\w+)\.getSystemPrompt\(\{\n *toolUseContext,\n *primedAgentMemory\n *\}\);\n/m; // the selected agent
 const DEPTH_RE = /^ *let (\w+) = getAgentDepth\(\w+\.agentContext\) \+ 1;\n/m;
 const LAUNCH_RE = /^ *let \{\n *effectiveIsolation,\n *\w+,\n *(\w+)\n *\} = resolveLaunchMode\(/m; // shouldRunAsync
-const POOL_RE = /^( *)let (\w+) = (\w+)\.options\.toolCatalog\.assembleToolPool\([^]*?\n\1\}\);\n/m;
+const POOL_RE = /^( *)let (\w+) = \w+\((\w+), \w+, \3\.getAppState\(\)\.mcp\.tools\.concat\(\w+\)\);\n/m; // the pool helper, on the session's MCP tools
 const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\);\n/m; // the parent's, as the runner reads it
 const MODEL_RE = /let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}/; // patch 52's, on the resolved model
 const RUN_OPTIONS_RE = (selected) => new RegExp(`^( *)let \\w+ = \\{\\n( *)agentDefinition: ${selected},\\n *promptMessages: agentPromptMessages,\\n`, "m");

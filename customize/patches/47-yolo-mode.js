@@ -6,7 +6,8 @@
 //   - upstream's one-time "make auto mode your default?" nudge stays away from a session in yolo
 //     (found by its feature flag's name).
 // The check is found by its bypass-allow statement (`behavior: "allow"` with a `type: "mode"`
-// reason, the one place bypass mode allows); the names around it are read from the code.
+// reason, the one place bypass mode allows; upstream may log a waived safety prompt in an `if`
+// just before its return); the names around it are read from the code.
 import { functionContaining, ensureImport, fileWith, specifier, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const TABLE_FROM = /(bypassPermissions: \{\s*)title: "Bypass Permissions",(\s*)shortTitle: "Bypass",(\s*)indicator: "bypass permissions",/;
@@ -15,7 +16,7 @@ const TABLE_DONE = /bypassPermissions: \{\s*title: "Yolo",\s*shortTitle: "Yolo",
 const LABEL_FROM = 'bypassPermissions: "BYPASS PERMISSIONS (no further prompts)"';
 const LABEL_TO = 'bypassPermissions: "yolo (no prompts; only commands that would wreck the machine are stopped)"';
 
-const ALLOW_RE = /if \((\w+)\) \{\s*return \{\s*behavior: "allow",\s*updatedInput: \w+\((\w+), (\w+)\),\s*decisionReason: \{\s*type: "mode",\s*mode: (\w+)\s*\}\s*\};\s*\}/g;
+const ALLOW_RE = /if \((\w+)\) \{\s*(?:if \([^\n]*\) \{\n[^\n]*\n\s*\}\s*)?return \{\s*behavior: "allow",\s*updatedInput: \w+\((\w+), (\w+)\),\s*decisionReason: \{\s*type: "mode",\s*mode: (\w+)\s*\}\s*\};\s*\}/g;
 const GATE = (canBypass, mode, tool, input, decision) =>
   ` if (${canBypass} && ${mode} === "bypassPermissions") { const meowYolo = yoloDecision(${tool}, ${input}, ${decision}); if (meowYolo) return meowYolo; } // meowcode: yolo mode`;
 const NUDGE_NEEDLE = '"tengu_maple_pier"';
