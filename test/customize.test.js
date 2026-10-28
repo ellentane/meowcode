@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openTree, fileWith, specifier, AnchorMissing } from "../tools/fork/lib/patch.js";
-import { resolveAddedImports, loadPatches } from "../tools/fork/stages/customize.js";
+import { resolveAddedImports, loadPatches, staleGuideModels } from "../tools/fork/stages/customize.js";
 
 const tree = (files) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-customize-"));
@@ -83,5 +83,17 @@ describe("loading patches", () => {
     expect((await loadPatches(dir)).map((p) => p.description)).toEqual(["before"]);
     fs.writeFileSync(file, 'export default { id: "x", description: "after" };\n');
     expect((await loadPatches(dir)).map((p) => [p.file, p.description])).toEqual([["50-x.js", "after"]]);
+  });
+});
+
+describe("subagent guide freshness", () => {
+  const GUIDE = "- **haiku: Claude Haiku 5.5** ... - **opus: Claude Opus 5.5** ...";
+  test("the newest model of each family the release names must be in the guide", () => {
+    const t = tree({ "models.js": 'const a = ["claude-opus-4-8", "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-5"];\n' });
+    expect(staleGuideModels(t, GUIDE)).toEqual([]);
+  });
+  test("a newer model than the guide names is reported, a family the release lacks is not", () => {
+    const t = tree({ "models.js": 'x("claude-opus-6"); y("claude-haiku-5-5"); z("claude-sonnet-5-7");\n' });
+    expect(staleGuideModels(t, GUIDE)).toEqual(["Claude Sonnet 5.7", "Claude Opus 6"]);
   });
 });
