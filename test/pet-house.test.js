@@ -128,6 +128,36 @@ suite("the house", () => {
       for (const [hid, h] of Object.entries(houses)) if (crashed.has(hid) && now - 6000 > 0 && !live.some((s) => s.id === hid)) expect(h.holds(now)).toBe(false);
     }
   });
+  test("after the machine sleeps, the holder keeps the cat whoever wakes first", () => {
+    const a = createHouse({ dir, id: "a", now: 0 }), b = createHouse({ dir, id: "b", now: 0 });
+    a.beat(0, info);
+    b.beat(0, { ...info, focused: true });
+    b.beat(60_000, info); // b's timer fires first after the wake
+    a.beat(60_000, info);
+    expect(a.holds(60_000)).toBe(true);
+    expect(b.holds(60_000)).toBe(false);
+  });
+  test("a house dir wiped under running sessions is made again", () => {
+    const a = createHouse({ dir, id: "a", now: 0 });
+    a.beat(0, info);
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(() => a.beat(2000, info)).not.toThrow();
+    expect(a.holds(2000)).toBe(true);
+    expect(a.claim(2000)).toBe(true);
+  });
+  test("a heartbeat from the future (the clock stepped back) is not alive", () => {
+    const a = createHouse({ dir, id: "a", now: 0 });
+    a.beat(0, info);
+    fs.writeFileSync(path.join(dir, "z.json"), JSON.stringify({ id: "z", heartbeat: 60_000, lastFocusAt: 60_000 }));
+    expect(a.sessions(0).map((s) => s.id)).toEqual(["a"]);
+  });
+  test("files of sessions dead a minute are cleared away", () => {
+    const b = createHouse({ dir, id: "b", now: 0 });
+    b.beat(0, info);
+    const a = createHouse({ dir, id: "a", now: 70_000 });
+    a.beat(70_000, info);
+    expect(fs.existsSync(path.join(dir, "b.json"))).toBe(false);
+  });
   test("a damaged file counts as absent", () => {
     const a = createHouse({ dir, id: "a", now: 0 });
     a.beat(0, info);

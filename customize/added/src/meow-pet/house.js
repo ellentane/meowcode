@@ -17,6 +17,7 @@ import path from "node:path";
 export const HEARTBEAT_MS = 2000;
 export const DEAD_MS = 6000;
 const STALE_LOCK_MS = 2000;
+const CLEAR_MS = 60_000; // a session dead this long has its file cleared away
 
 export function houseDir(env = process.env) {
   const run = env.XDG_RUNTIME_DIR;
@@ -38,13 +39,28 @@ function readJson(file) {
   }
 }
 
+// Writes through a temporary file; makes the folder again if it was wiped under us (logind clears
+// the runtime dir on the last logout, even with sessions still running in tmux).
 function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value));
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value));
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(value));
+  }
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
-const alive = (s, now) => s && typeof s.heartbeat === "number" && now - s.heartbeat <= DEAD_MS;
+// A heartbeat from the future (the clock stepped back) doesn't keep a dead session alive.
+const alive = (s, now) =>
+  s && typeof s.heartbeat === "number" && now - s.heartbeat <= DEAD_MS && s.heartbeat - now <= HEARTBEAT_MS;
 // cat.json's holder still counts while it is alive, or for a moment after a claim it made before its
 // first beat
 const holding = (cat, live, now) =>
@@ -68,7 +84,7 @@ export function createHouse({ dir, id, now }) {
   let lastBeat = now;
   const startedAt = now;
 
-  function sessions(t) {
+  function sessions(t, { clear = false } = {}) {
     const out = [];
     let names = [];
     try {
@@ -76,8 +92,10 @@ export function createHouse({ dir, id, now }) {
     } catch {}
     for (const name of names) {
       if (!name.endsWith(".json") || name === "cat.json") continue;
-      const s = readJson(path.join(dir, name));
+      const file = path.join(dir, name);
+      const s = readJson(file);
       if (alive(s, t) && typeof s.id === "string") out.push(s);
+      else if (clear && (!s || typeof s.heartbeat !== "number" || t - s.heartbeat > CLEAR_MS)) fs.rmSync(file, { force: true });
     }
     return out;
   }
@@ -88,12 +106,24 @@ export function createHouse({ dir, id, now }) {
     return holding(cat, live, t) ? cat.holder : electee(live);
   }
 
+  // Runs fn holding cat.lock; false when another session holds it. The lock carries a token, so
+  // only its owner removes it.
   function withLock(fn) {
+    const token = `${process.pid}.${Math.random().toString(36).slice(2)}`;
     let fd = null;
-    for (let attempt = 0; attempt < 2 && fd === null; attempt++) {
+    for (let attempt = 0; attempt < 3 && fd === null; attempt++) {
       try {
         fd = fs.openSync(lockFile, "wx");
-      } catch {
+        fs.writeSync(fd, token);
+      } catch (e) {
+        if (fd !== null) {
+          fs.closeSync(fd);
+          fd = null;
+        }
+        if (e?.code === "ENOENT") {
+          fs.mkdirSync(dir, { recursive: true });
+          continue;
+        }
         // a lock left by a crash goes away after a couple of seconds
         try {
           if (Date.now() - fs.statSync(lockFile).mtimeMs > STALE_LOCK_MS) fs.rmSync(lockFile, { force: true });
@@ -106,7 +136,9 @@ export function createHouse({ dir, id, now }) {
       return fn();
     } finally {
       fs.closeSync(fd);
-      fs.rmSync(lockFile, { force: true });
+      try {
+        if (fs.readFileSync(lockFile, "utf8") === token) fs.rmSync(lockFile, { force: true });
+      } catch {}
     }
   }
 
@@ -118,6 +150,9 @@ export function createHouse({ dir, id, now }) {
   return {
     id,
     beat(t, info = {}) {
+      // just woke (the machine slept, or the loop stalled): every other heartbeat looks stale
+      // until the others beat too, so don't hand the cat around this time
+      const woke = t - lastBeat > DEAD_MS;
       lastBeat = t;
       if (info.focused) lastFocusAt = t;
       writeJson(mine, {
@@ -135,8 +170,11 @@ export function createHouse({ dir, id, now }) {
         heartbeat: t,
       });
       // cat.json naming nobody alive: write down who has the cat now
-      const live = sessions(t);
-      if (!holding(readJson(catFile), live, t)) withLock(() => writeHolder(electee(live), t));
+      if (woke || holding(readJson(catFile), sessions(t), t)) return;
+      withLock(() => {
+        const live = sessions(t, { clear: true });
+        if (!holding(readJson(catFile), live, t)) writeHolder(electee(live), t);
+      });
     },
     holder,
     holds(t) {
