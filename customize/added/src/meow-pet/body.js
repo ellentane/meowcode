@@ -4,6 +4,9 @@
 // on; the sprite's top row is y - 2 and its left column is x, so it covers x .. x + 8. The cat
 // stands on a platform when its middle column is over it; the world's bottom row is always a floor.
 // Positions are floats; the views round them when they draw. Pure: every call returns a new body.
+// A world may have exits: { left, right } (a neighboring window on that side). Through an open
+// side the cat can walk out; stepBody marks the body `exited: "left" | "right"` once all of it is
+// past the edge. A closed side is a wall.
 
 export const CAT_W = 9;
 export const CAT_H = 3;
@@ -15,6 +18,8 @@ export const MAX_STEP = 0.25; // seconds of physics per step, at most
 const mid = (x) => x + Math.floor(CAT_W / 2);
 const maxX = (world) => Math.max(0, world.width - CAT_W);
 const floorY = (world) => Math.max(CAT_H - 1, world.height - 1);
+// partly through an exit: it keeps the footing it had
+const outside = (world, x) => x < 0 || x > maxX(world);
 
 // The highest platform at or below the feet (row y) under the cat's middle column, or null.
 export function platformBelow(world, x, y) {
@@ -55,13 +60,17 @@ export function stepBody(body, dt, world, intent) {
     if (intent?.jump > 0) {
       b.vy = -Math.sqrt(2 * GRAVITY * intent.jump);
       b.grounded = false;
-    } else if (platformBelow(world, b.x, b.y)?.y !== b.y && b.y < floorY(world)) {
+    } else if (!outside(world, b.x) && platformBelow(world, b.x, b.y)?.y !== b.y && b.y < floorY(world)) {
       b.grounded = false; // its ledge went away
       b.vy = 0;
     }
   }
 
-  b.x = Math.min(Math.max(b.x + b.vx * dt, 0), maxX(world));
+  const lo = world.exits?.left ? -CAT_W : 0;
+  const hi = world.exits?.right ? world.width : maxX(world);
+  b.x = Math.min(Math.max(b.x + b.vx * dt, lo), hi);
+  if (world.exits?.right && b.x >= world.width) b.exited = "right";
+  else if (world.exits?.left && b.x <= -CAT_W) b.exited = "left";
 
   if (!b.grounded) {
     const from = b.y;

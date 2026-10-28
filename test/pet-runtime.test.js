@@ -11,7 +11,7 @@ const present = fs.existsSync(`${SRC}/meow-pet/runtime.js`);
 const suite = present ? describe : describe.skip;
 const { startCat } = present ? await import(`${SRC}/meow-pet/runtime.js`) : {};
 const { catMode } = present ? await import(`${SRC}/meow-pet/settings.js`) : {};
-const { emit, subscribe } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
+const { emit, subscribe, createSenseHub } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
 
 function fakeTime(start = 1_000_000) {
   let now = start;
@@ -85,10 +85,10 @@ suite("startCat", () => {
     const env = envFor();
     start({ env, config: { meowCat: "lively" }, ...clock });
     clock.advance(2000);
-    expect(clock.delays).toContain(333);
     emit({ type: "status", status: "working", blockedOn: null });
     clock.advance(30_000);
     expect(clock.delays).toContain(250);
+    expect(clock.delays).toContain(333);
     // 100 ms only as the answer to an event (a poke), never as the moving rate
     expect(clock.delays.filter((d) => d === 100).length).toBeLessThan(5);
     emit({ type: "focus", focused: false });
@@ -104,10 +104,12 @@ suite("startCat", () => {
   test("one window holds the cat; the other renders nothing but keeps beating", () => {
     const clock = fakeTime();
     const run = tmp("meow-run-");
-    const a = start({ env: envFor(run), config: {}, ...clock });
+    const a = start({ env: envFor(run), config: {}, hub: createSenseHub(), ...clock });
     clock.advance(100);
-    const b = start({ env: envFor(run), config: {}, ...clock });
-    clock.advance(3000);
+    const hubB = createSenseHub();
+    const b = start({ env: envFor(run), config: {}, hub: hubB, ...clock });
+    hubB.feed({ type: "focus", focused: false });
+    clock.advance(8000);
     expect(a.render()).not.toBe(null);
     expect(b.render()).toBe(null);
     expect(fs.readdirSync(path.join(run, "meowcode", "house")).filter((f) => f !== "cat.json" && f.endsWith(".json"))).toHaveLength(2);
@@ -116,9 +118,11 @@ suite("startCat", () => {
     const clock = fakeTime();
     const run = tmp("meow-run-");
     const envA = envFor(run), envB = envFor(run);
-    const a = start({ env: envA, config: {}, ...clock });
+    const hubA = createSenseHub(), hubB = createSenseHub();
+    const a = start({ env: envA, config: {}, hub: hubA, ...clock });
     clock.advance(100);
-    const b = start({ env: envB, config: {}, ...clock });
+    const b = start({ env: envB, config: {}, hub: hubB, ...clock });
+    hubB.feed({ type: "focus", focused: false }); // only one window has focus
     clock.advance(30_000);
     expect(fs.existsSync(petFile(envA))).toBe(false);
     clock.advance(31_000);

@@ -11,7 +11,7 @@ import patch from "../customize/patches/69-cat-floor.js";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/floor-view.js`);
 const suite = present ? describe : describe.skip;
-const { floorRows, floorWorld, floorCells, FLOOR_ROWS } = present ? await import(`${SRC}/meow-pet/floor-view.js`) : {};
+const { floorRows, floorWorld, floorCells, traceCells, FLOOR_ROWS } = present ? await import(`${SRC}/meow-pet/floor-view.js`) : {};
 
 const render = (over = {}) => ({ x: 20, y: 3, pose: "sit", facing: "right", effects: [], props: [], ...over });
 const text = (rows) => rows.map((r) => r.map((c) => c.ch).join(""));
@@ -57,6 +57,28 @@ suite("the floor", () => {
   test("a wide effect glyph never leaves a row wider than the band", () => {
     const rows = floorCells(render({ effects: [{ glyph: "zz", dx: 8, dy: -1, ttl: 1 }] }), 30, "quadrant");
     expect(rows.every((r) => r.length === 30)).toBe(true);
+  });
+});
+
+suite("traces", () => {
+  const text = (rows) => rows.map((r) => r.map((c) => c.ch).join(""));
+  test("paw prints lead to the edge it left by, with where it went", () => {
+    const rows = traceCells({ side: "right", at: 0, title: "proj", name: "Mochi" }, 60, 5_000);
+    expect(rows).toHaveLength(4);
+    expect(text(rows)[3].trimEnd().endsWith("·")).toBe(true);
+    expect(text(rows)[3].slice(0, 30).trim()).toBe("");
+    expect(text(rows)[2]).toContain("Mochi → proj");
+    expect(text(rows)[2].trimEnd().length).toBeLessThanOrEqual(60);
+  });
+  test("they fade: fewer prints as the minute goes by", () => {
+    const count = (age) => text(traceCells({ side: "left", at: 0, title: null, name: null }, 60, age))[3].split("·").length - 1;
+    expect(count(1_000)).toBeGreaterThan(count(50_000));
+    expect(text(traceCells({ side: "left", at: 0, title: null, name: null }, 60, 1_000))[2]).toContain("The cat");
+  });
+  test("through the door: no prints, just where it went", () => {
+    const rows = traceCells({ side: null, at: 0, title: "other", name: null }, 60, 1_000);
+    expect(text(rows)[3].includes("·")).toBe(false);
+    expect(text(rows).join("")).toContain("The cat → other");
   });
 });
 

@@ -135,3 +135,49 @@ export function watchHypr(onEvent, { env = process.env } = {}) {
     } catch {}
   };
 }
+
+// This session's window and every client, kept current: the handshake at start (the title is
+// pushed on the terminal's title stack, set to a token and popped back), then a fresh
+// `hyprctl -j clients` whenever the event socket says something moved. write(s) writes to the
+// terminal. -> { window() -> client | null, clients() -> clients, stop() }
+export function liveHypr({ env = process.env, write }) {
+  let mine = null;
+  let list = [];
+  let stopped = false;
+  let pending = null;
+  const token = `meowcat-${Math.random().toString(36).slice(2, 8)}`;
+  const refresh = async () => {
+    const c = await readClients(env);
+    if (!c || stopped) return;
+    list = c;
+    if (mine) mine = c.find((x) => x.address === mine.address) ?? null;
+  };
+  const setTitle = (t) => write(t === null ? "\x1b[23;2t" : `\x1b[22;2t\x1b]2;${t}\x07`);
+  handshake({ setTitle, readClients: () => readClients(env), token })
+    .then((c) => {
+      if (stopped || !c) return;
+      mine = c;
+      return refresh();
+    })
+    .catch(() => {});
+  const stopWatch = watchHypr(
+    () => {
+      if (pending || stopped) return;
+      pending = setTimeout(() => {
+        pending = null;
+        refresh().catch(() => {});
+      }, 100);
+      pending.unref?.();
+    },
+    { env },
+  );
+  return {
+    window: () => mine,
+    clients: () => list,
+    stop() {
+      stopped = true;
+      stopWatch();
+      clearTimeout(pending);
+    },
+  };
+}

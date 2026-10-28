@@ -18,7 +18,7 @@ import { useTerminalFocus } from "../ui/hooks/terminal/terminal-focus-clock.js";
 import { detectMascotStyle, restingPaint, MASCOT_WIDTH, MASCOT_HEIGHT } from "../meow-mascot.js";
 import { petSprite } from "./sprites.js";
 import { emit } from "./senses.js";
-import { useCatRuntime, useCatRender } from "./runtime.js";
+import { useCatRuntime, useCatRender, useCatTraces } from "./runtime.js";
 import { setCatLook, setScreenRuntime } from "./screen-view.js";
 
 ReactExports();
@@ -65,6 +65,28 @@ export function floorCells(render, columns, style = STYLE) {
     [...String(e.glyph)].forEach((ch, i) => {
       put(render.x + e.dx + i, top + e.dy, { ch, kind: "effect", color: EFFECT_COLOR[e.glyph] ?? EFFECT_COLOR[ch] ?? "subtle" });
     });
+  return rows;
+}
+
+const TRACE_MS = 60_000;
+const PRINTS = 6;
+
+// The floor after the cat left this window (trace: { side, at, title, name }, from the runtime):
+// paw prints fading toward the edge it left by and, dim at that edge, where it went. Same rows of
+// cells as floorCells.
+export function traceCells(trace, columns, now) {
+  const rows = Array.from({ length: FLOOR_ROWS }, () => Array.from({ length: columns }, () => ({ ch: " ", kind: "blank" })));
+  const age = Math.max(0, now - trace.at);
+  const left = Math.max(0, Math.ceil(PRINTS * (1 - age / TRACE_MS)));
+  for (let i = 0; i < left && trace.side; i++) {
+    const x = trace.side === "right" ? columns - 2 - i * 4 : 1 + i * 4;
+    if (x >= 0 && x < columns) rows[FLOOR_ROWS - 1][x] = { ch: "·", kind: "trace", color: "subtle" };
+  }
+  const label = [...`${trace.name ?? "The cat"} → ${trace.title ?? "another window"}`].slice(0, Math.max(0, columns - 2));
+  const start = trace.side === "right" ? columns - 1 - label.length : 1;
+  label.forEach((ch, i) => {
+    rows[FLOOR_ROWS - 2][start + i] = { ch, kind: "trace", color: "subtle" };
+  });
   return rows;
 }
 
@@ -120,13 +142,15 @@ function Floor() {
   }, [rt, fullscreen, hidden, theme]);
 
   const render = useCatRender(rt);
-  if (!shown || !render) return null;
+  const trace = useCatTraces(rt);
+  if (!shown || (!render && !trace)) return null;
   const paint = restingPaint(theme);
+  const rowsOf = render ? floorCells(render, columns) : traceCells(trace, columns, Date.now());
   return jsx(Box, {
     flexDirection: "column",
     flexShrink: 0,
     height: FLOOR_ROWS,
-    children: floorCells(render, columns).map((cells, y) => jsx(FloorRow, { cells, paint }, y)),
+    children: rowsOf.map((cells, y) => jsx(FloorRow, { cells, paint }, y)),
   });
 }
 

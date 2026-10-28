@@ -7,7 +7,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/brain.js`);
 const suite = present ? describe : describe.skip;
-const { rng, createBrain, step, setWorld, BEHAVIORS } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
+const { rng, createBrain, step, setWorld, enter, BEHAVIORS } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { newInner } = present ? await import(`${SRC}/meow-pet/mood.js`) : {};
 
 const floor = { width: 80, height: 4, platforms: [{ x0: 0, x1: 79, y: 3 }], props: [] };
@@ -117,6 +117,20 @@ suite("the brain", () => {
     ] });
     const x = (t) => frames.find((f) => Math.abs(f.t - t) < 0.05).render.props[0].x;
     expect(Math.abs(x(2.5) - x(2))).toBeGreaterThan(1);
+  });
+  test("a window waiting next door pulls it to that edge", () => {
+    const world = { ...floor, exits: { left: false, right: true } };
+    const frames = run({}, 15, { world, moments: [{ at: 1, moment: { type: "house", waitingElsewhere: { id: "b", side: "right" }, focusedElsewhere: null } }] });
+    expect(behaviorsDuring(frames).has("visit")).toBe(true);
+    expect(frames.some((f) => f.render.x > 80 - 9)).toBe(true);
+  });
+  test("entering from the left it walks in from the edge", () => {
+    let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: true, right: false } }, seed: 1, now: 0 });
+    s = enter(s, { side: "left", y: 3 });
+    expect(s.body.x).toBeLessThan(0);
+    const random = rng(1);
+    for (let i = 0; i < 30; i++) s = step(s, 0.1, { snapshot: SNAP, moments: [], mode: "adaptive", reducedMotion: false }, random).state;
+    expect(s.body.x).toBeGreaterThanOrEqual(4);
   });
   test("a nap lasts while nothing happens", () => {
     const frames = run({}, 60, { moments: [{ at: 1, moment: { type: "interact", action: "nap" } }] });

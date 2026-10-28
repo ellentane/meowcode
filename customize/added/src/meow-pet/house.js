@@ -192,6 +192,27 @@ export function createHouse({ dir, id, now }) {
       });
       return readJson(catFile)?.holder === id;
     },
+    // Walks the cat over to session `to` through its `side` edge ("left" | "right", or null for
+    // through the door): cat.json names `to` and keeps what it needs to enter (height on screen in
+    // pixels, speed, behavior) until it takes it.
+    handoff(t, { to, side = null, y_px = null, vx = 0, behavior = null }) {
+      return Boolean(withLock(() => {
+        writeJson(catFile, { holder: to, since: t, handoff: { from: id, side, y_px, vx, behavior, at: t } });
+        return true;
+      }));
+    },
+    // The handoff waiting for this session, once: its `side` is the edge the cat comes in by.
+    takeHandoff(t) {
+      const cat = readJson(catFile);
+      const h = cat?.handoff;
+      if (cat?.holder !== id || !h || h.from === id) return null;
+      withLock(() => {
+        const now = readJson(catFile);
+        if (now?.holder === id && now.handoff?.at === h.at) writeJson(catFile, { ...now, handoff: null });
+      });
+      const enter = h.side === "right" ? "left" : h.side === "left" ? "right" : null;
+      return { ...h, side: enter };
+    },
     // Passes the cat to the most recently focused other session (or nobody).
     release(t = lastBeat) {
       withLock(() => {

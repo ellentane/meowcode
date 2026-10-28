@@ -93,3 +93,26 @@ suite("platformBelow", () => {
     expect(platformBelow({ ...world, platforms: [] }, 12, 5)).toBe(null);
   });
 });
+
+suite("exits", () => {
+  const open = { ...floor, exits: { left: false, right: true } };
+  test("walking off an open side leaves the world, and says which side", () => {
+    let b = { x: 66, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
+    for (let i = 0; i < 40 && !b.exited; i++) b = stepBody(b, 0.1, open, { walk: 1, run: false, jump: 0 });
+    expect(b.exited).toBe("right");
+    expect(b.x).toBeGreaterThanOrEqual(80);
+  });
+  test("half way out it is still walking on the floor", () => {
+    let b = { x: 66, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
+    for (let i = 0; i < 20; i++) b = stepBody(b, 0.1, open, { walk: 1, run: false, jump: 0 });
+    expect(b.x).toBeGreaterThan(71);
+    expect(b.exited).toBeUndefined();
+    expect(b).toMatchObject({ y: 3, grounded: true });
+  });
+  test("an edge with no neighbor is a wall", () => {
+    let b = { x: 10, y: 3, vx: 0, vy: 0, facing: "left", grounded: true };
+    for (let i = 0; i < 40; i++) b = stepBody(b, 0.1, open, { walk: -1, run: false, jump: 0 });
+    expect(b.x).toBe(0);
+    expect(b.exited).toBeUndefined();
+  });
+});

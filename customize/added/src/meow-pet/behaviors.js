@@ -299,6 +299,41 @@ export const BEHAVIORS = [
       return ctx.t < ctx.data.stretchUntil ? { pose: "stretch" } : "done";
     },
   },
+  {
+    // another window pulls it: one waiting for you hard, the focused one more with a higher bond.
+    // It walks off the edge on that side (the runtime hands it over there).
+    name: "visit",
+    priority: true,
+    score: (ctx) => {
+      const h = ctx.s.house;
+      if (h?.waitingElsewhere?.side) return 0.92;
+      if (h?.focusedElsewhere?.side) return 0.3 + 0.5 * ctx.inner.bond;
+      return 0;
+    },
+    start: () => {},
+    update: (ctx) => {
+      const h = ctx.s.house;
+      const side = h?.waitingElsewhere?.side ?? h?.focusedElsewhere?.side;
+      if (!side || ctx.noWalk) return "done";
+      return { walk: side === "right" ? 1 : -1, run: Boolean(h?.waitingElsewhere?.side) || ctx.inner.bond > 0.5 };
+    },
+  },
+  {
+    // just came in from another window: it walks in from that edge
+    name: "arrive",
+    priority: true,
+    score: (ctx) => (ctx.cued("arrive", 1) ? 0.97 : 0),
+    start: (ctx) => {
+      ctx.data.side = ctx.s.arriveSide;
+      ctx.data.until = ctx.t + 4;
+    },
+    update: (ctx) => {
+      const x = ctx.body.x;
+      const inside = ctx.data.side === "right" ? x <= ctx.world.width - CAT_W - 6 : x >= 6;
+      if (inside || over(ctx) || ctx.noWalk) return "done";
+      return { walk: ctx.data.side === "right" ? -1 : 1 };
+    },
+  },
 ];
 
 export const BEHAVIOR_BY_NAME = Object.fromEntries(BEHAVIORS.map((b) => [b.name, b]));

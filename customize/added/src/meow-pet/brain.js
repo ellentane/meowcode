@@ -61,11 +61,25 @@ export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
     yarn: null,
     spot: null,
     held: null,
+    house: null,
+    arriveSide: null,
     meow: false,
     petTimes: [],
     idleSince: 0,
     pose: "sit",
   };
+}
+
+// The cat comes in from another window by its `side` edge ("left" | "right"; null: through the
+// door, at the left), at row y (it drops to a ledge if that is mid-air), facing inward.
+export function enter(state, { side = null, y = null } = {}) {
+  const world = state.world;
+  const from = side ?? "left";
+  const x = from === "left" ? (world.exits?.left ? -CAT_W + 1 : 0) : world.exits?.right ? world.width - 1 : Math.max(0, world.width - CAT_W);
+  const row = Number.isFinite(y) ? Math.min(Math.max(Math.round(y), 2), world.height - 1) : groundY(world, x);
+  const body = { x, y: row, vx: 0, vy: 0, facing: from === "left" ? "right" : "left", grounded: row === groundY(world, x) };
+  const s = { ...state, body, cues: { ...state.cues, arrive: state.t }, arriveSide: from, held: null };
+  return s;
 }
 
 export function setWorld(state, world) {
@@ -106,6 +120,10 @@ function hear(s, m) {
         s.cues.greet = t;
         s.meow = Boolean(m.meow);
       }
+      break;
+    case "house":
+      // where the other windows are and what they want: { waitingElsewhere, focusedElsewhere }
+      s.house = { waitingElsewhere: m.waitingElsewhere ?? null, focusedElsewhere: m.focusedElsewhere ?? null };
       break;
     case "returned":
       s.cues.greet = t;
