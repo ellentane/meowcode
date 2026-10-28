@@ -1,0 +1,146 @@
+[
+  {
+    "address": "0x556a03a6b860",
+    "mapped": true,
+    "hidden": false,
+    "at": [
+      6,
+      51
+    ],
+    "size": [
+      1269,
+      1543
+    ],
+    "workspace": {
+      "id": 1,
+      "name": "1"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "kitty",
+    "title": "meowcode",
+    "pid": 5374,
+    "focusHistoryID": 6,
+    "fullscreen": 0
+  },
+  {
+    "address": "0x556a038ed5c0",
+    "mapped": true,
+    "hidden": false,
+    "at": [
+      1285,
+      51
+    ],
+    "size": [
+      1269,
+      1543
+    ],
+    "workspace": {
+      "id": 1,
+      "name": "1"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "kitty",
+    "title": "meowcode",
+    "pid": 5374,
+    "focusHistoryID": 0,
+    "fullscreen": 0
+  },
+  {
+    "address": "0x556a03ba0cd0",
+    "mapped": true,
+    "hidden": false,
+    "at": [
+      6,
+      51
+    ],
+    "size": [
+      2548,
+      1543
+    ],
+    "workspace": {
+      "id": 3,
+      "name": "3"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "firefox",
+    "title": "browser",
+    "pid": 5653,
+    "focusHistoryID": 3,
+    "fullscreen": 0
+  },
+  {
+    "address": "0x556a04482780",
+    "mapped": true,
+    "hidden": false,
+    "at": [
+      6,
+      51
+    ],
+    "size": [
+      2548,
+      1543
+    ],
+    "workspace": {
+      "id": 4,
+      "name": "4"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "kitty",
+    "title": "meowcode",
+    "pid": 5374,
+    "focusHistoryID": 4,
+    "fullscreen": 0
+  },
+  {
+    "address": "0x556a03c1b3a0",
+    "mapped": true,
+    "hidden": false,
+    "at": [
+      6,
+      51
+    ],
+    "size": [
+      1269,
+      1543
+    ],
+    "workspace": {
+      "id": 2,
+      "name": "2"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "Spotify",
+    "title": "music",
+    "pid": 6337,
+    "focusHistoryID": 1,
+    "fullscreen": 0
+  },
+  {
+    "address": "0x556a03bd84d0",
+    "mapped": true,
+    "hidden": false,
+    "at": [
+      1285,
+      51
+    ],
+    "size": [
+      1269,
+      1543
+    ],
+    "workspace": {
+      "id": 2,
+      "name": "2"
+    },
+    "floating": false,
+    "monitor": 0,
+    "class": "com.github.wwmm.easyeffects",
+    "title": "audio",
+    "pid": 1685,
+    "focusHistoryID": 5,
+    "fullscreen": 0
+  }
+]

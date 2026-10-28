@@ -1,0 +1,137 @@
+// Window geometry from Hyprland, for the cat to walk between windows. A session finds its own
+// window with a title handshake (several kitty windows share one process, so the pid can't tell
+// them apart): it sets its terminal title to a token for a moment, finds that title in
+// `hyprctl -j clients`, and restores the title. From then on Hyprland's event socket says when
+// windows move, open, close, change title or focus, or the workspace changes.
+//
+// Without HYPRLAND_INSTANCE_SIGNATURE nothing here connects or runs; the house works as before
+// (every other session is "through the door").
+//
+// A client is hyprctl's: { address, at: [x, y], size: [w, h], workspace: { id }, hidden, mapped,
+// title, ... }, in pixels on the global layout.
+
+import { execFile } from "node:child_process";
+import net from "node:net";
+import path from "node:path";
+
+const POLLS = 5;
+const POLL_MS = 100;
+const NEAR_CELLS = 2; // edges this close (in cells) touch
+const EVENTS = new Set(["movewindow", "openwindow", "closewindow", "activewindow", "workspace", "windowtitle", "focusedmon"]);
+
+export const hyprAvailable = (env = process.env) => Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
+
+// hyprctl's clients, or null
+export function readClients(env = process.env) {
+  if (!hyprAvailable(env)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile("hyprctl", ["-j", "clients"], { timeout: 2000, env }, (err, out) => {
+      if (err) return resolve(null);
+      try {
+        const v = JSON.parse(out);
+        resolve(Array.isArray(v) ? v : null);
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+export function findWindow({ clients, token }) {
+  return (clients ?? []).find((c) => typeof c?.title === "string" && c.title.includes(token)) ?? null;
+}
+
+// setTitle(token) then setTitle(null) to restore; readClients() -> clients; -> the client or null.
+export async function handshake({ setTitle, readClients: read = () => readClients(), token, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  try {
+    setTitle(token);
+    for (let i = 0; i < POLLS; i++) {
+      if (i) await sleep(POLL_MS);
+      let clients = null;
+      try {
+        clients = await read();
+      } catch {
+        return null;
+      }
+      const found = findWindow({ clients, token });
+      if (found) return found;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      setTitle(null);
+    } catch {}
+  }
+}
+
+// The size of one cell in pixels: the window's size over the session's columns and rows.
+export function cellSize(client, { columns, rows }) {
+  if (!client?.size || !(columns > 0) || !(rows > 0)) return null;
+  return { w: client.size[0] / columns, h: client.size[1] / rows };
+}
+
+// A height in pixels as a row of `client` with cells of `cellPx`.
+export function toRow(px, client, cellPx) {
+  return Math.floor((px - client.at[1]) / cellPx.h);
+}
+
+const visible = (c) => c && c.mapped !== false && !c.hidden;
+const sameSpace = (a, b) => a.workspace?.id !== undefined && a.workspace.id === b.workspace?.id;
+
+// The windows touching `me` on the left and on the right, on the same workspace and overlapping
+// the cat's height (at.y_px, in pixels), their edges within two cells.
+export function neighbors(clients, me, { cellPx, at }) {
+  const near = NEAR_CELLS * (cellPx?.w ?? 10);
+  const y = at.y_px;
+  const out = { left: null, right: null };
+  if (!me) return out;
+  const left = me.at[0];
+  const right = me.at[0] + me.size[0];
+  for (const c of clients ?? []) {
+    if (c === me || (c.address && c.address === me.address) || !visible(c) || !sameSpace(c, me)) continue;
+    if (!(y >= c.at[1] && y < c.at[1] + c.size[1])) continue;
+    const cl = c.at[0], cr = c.at[0] + c.size[0];
+    if (Math.abs(cl - right) <= near && (!out.right || Math.abs(cl - right) < Math.abs(out.right.at[0] - right))) out.right = c;
+    if (Math.abs(left - cr) <= near && (!out.left || Math.abs(left - cr) < Math.abs(left - (out.left.at[0] + out.left.size[0])))) out.left = c;
+  }
+  return out;
+}
+
+// Follows Hyprland's event socket; onEvent({ type, data }) for window and workspace events
+// ("movewindowv2" arrives as "movewindow"). Never reconnects. -> stop()
+export function watchHypr(onEvent, { env = process.env } = {}) {
+  if (!hyprAvailable(env) || !env.XDG_RUNTIME_DIR) return () => {};
+  const sock = path.join(env.XDG_RUNTIME_DIR, "hypr", env.HYPRLAND_INSTANCE_SIGNATURE, ".socket2.sock");
+  let buf = "";
+  let conn = null;
+  try {
+    conn = net.createConnection(sock);
+    conn.unref?.();
+    conn.setEncoding("utf8");
+    conn.on("error", () => {});
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        const sep = line.indexOf(">>");
+        if (sep < 0) continue;
+        const type = line.slice(0, sep).replace(/v2$/, "");
+        if (!EVENTS.has(type)) continue;
+        try {
+          onEvent({ type, data: line.slice(sep + 2) });
+        } catch {}
+      }
+    });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      conn?.destroy();
+    } catch {}
+  };
+}

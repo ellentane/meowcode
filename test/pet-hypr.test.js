@@ -1,0 +1,114 @@
+// Window geometry from Hyprland (meow-pet/hypr.js): which window a session is in, its neighbors,
+// and the event socket. Uses a recording of the real layout: two kitty windows side by side on
+// workspace 1 (one kitty process, pid shared). Imports the generated tree (MEOWCODE_SRC=...).
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const present = fs.existsSync(`${SRC}/meow-pet/hypr.js`);
+const suite = present ? describe : describe.skip;
+const { findWindow, handshake, neighbors, watchHypr, toRow, cellSize } = present ? await import(`${SRC}/meow-pet/hypr.js`) : {};
+
+const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/hypr-clients-two-kitty.json", import.meta.url), "utf8"));
+const withTitle = (clients, i, title) => clients.map((c, j) => (j === i ? { ...c, title } : c));
+const cell = { w: 10, h: 21 };
+
+suite("neighbors", () => {
+  test("the two kitty windows are each other's neighbors", () => {
+    const [a, b] = fixture;
+    expect(neighbors(fixture, a, { cellPx: cell, at: { y_px: 800 } }).right).toBe(b);
+    expect(neighbors(fixture, a, { cellPx: cell, at: { y_px: 800 } }).left).toBe(null);
+    expect(neighbors(fixture, b, { cellPx: cell, at: { y_px: 800 } }).left).toBe(a);
+  });
+  test("windows on another workspace, or not overlapping at the cat's height, are not neighbors", () => {
+    const [a, b] = fixture;
+    const moved = fixture.map((c) => (c === b ? { ...b, workspace: { id: 2, name: "2" } } : c));
+    expect(neighbors(moved, a, { cellPx: cell, at: { y_px: 800 } }).right).toBe(null);
+    const short = fixture.map((c) => (c === b ? { ...b, size: [b.size[0], 500] } : c));
+    expect(neighbors(short, a, { cellPx: cell, at: { y_px: 800 } }).right).toBe(null);
+    expect(neighbors(short, a, { cellPx: cell, at: { y_px: 300 } }).right).toEqual(short[1]);
+  });
+  test("a window further than two cells away is not a neighbor", () => {
+    const [a, b] = fixture;
+    const far = fixture.map((c) => (c === b ? { ...b, at: [b.at[0] + 30, b.at[1]] } : c));
+    expect(neighbors(far, a, { cellPx: cell, at: { y_px: 800 } }).right).toBe(null);
+  });
+  test("hidden windows are not neighbors", () => {
+    const [a, b] = fixture;
+    const hidden = fixture.map((c) => (c === b ? { ...b, hidden: true } : c));
+    expect(neighbors(hidden, a, { cellPx: cell, at: { y_px: 800 } }).right).toBe(null);
+  });
+});
+
+suite("finding the window", () => {
+  test("the window is found by its title token even when windows share a pid", () => {
+    expect(findWindow({ clients: withTitle(fixture, 1, "meowcat-7f3a"), token: "meowcat-7f3a" }).at).toEqual([1285, 51]);
+    expect(findWindow({ clients: fixture, token: "meowcat-7f3a" })).toBe(null);
+  });
+  test("the handshake sets the title, polls until the token shows, and restores the title", async () => {
+    const titles = [];
+    let polls = 0;
+    const got = await handshake({
+      setTitle: (t) => titles.push(t),
+      readClients: async () => (++polls >= 3 ? withTitle(fixture, 1, "meowcat-ab12") : fixture),
+      token: "meowcat-ab12",
+      sleep: async () => {},
+    });
+    expect(got.at).toEqual([1285, 51]);
+    expect(polls).toBe(3);
+    expect(titles).toEqual(["meowcat-ab12", null]);
+  });
+  test("a handshake that never sees the token gives up after five polls", async () => {
+    let polls = 0;
+    const titles = [];
+    const got = await handshake({ setTitle: (t) => titles.push(t), readClients: async () => (polls++, fixture), token: "nope", sleep: async () => {} });
+    expect(got).toBe(null);
+    expect(polls).toBe(5);
+    expect(titles.at(-1)).toBe(null);
+  });
+  test("a handshake whose hyprctl fails gives up quietly", async () => {
+    const got = await handshake({ setTitle: () => {}, readClients: async () => { throw new Error("no hyprctl"); }, token: "x", sleep: async () => {} });
+    expect(got).toBe(null);
+  });
+});
+
+suite("cells and pixels", () => {
+  test("pixel heights convert between different cell sizes", () => {
+    expect(toRow(851, { at: [6, 51] }, { w: 10, h: 20 })).toBe(40);
+  });
+  test("cell size is the window's size over the session's columns and rows", () => {
+    expect(cellSize(fixture[0], { columns: 127, rows: 73 })).toEqual({ w: 1269 / 127, h: 1543 / 73 });
+    expect(cellSize(fixture[0], { columns: 0, rows: 73 })).toBe(null);
+  });
+});
+
+suite("the event socket", () => {
+  test("window and workspace events arrive; others are ignored; stop closes it", async () => {
+    const run = fs.mkdtempSync(path.join(os.tmpdir(), "hypr-"));
+    fs.mkdirSync(path.join(run, "hypr", "sig1"), { recursive: true });
+    const sock = path.join(run, "hypr", "sig1", ".socket2.sock");
+    let client;
+    const server = net.createServer((c) => {
+      client = c;
+      c.write("movewindowv2>>abc,1,1\nactivewindow>>kitty,hello\nmonitoradded>>DP-1\nworkspace>>2\n");
+    });
+    await new Promise((r) => server.listen(sock, r));
+    const got = [];
+    const stop = watchHypr((e) => got.push(e), { env: { XDG_RUNTIME_DIR: run, HYPRLAND_INSTANCE_SIGNATURE: "sig1" } });
+    for (let i = 0; i < 50 && got.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(got.map((e) => e.type)).toEqual(["movewindow", "activewindow", "workspace"]);
+    expect(got[2].data).toBe("2");
+    stop();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(client.destroyed || client.readableEnded).toBe(true);
+    server.close();
+  });
+  test("without Hyprland nothing connects", () => {
+    const stop = watchHypr(() => {}, { env: {} });
+    expect(typeof stop).toBe("function");
+    stop();
+  });
+});
