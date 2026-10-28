@@ -108,7 +108,7 @@ export const BEHAVIORS = [
       const rested = ctx.inner.energy >= 0.98;
       const busy = typingOrWorking(ctx) && ctx.inner.energy >= 0.25 && !ctx.data.napped;
       if ((rested && !ctx.data.napped) || busy) return "done";
-      if (every(ctx, "z", 2.5)) ctx.effect("z", MID + 3, -1, 2);
+      if (every(ctx, "z", 4)) ctx.effect("z", MID + 3, -1, 3.5); // slow: each change is a frame
       return { pose: "sleep" };
     },
   },
@@ -250,7 +250,7 @@ export const BEHAVIORS = [
     update: (ctx) => {
       const last = Math.max(ctx.s.cues.pet ?? -Infinity, ctx.s.cues.treat ?? -Infinity);
       if (ctx.t - last > 3) return "done";
-      if (every(ctx, "heart", 0.6)) ctx.effect("♥", Math.floor(between(ctx, 1, CAT_W - 1)), -1, 1.5);
+      if (every(ctx, "heart", 0.9)) ctx.effect("♥", Math.floor(between(ctx, 1, CAT_W - 1)), -1, 1.5);
       if (every(ctx, "note", 1.2)) ctx.effect("♪", CAT_W, 0, 1);
       // several pets in a row: it rolls over
       const recent = ctx.s.petTimes.filter((p) => ctx.t - p <= 10).length;
