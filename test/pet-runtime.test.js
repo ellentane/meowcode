@@ -1,0 +1,202 @@
+// The cat's runtime (meow-pet/runtime.js, settings.js): the clock it ticks on, the house, saving,
+// and failing quietly. Time is faked through the injected `now` and `schedule`. Imports the
+// generated tree (MEOWCODE_SRC=<the customized tree>).
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+// the tree under test: the generated src/ by default, or the one verify just built
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const present = fs.existsSync(`${SRC}/meow-pet/runtime.js`);
+const suite = present ? describe : describe.skip;
+const { startCat } = present ? await import(`${SRC}/meow-pet/runtime.js`) : {};
+const { catMode } = present ? await import(`${SRC}/meow-pet/settings.js`) : {};
+const { emit, subscribe } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
+
+function fakeTime(start = 1_000_000) {
+  let now = start;
+  const timers = [];
+  const delays = [];
+  const schedule = (fn, ms) => {
+    const t = { at: now + ms, fn, live: true };
+    timers.push(t);
+    delays.push(ms);
+    return () => {
+      t.live = false;
+    };
+  };
+  const advance = (ms) => {
+    const end = now + ms;
+    for (;;) {
+      const due = timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      due.live = false;
+      now = due.at;
+      due.fn();
+    }
+    now = end;
+  };
+  return { now: () => now, schedule, advance, delays };
+}
+
+const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+const running = [];
+function start(opts) {
+  const rt = startCat({ interactive: true, ...opts });
+  if (rt) running.push(rt);
+  return rt;
+}
+// the sense hub is shared by the whole test run: start each test from a quiet session
+const quiet = () => {
+  for (const e of [{ type: "focus", focused: true }, { type: "status", status: "idle", blockedOn: null }, { type: "streaming", on: false }, { type: "typing", length: null }])
+    emit(e);
+};
+beforeEach(() => {
+  const off = subscribe(() => {});
+  quiet();
+  off();
+});
+afterEach(() => {
+  while (running.length) running.pop().stop();
+});
+const envFor = (run = tmp("meow-run-")) => ({ XDG_RUNTIME_DIR: run, CLAUDE_CONFIG_DIR: tmp("meow-cfg-"), HOME: "/nonexistent" });
+const petFile = (env) => path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "pet.json");
+
+suite("catMode", () => {
+  test("the config key, with adaptive by default and MEOWCODE_CAT=off winning", () => {
+    expect(catMode({}, {})).toBe("adaptive");
+    expect(catMode({}, { meowCat: "lively" })).toBe("lively");
+    expect(catMode({}, { meowCat: "calm" })).toBe("calm");
+    expect(catMode({}, { meowCat: "off" })).toBe("off");
+    expect(catMode({}, { meowCat: "bogus" })).toBe("adaptive");
+    expect(catMode({ MEOWCODE_CAT: "off" }, { meowCat: "lively" })).toBe("off");
+    expect(catMode({}, null)).toBe("adaptive");
+  });
+});
+
+suite("startCat", () => {
+  test("off and non-interactive start nothing", () => {
+    expect(startCat({ env: { MEOWCODE_CAT: "off" }, interactive: true, config: {} })).toBe(null);
+    expect(startCat({ env: {}, interactive: false, config: {} })).toBe(null);
+    expect(startCat({ env: {}, interactive: true, config: { meowCat: "off" } })).toBe(null);
+  });
+  test("ticks 10 Hz moving, 3 Hz resting, only heartbeats while unfocused", () => {
+    const clock = fakeTime();
+    const env = envFor();
+    start({ env, config: {}, ...clock });
+    clock.advance(2000);
+    expect(clock.delays).toContain(333);
+    emit({ type: "status", status: "working", blockedOn: null });
+    clock.advance(8000);
+    expect(clock.delays).toContain(100);
+    emit({ type: "focus", focused: false });
+    clock.advance(500);
+    clock.delays.length = 0;
+    clock.advance(10_000);
+    expect(clock.delays.length).toBeGreaterThan(0);
+    expect(clock.delays.every((d) => d === 2000)).toBe(true);
+    emit({ type: "focus", focused: true });
+    clock.advance(1000);
+    expect(clock.delays.some((d) => d === 100 || d === 333)).toBe(true);
+  });
+  test("one window holds the cat; the other renders nothing but keeps beating", () => {
+    const clock = fakeTime();
+    const run = tmp("meow-run-");
+    const a = start({ env: envFor(run), config: {}, ...clock });
+    clock.advance(100);
+    const b = start({ env: envFor(run), config: {}, ...clock });
+    clock.advance(3000);
+    expect(a.render()).not.toBe(null);
+    expect(b.render()).toBe(null);
+    expect(fs.readdirSync(path.join(run, "meowcode", "house")).filter((f) => f !== "cat.json" && f.endsWith(".json"))).toHaveLength(2);
+  });
+  test("saves every 60 s and on stop, only while holding", () => {
+    const clock = fakeTime();
+    const run = tmp("meow-run-");
+    const envA = envFor(run), envB = envFor(run);
+    const a = start({ env: envA, config: {}, ...clock });
+    clock.advance(100);
+    const b = start({ env: envB, config: {}, ...clock });
+    clock.advance(30_000);
+    expect(fs.existsSync(petFile(envA))).toBe(false);
+    clock.advance(31_000);
+    expect(fs.existsSync(petFile(envA))).toBe(true);
+    const saved = JSON.parse(fs.readFileSync(petFile(envA), "utf8"));
+    expect(saved.lastSeen).toBeGreaterThanOrEqual(1_060_000);
+    b.stop();
+    a.stop();
+    expect(fs.existsSync(petFile(envB))).toBe(false);
+  });
+  test("with no runtime dir each session keeps its own cat", () => {
+    const clock = fakeTime();
+    const rt = start({ env: { CLAUDE_CONFIG_DIR: tmp("meow-cfg-") }, config: {}, ...clock });
+    clock.advance(1000);
+    expect(rt.render()).not.toBe(null);
+  });
+  test("an exception inside the brain stops the cat for the session, not the caller", () => {
+    const clock = fakeTime();
+    const rt = start({ env: envFor(), config: {}, ...clock, step: () => { throw new Error("boom"); } });
+    let heard = 0;
+    rt.subscribe(() => heard++);
+    expect(() => clock.advance(2000)).not.toThrow();
+    expect(rt.render()).toBe(null);
+    expect(heard).toBeGreaterThan(0);
+    expect(() => rt.interact("pet")).not.toThrow();
+    expect(() => rt.setWorld({ width: 80, height: 4, platforms: [], props: [] })).not.toThrow();
+  });
+  test("script mode replays events at their times", () => {
+    const clock = fakeTime();
+    const dir = tmp("meow-script-");
+    const script = path.join(dir, "cat.jsonl");
+    fs.writeFileSync(script, [
+      { at: 0, event: { type: "status", status: "working", blockedOn: null } },
+      { at: 2000, event: { type: "tool", phase: "end", name: "Bash", ok: false } },
+    ].map((l) => JSON.stringify(l)).join("\n"));
+    const env = { ...envFor(), MEOWCODE_CAT_SCRIPT: script };
+    const rt = start({ env, config: {}, ...clock });
+    clock.advance(1900);
+    expect(rt.status().behavior).not.toBe("startle");
+    clock.advance(400);
+    expect(rt.status().behavior).toBe("startle");
+    rt.stop();
+    expect(fs.existsSync(petFile(env))).toBe(false);
+  });
+  test("/cat name is kept and saved", () => {
+    const clock = fakeTime();
+    const env = envFor();
+    const rt = start({ env, config: {}, ...clock });
+    clock.advance(500);
+    rt.interact("name", { name: "Mochi" });
+    expect(rt.status().inner.name).toBe("Mochi");
+    expect(JSON.parse(fs.readFileSync(petFile(env), "utf8")).name).toBe("Mochi");
+  });
+  test("off and on hide it for this session only", () => {
+    const clock = fakeTime();
+    const rt = start({ env: envFor(), config: {}, ...clock });
+    clock.advance(500);
+    rt.interact("off");
+    expect(rt.render()).toBe(null);
+    rt.interact("on");
+    clock.advance(500);
+    expect(rt.render()).not.toBe(null);
+  });
+  test("coming back after ten minutes away: it greets you", () => {
+    const clock = fakeTime();
+    const rt = start({ env: envFor(), config: {}, ...clock });
+    clock.advance(500);
+    emit({ type: "focus", focused: false });
+    clock.advance(11 * 60 * 1000);
+    emit({ type: "focus", focused: true });
+    clock.advance(500);
+    expect(rt.status().behavior).toBe("greet");
+  });
+  test("time since lastSeen is applied when the cat is loaded", () => {
+    const clock = fakeTime(1_800_000_000_000);
+    const env = envFor();
+    fs.mkdirSync(path.dirname(petFile(env)), { recursive: true });
+    fs.writeFileSync(petFile(env), JSON.stringify({ v: 1, name: "Mochi", energy: 0.1, mood: 0.2, lastSeen: clock.now() - 2 * 3600 * 1000 }));
+    const rt = start({ env, config: {}, ...clock });
+    clock.advance(500);
+    expect(rt.status().inner.energy).toBeCloseTo(1, 3);
+  });
+});

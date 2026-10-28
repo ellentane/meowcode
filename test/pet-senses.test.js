@@ -6,7 +6,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/senses.js`);
 const suite = present ? describe : describe.skip;
-const { emit, subscribe, snapshot, drain, isListening, wrapSubmit, setNameForSenses } = present
+const { emit, subscribe, snapshot, drain, isListening, wrapSubmit, setNameForSenses, setScripted, feed } = present
   ? await import(`${SRC}/meow-pet/senses.js`)
   : {};
 
@@ -82,6 +82,17 @@ suite("the sense hub", () => {
     expect(() => emit({ type: "turn", outcome: "ok" })).not.toThrow();
     off();
     drain();
+  });
+  test("while scripted, only feed() reaches the hub", () => {
+    const off = subscribe(() => {});
+    setScripted(true);
+    emit({ type: "turn", outcome: "ok" });
+    feed({ type: "turn", outcome: "error" });
+    expect(drain()).toEqual([{ type: "turn", outcome: "error" }]);
+    setScripted(false);
+    emit({ type: "turn", outcome: "ok" });
+    expect(drain()).toEqual([{ type: "turn", outcome: "ok" }]);
+    off();
   });
   test("wrapSubmit returns the same wrapper for the same function, and passes the call through", () => {
     let got = null;

@@ -98,7 +98,18 @@ function take(event) {
   }
 }
 
+// Script mode (MEOWCODE_CAT_SCRIPT, for screen captures): the session's own events are ignored and
+// only the script's, passed to feed(), reach the cat.
+let scripted = false;
+export function setScripted(on) {
+  scripted = Boolean(on);
+}
+
 export function emit(event) {
+  if (!scripted) feed(event);
+}
+
+export function feed(event) {
   if (listeners.size === 0) return;
   try {
     if (!event || typeof event !== "object" || !take(event)) return;
