@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { currentSessionId } from "./vendor/lodash/is-equal.js";
 import { EFFORTS, MODELS, modelFamily } from "./meow-subagent-guide.js";
+import { emit as catSense } from "./meow-pet/senses.js";
 
 // in the session's config directory (CLAUDE_CONFIG_DIR, which the meowcode launcher points at
 // ~/.local/share/meowcode/config), else ~/.claude as upstream defaults it, as the route log
@@ -94,6 +95,7 @@ export function logSubagentLaunch(args) {
     if (!entry.agentId) return false;
     live.set(entry.agentId, { launchedAt: Date.now(), requests: 0, costUsd: 0, costed: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
     if (live.size > LIVE_MAX) live.delete(live.keys().next().value);
+    catSense({ type: "helpers", delta: 1 }); // the cat is more curious while helpers run
     return appendSubagentLog(entry);
   } catch {
     return false;
@@ -170,6 +172,7 @@ export function recordSubagentSettled(agentId, status, getTask) {
     const own = live.get(agentId);
     if (!own) return false;
     live.delete(agentId);
+    catSense({ type: "helpers", delta: -1 });
     let task;
     try { task = typeof getTask === "function" ? getTask() : undefined; } catch {}
     return appendSubagentLog(outcomeEntry({ agentId, status, task, own, session: sessionId() }));
