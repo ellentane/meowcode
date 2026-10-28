@@ -42,6 +42,25 @@ checks hourly, in the background, a few bytes), `⟳ 3/6 customize` while one is
 `⟳ 1/2 names` during the naming pass. An update stops a naming pass that is still running (its
 answers are cached). Open sessions keep their binary until `/restart`; new sessions get the new one.
 
+## The cat
+
+The pink cat lives beside the chat: in the default renderer on a 4-row floor right above the
+prompt box (hidden below 24 rows or 40 columns), in fullscreen anywhere on the screen. What it
+does tells you something true: it paces or watches while the model works, pounces when a Bash
+command starts, reads along during Read and Grep, paws at the keys during Edit and Write, stretches
+when a turn ends well, startles at errors, sits by the prompt with `?` when the session needs you
+and sleeps when nothing happens. While you type it only does calm things and watches the cursor;
+your prompt saying its name or "meow" brings it over. It has a mood, energy and a bond with you
+that carry across sessions in `meowcode/pet.json` under the config directory; nothing it feels
+goes down because you were away. There is one cat for the machine: with several sessions open,
+one of them holds it (`$XDG_RUNTIME_DIR/meowcode/house/`).
+
+`/cat` says how it is; `/cat pet`, `play` (a yarn ball), `treat`, `name <name>`, `nap`, `wake`,
+`come` (to this window), `off` and `on` (this window only). `/config` has a "Cat" row: off, calm
+(never walks), adaptive (the default) or lively; `MEOWCODE_CAT=off` turns it off for one run.
+Reduced motion keeps it in place; with a screen reader there is no cat. Anything that goes wrong
+in it hides it for the session and writes one line to `meowcode/cat.log`.
+
 ## Yolo mode
 
 Upstream's bypass-permissions mode, renamed (the footer shows `⏵⏵ yolo mode on`; set it as the

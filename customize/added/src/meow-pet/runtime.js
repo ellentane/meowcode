@@ -54,9 +54,12 @@ function peekPet(file, now) {
 }
 
 // -> runtime, or null when the cat is off or the session isn't interactive. `config` is the
-// global config (read from upstream when left out); `step` replaces the brain in tests.
+// global config, or a function returning it (read from upstream when left out); the setting is
+// read again on every heartbeat, so /config's "Cat" row takes effect within two seconds. `step`
+// replaces the brain in tests.
 export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step = brainStep } = {}) {
-  const mode = config === undefined ? readCatMode(env) : catMode(env, config);
+  const readMode = () => (config === undefined ? readCatMode(env) : catMode(env, typeof config === "function" ? config() : config));
+  let mode = readMode();
   if (mode === "off" || !interactive) return null;
 
   const script = env.MEOWCODE_CAT_SCRIPT ? readScript(env.MEOWCODE_CAT_SCRIPT) : null;
@@ -203,6 +206,23 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   function beat() {
     beatCancel = null;
     const t = now();
+    const was = mode;
+    mode = readMode();
+    if (mode === "off") {
+      // switched off in /config: nothing of the cat runs but this check
+      if (was !== "off") {
+        if (brain) save(t);
+        brain = null;
+        render = null;
+        renderKey = "";
+        tickCancel?.();
+        tickCancel = null;
+        house?.leave(t);
+        notify();
+      }
+      beatCancel = schedule(guardedBeat, HEARTBEAT_MS);
+      return;
+    }
     if (house) {
       house.beat(t, info());
       const holds = house.holds(t);

@@ -180,6 +180,21 @@ suite("startCat", () => {
     clock.advance(500);
     expect(rt.render()).not.toBe(null);
   });
+  test("turning the cat off in /config hides it within a heartbeat, and on brings it back", () => {
+    const clock = fakeTime();
+    const cfg = { meowCat: "adaptive" };
+    const rt = start({ env: envFor(), config: () => cfg, ...clock });
+    clock.advance(500);
+    expect(rt.render()).not.toBe(null);
+    cfg.meowCat = "off";
+    clock.advance(2100);
+    expect(rt.render()).toBe(null);
+    expect(rt.status().mode).toBe("off");
+    cfg.meowCat = "lively";
+    clock.advance(2500);
+    expect(rt.render()).not.toBe(null);
+    expect(rt.status().mode).toBe("lively");
+  });
   test("coming back after ten minutes away: it greets you", () => {
     const clock = fakeTime();
     const rt = start({ env: envFor(), config: {}, ...clock });

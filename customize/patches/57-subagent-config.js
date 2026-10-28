@@ -1,16 +1,18 @@
-// Four /config entries for the subagent controls, right after "Dynamic workflow size" and built
+// Five /config entries, right after "Dynamic workflow size" and built
 // the same way (an enum row, saved to the global config, the row's value re-read on each draw):
 //   Subagent max model            off / haiku / sonnet / opus / fable      subagentMaxModel
 //   Subagent max effort           off / low / medium / high / xhigh        subagentMaxEffort
 //   Subagent prompt check         on / warn only / off                     subagentPromptCheck
 //   Self-routing (experimental)   off / on                                 subagentSelfRouting
+//   Cat                           off / calm / adaptive / lively           meowCat
 // The rows are not behind the workflow switches the size row sits behind: they govern every
-// subagent. The values are read by customize/added/src/meow-subagent-settings.js. The names the
+// subagent. The values are read by customize/added/src/meow-subagent-settings.js (the cat's by
+// meow-pet/settings.js, which the living cat reads on every heartbeat). The names the
 // size row uses for saving, updating the open dialog and the change log are read from its code.
 import { specifier, ensureImport, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const ANCHOR = '"Dynamic workflow size"';
-const LABELS = ["Subagent max model", "Subagent max effort", "Subagent prompt check", "Self-routing (experimental)"];
+const LABELS = ["Subagent max model", "Subagent max effort", "Subagent prompt check", "Self-routing (experimental)", "Cat"];
 const MARK = "// meowcode: subagent config";
 
 // the size row, to its closing `}] : []), `: no other row's `id:` in between, and exactly one
@@ -29,6 +31,7 @@ function target(tree) {
   return hits[0];
 }
 const importOf = (file) => `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`;
+const catImportOf = (file) => `import { readCatSetting } from "${specifier(file, "meow-pet/settings.js")}";`;
 
 // one enum row. `shown` maps a stored value to its option label, `stored` the other way.
 function row({ id, label, key, options, shownExpr, storedExpr, save, update, log }) {
@@ -69,6 +72,8 @@ function rows(save, update, log) {
       shownExpr: `readSubagentSettings().promptCheck === "warn" ? "warn only" : readSubagentSettings().promptCheck`, storedExpr: `choice === "warn only" ? "warn" : choice` }),
     row({ ...common, id: "subagentSelfRouting", label: LABELS[3], key: "subagentSelfRouting", options: ["off", "on"],
       shownExpr: `readSubagentSettings().selfRouting ? "on" : "off"`, storedExpr: `choice === "on"` }),
+    row({ ...common, id: "meowCat", label: LABELS[4], key: "meowCat", options: ["off", "calm", "adaptive", "lively"],
+      shownExpr: `readCatSetting()`, storedExpr: `choice` }),
   ].join(", ");
 }
 
@@ -88,6 +93,7 @@ export default {
       tree.write(file, text);
     }
     ensureImport(tree, file, importOf(file));
+    ensureImport(tree, file, catImportOf(file));
   },
   async assert(tree) {
     const file = target(tree);
@@ -98,5 +104,6 @@ export default {
     for (const label of LABELS) if (!text.includes(`label: ${JSON.stringify(label)},`)) throw new AnchorMissing(`${file}: the ${JSON.stringify(label)} entry is missing`);
     if (!new RegExp(`${escapeRe(MARK)}\\s*\\{\\s*id: "subagentMaxModel"`).test(text)) throw new AnchorMissing(`${file}: the entries are not where the size row ends`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: meow-subagent-settings import missing`);
+    if (!text.includes(catImportOf(file))) throw new AnchorMissing(`${file}: meow-pet/settings import missing`);
   },
 };

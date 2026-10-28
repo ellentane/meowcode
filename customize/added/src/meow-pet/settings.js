@@ -11,6 +11,15 @@ export function catMode(env = process.env, globalConfig) {
   return CAT_MODES.includes(v) ? v : "adaptive";
 }
 
+// The /config row's value: the saved setting, whatever MEOWCODE_CAT says for this run.
+export function readCatSetting() {
+  let config = null;
+  try {
+    config = getGlobalConfig();
+  } catch {}
+  return catMode({}, config);
+}
+
 export function readCatMode(env = process.env) {
   let config = null;
   try {
