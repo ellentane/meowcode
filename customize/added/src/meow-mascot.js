@@ -494,7 +494,6 @@ export function MeowMascot(props = {}) {
 
 const SCENE_WIDTH = 58;
 const SCENE_MIN_ROWS = 30;
-const VERSION = "2.1.288";
 
 // Star positions (col,row) around the cat; each twinkles on its own phase.
 const STARS = [
@@ -517,7 +516,9 @@ function useTwinkle(enabled) {
   return tick;
 }
 
-export function MeowWelcome() {
+// version: the release, which patch 11 reads from upstream's welcome module (the bundler inlines it
+// there, and an added file has no copy of its own)
+export function MeowWelcome({ version } = {}) {
   const hidden = useIsHidden();
   const { rows } = useTerminalSize();
   const theme = useResolvedTheme();
@@ -530,7 +531,7 @@ export function MeowWelcome() {
     children: [
       jsx(Text, { color: "meow_body", bold: true, children: "Welcome to Meowcode" }),
       " ",
-      jsxs(Text, { dimColor: true, children: ["v", VERSION] }),
+      ...(version ? [jsxs(Text, { dimColor: true, children: ["v", version] })] : []),
     ],
   });
   if (hidden || rows < SCENE_MIN_ROWS) return title;
