@@ -8,6 +8,8 @@
 //   tui           the interactive UI renders under a pty: banner, prompt
 //   visual        the mascot is drawn in the pink/purple gradient (upstream's is orange), and
 //                 no "Claude Code"/"Clawd" anywhere on screen
+//   cat           the living cat is on its floor right above the prompt box, in the gradient
+//                 (scripted to nap, so the screen settles)
 //   tests         bun test, against the tree this binary was built from
 //
 // The TUI runs against a throwaway config (onboarding done, its directory trusted, nobody logged
@@ -18,7 +20,7 @@ import path from "node:path";
 import { REPO, sh, log } from "../lib/run.js";
 import { STORE, at } from "../lib/store.js";
 
-function python() {
+export function python() {
   const venv = at("venv");
   const py = path.join(venv, "bin/python3");
   if (sh(py, ["-c", "import pyte"], { allowFail: true }).status === 0) return py;
@@ -33,10 +35,35 @@ function screen(bin, dir, version) {
   fs.mkdirSync(cwd, { recursive: true });
   fs.mkdirSync(config, { recursive: true });
   fs.writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, theme: "dark", projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+  // the cat naps (its closed eyes are what the screen waits for), so the screen settles
+  const script = path.join(dir, "cat-nap.jsonl");
+  fs.writeFileSync(script, `${JSON.stringify({ at: 0, event: { type: "interact", action: "nap" } })}\n`);
   const r = sh(python(), [path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
-    "--until", `Meowcode v${version}`, "--until", "❯", "--", bin],
-  { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "" } });
+    "--until", `Meowcode v${version}`, "--until", "❯", "--until", "‿ ω ‿", "--", bin],
+  { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "", MEOWCODE_CAT_SCRIPT: script } });
   try { return JSON.parse(r.stdout); } catch { return null; }
+}
+
+const pinkish = (hex) => {
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return b > g && r > g;
+};
+
+// The living cat on the first screen: in the rows right above the prompt box (its floor, up to 5
+// rows over the box's top rule) its face and at least 6 truecolor cells, all in the pink/purple
+// gradient. -> [ok, detail]
+export function catOnScreen(cells) {
+  const text = cells.map((row) => row.map((c) => c[0]).join(""));
+  const prompt = text.findIndex((l) => l.startsWith("❯"));
+  if (prompt < 1) return [false, "no prompt box on screen"];
+  const band = cells.slice(Math.max(0, prompt - 6), prompt - 1);
+  if (!band.some((row) => row.some((c) => c[0] === "ω"))) return [false, "no cat face in the rows above the prompt box"];
+  const art = band.flat().filter((c) => c[0].trim() && /^[0-9a-f]{6}$/.test(c[1]) && c[1] !== "000000");
+  const face = band.flat().filter((c) => /^[0-9a-f]{6}$/.test(c[2] ?? ""));
+  const coloured = [...art.map((c) => c[1]), ...face.map((c) => c[2])];
+  const off = coloured.filter((h) => !pinkish(h));
+  if (coloured.length < 6) return [false, `cat not drawn (${coloured.length} coloured cells)`];
+  return [off.length === 0, off.length ? `cat cells off-palette: ${off.slice(0, 4).join(", ")}` : ""];
 }
 
 // the build must not inherit this process's own session markers or updater switches
@@ -93,6 +120,7 @@ export function verify(bin, { version, buildId, tree }) {
       const ok = !bad.length && art.length >= 6 && !offHue.length;
       return [ok, bad.length ? `screen shows ${bad.join(", ")}` : art.length < 6 ? `mascot not drawn (${art.length} coloured cells)` : `mascot cells off-palette: ${offHue.slice(0, 4).map((c) => c[1]).join(", ")}`];
     });
+    check("cat", () => (cells ? catOnScreen(cells) : [false, "no screen"]));
     check("tests", () => {
       const r = sh("bun", ["test", "test/"], { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { MEOWCODE_SRC: tree } });
       return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
