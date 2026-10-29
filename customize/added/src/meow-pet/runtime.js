@@ -263,6 +263,15 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
         if (was || mine()) notify();
       }),
     );
+    // the keeper went away: nothing is drawn until a keeper sends the cat again
+    link.on(
+      "lost",
+      guard(() => {
+        const was = mine();
+        cat = null;
+        if (was) notify();
+      }),
+    );
     link.on("trace", guard((m) => heardTrace({ ...m, title: sanitizeText(m.title, 40), name: sanitizeName(m.name) })));
     link.on(
       "status",

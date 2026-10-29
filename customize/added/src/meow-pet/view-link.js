@@ -7,9 +7,10 @@
 // every window at once. Events (moment, pointer, command) go out as they come and are never
 // repeated.
 //
-// The keeper going away closes the socket: the link waits a random 0-50 ms, so the views don't
-// all try at once, and tries again, binding or joining; the one that binds starts its keeper from
-// the last cat message it got. While it can neither bind nor join it tries every 2 s.
+// The keeper going away closes the socket: the link tells its handlers (a `lost` message, so the
+// view stops drawing a cat nobody moves), waits a random 0-50 ms, so the views don't all try at
+// once, and tries again, binding or joining; the one that binds starts its keeper from the last cat
+// message it got. While it can neither bind nor join it tries every 2 s.
 //
 // A socket file left behind by a crash refuses connections. Taking it over is done under an
 // exclusive lock file next to it (created O_EXCL; one older than STALE_LOCK_MS was left by a crash):
@@ -139,6 +140,7 @@ export function connectCat({ env = process.env, id, path: where, net = nodeNet, 
       connected = false;
       if (sock === s) sock = null;
       if (stopped) return;
+      if (was) dispatch({ type: "lost" });
       dropDeadKeeper();
       if (refused) return reclaim();
       later(was ? random() * SPREAD_MS : RETRY_MS);

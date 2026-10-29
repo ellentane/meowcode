@@ -251,6 +251,44 @@ suite("startCat", () => {
     }
   });
 
+  test("Final review M1: a view that loses its keeper draws nothing until a keeper sends the cat again", async () => {
+    const socket = uniqueName();
+    let connections = 0;
+    const server = net.createServer((c) => {
+      const n = ++connections;
+      let buf = "";
+      c.on("error", () => {});
+      c.on("data", (d) => {
+        buf += d;
+        for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) {
+          const m = JSON.parse(buf.slice(0, i));
+          // the first keeper sends the cat, then goes away; the next one says nothing yet
+          if (m.type === "hello" && n === 1) {
+            c.write(`${JSON.stringify({ type: "cat", seq: 1, room: m.id, x: 100, y: 500, name: "idle", edits: {}, rise: 0, pose: "sit", facing: "right", effects: [], props: [], dust: [] })}\n`);
+            setTimeout(() => c.destroy(), 30);
+          }
+        }
+      });
+    });
+    await new Promise((r) => server.listen(socket, r));
+    try {
+      const rt = startCat({ env: envFor(), socket, interactive: true, config: {}, hypr: null, seed: 1, step: faller, hub: createSenseHub() });
+      running.push(rt);
+      let redraws = 0;
+      rt.subscribe(() => redraws++);
+      rt.setScreen(SCREEN);
+      await until(() => rt.render());
+      const before = redraws;
+      await until(() => connections === 2);
+      expect(rt.render()).toBe(null);
+      expect(redraws).toBeGreaterThan(before);
+      await sleep(100);
+      expect(rt.render()).toBe(null);
+    } finally {
+      server.close();
+    }
+  });
+
   test("a window without Hyprland waits for the terminal's cell before it is placed, and guesses after a moment", async () => {
     const env = envFor();
     const socket = uniqueName();
