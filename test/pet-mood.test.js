@@ -1,6 +1,6 @@
 // The cat's inner life (meow-pet/mood.js): mood, energy and bond, what changes them, time away,
 // and pet.json. Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +13,13 @@ const { newInner, applyMoment, elapse, petPath, loadPet, savePet, sanitizeName, 
   : {};
 
 const pet = { type: "interact", action: "pet" };
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "meow-pet-"));
+const dirs = [];
+const tmp = () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "meow-pet-"));
+  dirs.push(d);
+  return d;
+};
+afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 const DAY = 24 * 3600 * 1000;
 
 suite("moments", () => {

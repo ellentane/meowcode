@@ -1,7 +1,7 @@
 // Patch 68 (cat senses) on fixture snippets in upstream's 2.1.312 shapes: the session's status and
 // turn ends, tool starts and ends, typing and submits reach the cat's sense hub. Also the hooks
 // the patch calls (meow-pet/session-senses.js), against the generated tree.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -83,8 +83,11 @@ function lookupTool(toolNameTag) {
 }
 `;
 
+const roots = [];
+afterAll(() => roots.forEach((r) => fs.rmSync(r, { recursive: true, force: true })));
 const tree = (files = { "ui/screens/main-session.js": SESSION, "meowcode-engine.js": ENGINE }) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-cat-senses-"));
+  roots.push(root);
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
@@ -185,6 +188,7 @@ const { logSubagentLaunch, recordSubagentSettled, resetSubagentLog } = logPresen
     } finally {
       emit({ type: "helpers", delta: -99 }); // the hub is shared with later test files
       off();
+      fs.rmSync(dir, { recursive: true, force: true });
       if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = before;
     }
   });
