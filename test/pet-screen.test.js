@@ -282,6 +282,37 @@ suite("the kitty cat", () => {
   });
 });
 
+suite("switching views", () => {
+  test("a switch between the text cat and the kitty cat asks for a frame at once", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    rt.show(catAt(4, 2));
+    let frames = 0;
+    draw(frameFrom(["", "", "", "  hello world, this is text"]), stylePool(), { schedule: () => frames++ });
+    const images = fakeImages();
+    catOutput({ alt: true, pos, images, kitty: false });
+    const before = frames;
+    catOutput({ alt: true, pos, images, kitty: true });
+    expect(frames).toBe(before + 1);
+    catOutput({ alt: true, pos, images, kitty: true });
+    expect(frames).toBe(before + 1);
+    catOutput({ alt: true, pos, images, kitty: false });
+    expect(frames).toBe(before + 2);
+    setScreenRuntime(null);
+  });
+  test("a new image allocator clears the old view's placements", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    rt.show(catAt(4, 2));
+    catOutput({ alt: true, pos, images: fakeImages(), kitty: true });
+    const out = catOutput({ alt: true, pos, images: fakeImages(), kitty: true });
+    expect(commands(out).map((c) => c.a)).toEqual(["d", "p"]);
+    setScreenRuntime(null);
+  });
+});
+
 suite("the mouse", () => {
   test("Review M2: a press that misses the cat forgets an old grab, so a drag-select is not swallowed", () => {
     const calls = [];
@@ -346,8 +377,37 @@ suite("the mouse", () => {
   });
 });
 
+suite("the kitty yarn", () => {
+  test("a click on the yarn knocks it along: it stands on the line its y names", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    // the yarn's feet on the line under row 8, the cat well away from it
+    rt.show(catAt(2, 8, { props: [{ kind: "yarn", x: GRID.x + 200, y: GRID.y + 180 }] }));
+    catOutput({ alt: true, pos, images: fakeImages(), kitty: true });
+    expect(catClick(20, 8, true)).toBe("yarn");
+    expect(catClick(20, 9, true)).toBe("spot");
+    setScreenRuntime(null);
+  });
+});
+
 // last: a throw turns the cat off for the rest of the module's life
 suite("guarding", () => {
+  test("a draw that throws after the cat was placed deletes its placements once", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    let broken = false;
+    const images = { ...fakeImages(), allocate: ((next) => () => { if (broken) throw new Error("no images"); return next++; })(1000) };
+    rt.show(catAt(4, 2));
+    expect(catOutput({ alt: true, pos, images, kitty: true })).toContain("a=p");
+    broken = true;
+    rt.show(catAt(4, 2, { name: "alert" })); // a new picture: the allocator is asked, and throws
+    const out = catOutput({ alt: true, pos, images, kitty: true });
+    expect(commands(out).map((c) => c.a)).toEqual(["d"]);
+    expect(catOutput({ alt: true, pos, images, kitty: true })).toBe("");
+    setScreenRuntime(null);
+  });
   test("a kitty view that throws turns the cat off: no output, no cells, no clicks", () => {
     const rt = fakeRuntime();
     setScreenRuntime(rt);

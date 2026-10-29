@@ -211,11 +211,18 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 // the frame, or "" (the text cat, or no cat). kitty: whether the terminal shows kitty graphics;
 // images: upstream's image id allocator; pos(col, row): the sequence moving the cursor to a cell.
 // When the cat leaves this window (or the text cat takes over) its placements are cleared once.
+// A switch between the two cats asks for a frame at once, so neither lingers a frame. When the
+// cat is turned off (a throw) with placements on screen, they are cleared once.
 export function catOutput({ pos, images, kitty: graphics } = {}) {
-  if (off) return "";
+  if (off) return giveUp();
   try {
+    const was = kitty;
     kitty = Boolean(graphics && look?.palette && runtime);
+    if (kitty !== was) requestFrame?.();
+    let out = "";
     if (kitty && kittyImages !== images) {
+      // the old allocator's placements go with its view
+      if (placed) out += kittyView.clear();
       kittyView = createKittyView({ images });
       kittyImages = images;
       kittyView.setPalette(look.palette);
@@ -224,14 +231,25 @@ export function catOutput({ pos, images, kitty: graphics } = {}) {
     const cat = kitty ? runtime.render() : null;
     if (cat) {
       placed = true;
-      return kittyView.draw({ cat, grid: runtime.grid(), pos });
+      return out + kittyView.draw({ cat, grid: runtime.grid(), pos });
     }
-    if (!placed) return "";
+    if (!placed) return out;
     placed = false;
-    return kittyView.clear();
+    return out + kittyView.clear();
   } catch {
     off = true;
     kitty = false;
+    return giveUp();
+  }
+}
+
+// once the cat is off: its placements and images deleted, once
+function giveUp() {
+  if (!placed) return "";
+  placed = false;
+  try {
+    return kittyView.clear();
+  } catch {
     return "";
   }
 }
@@ -253,8 +271,8 @@ function onKittyCat(col, row) {
   return hitMask(frame(cat.name, cat.edits))(Math.floor((x - at.x) / SCALE), Math.floor((y - at.y) / SCALE));
 }
 
-// The kitty yarn under cell (col, row): the cell's centre is in its picture, give or take a cell
-// to each side (as the text yarn).
+// The kitty yarn under cell (col, row): the cell's centre is in its picture (resting on the line
+// its y names), give or take a cell to each side (as the text yarn).
 function onKittyYarn(col, row) {
   const yarn = runtime.render()?.props?.find((p) => p.kind === "yarn");
   const grid = runtime.grid();
@@ -262,7 +280,7 @@ function onKittyYarn(col, row) {
   const x = grid.x + (col + 0.5) * grid.cell.w;
   const y = grid.y + (row + 0.5) * grid.cell.h;
   const w = PIX.yarn[0].length * SCALE, h = PIX.yarn.length * SCALE;
-  return x >= yarn.x - grid.cell.w && x < yarn.x + w + grid.cell.w && y >= yarn.y && y < yarn.y + h;
+  return x >= yarn.x - grid.cell.w && x < yarn.x + w + grid.cell.w && y >= yarn.y - h && y < yarn.y;
 }
 
 const onCat = (col, row) => (kitty ? onKittyCat(col, row) : hitTest(written, col, row));

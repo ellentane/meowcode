@@ -190,6 +190,13 @@ suite("drawing", () => {
     expect(firstPixel(2)).toEqual(pal().subtle);
   });
 
+  test("the yarn stands on the line its y names: its picture's bottom row is just above it", () => {
+    const { v } = view();
+    // feet line at 200: the 14 px picture's top is 186, 136 px into the grid, row 6 and 16 px down
+    const out = v.draw({ cat: cat({ props: [{ kind: "yarn", x: 300, y: 200 }] }), grid, pos });
+    expect(out).toMatch(new RegExp(`\\x1b7${pos(20, 6).replace("[", "\\[")}\\x1b_Ga=p,i=\\d+,p=10,X=0,Y=16,`));
+  });
+
   test("an unknown glyph draws nothing", () => {
     const { v } = view();
     const out = v.draw({ cat: cat({ effects: [{ glyph: "?!", x: 200, y: 100 }] }), grid, pos });

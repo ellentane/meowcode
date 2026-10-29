@@ -13,7 +13,7 @@
 // The view has no terminal of its own: the renderer hands it the allocator and a `pos(col, row)`
 // that returns the escape sequence moving the cursor to a cell (or undefined to skip the item).
 import { deflateSync } from "node:zlib";
-import { frame, paint, place, paintPix, GLYPH } from "./neko.js";
+import { frame, paint, place, paintPix, GLYPH, PIX, SCALE } from "./neko.js";
 
 const ESC = "\x1b";
 const CHUNK = 4096; // base64 characters in one chunk of an upload
@@ -132,7 +132,8 @@ export function createKittyView({ images, cap = 64 }) {
       if (name) wanted.push({ pid: EFFECT + i, key: `pix:${name}`, make: () => paintPix(name, name === "heart" ? pal.body : pal.subtle), x: e.x, y: e.y });
     });
     const prop = cat.props?.[0];
-    if (prop?.kind === "yarn") wanted.push({ pid: PROP, key: "pix:yarn", make: () => paintPix("yarn", pal.partner, pal.body), x: prop.x, y: prop.y });
+    // the yarn's y is the line it rests on, like the cat's feet
+    if (prop?.kind === "yarn") wanted.push({ pid: PROP, key: "pix:yarn", make: () => paintPix("yarn", pal.partner, pal.body), x: prop.x, y: prop.y - PIX.yarn.length * SCALE });
     (cat.dust ?? []).slice(0, SPECKS).forEach((d, i) => wanted.push({ pid: DUST + i, key: "pix:dust", make: () => paintPix("dust", pal.subtle), x: d.x, y: d.y }));
 
     const next = new Map();
