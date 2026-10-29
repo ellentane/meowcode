@@ -9,7 +9,7 @@ customize/            the fork itself
   rebrand.js            brand rules: phrases, words (string/comment text only), renames
   rebrand-exact.js      whole-literal swaps (docs links, brand spellings in prose)
   patches/NN-*.js       anchored patches: apply + assert, run in order after the rebrand
-  added/src/            files the fork adds (mascot, cell segmenter, /update and its dialog, yolo mode)
+  added/src/            files the fork adds (mascot, the sprite cat and its keeper, cell segmenter, /update and its dialog, yolo mode)
 tools/fork/           the pipeline (`bun fork ...`)
 tools/deminify/       the naming toolchain it reuses (index, plan, apply, exports, move, name)
 test/                 tests, run against the generated tree
@@ -44,28 +44,40 @@ answers are cached). Open sessions keep their binary until `/restart`; new sessi
 
 ## The cat
 
-The pink cat lives beside the chat: in the default renderer on a 4-row floor right above the
-prompt box (hidden below 24 rows or 40 columns), in fullscreen anywhere on the screen. What it
-does tells you something true: it paces or watches while the model works, pounces when a Bash
-command starts, reads along during Read and Grep, paws at the keys during Edit and Write, stretches
-when a turn ends well, startles at errors, sits by the prompt with `?` when the session needs you
-and sleeps when nothing happens. While you type it only does calm things and watches the cursor;
-your prompt saying its name or "meow" brings it over. It has a mood, energy and a bond with you
-that carry across sessions in `meowcode/pet.json` under the config directory; nothing it feels
-goes down because you were away. There is one cat for the machine: with several sessions open,
-one of them holds it (`$XDG_RUNTIME_DIR/meowcode/house/`). On Hyprland, windows side by side on
-a workspace are joined: the cat walks off one window's edge and comes in at the same height in the
-next, and a session that needs you (a permission question) pulls it over to sit by that prompt
-with `?`. The window it left shows paw prints toward that edge and where it went for a minute.
-Focus a window it can't walk to (another workspace, or no Hyprland) for a few seconds and it comes
-in through the door; `/cat come` calls it from either. Each session finds its window by setting
-its terminal title to a token for a moment.
+The pink cat is the 1990 neko sprite, coloured from your theme, with a collar and a bell. In
+kitty (or any terminal that answers upstream's kitty graphics probe) it is drawn as a real image
+above the text, at pixel precision, and roams anywhere on the screen: it stands on the top of a
+block of text (or the prompt box) and goes on over it, so a full screen doesn't hide it. Elsewhere,
+in tmux and in terminals without kitty graphics, you get the text cat instead: the same cat in
+block characters, drawn only on blank cells. What it does tells you something true: it paces or
+watches while the model works, pounces when a Bash command starts, reads along during Read and
+Grep, paws at the keys during Edit and Write, stretches when a turn ends well, startles at errors,
+sits by the prompt with `?` when the session needs you and sleeps when nothing happens. While you
+type it only does calm things and watches the cursor; your prompt saying its name or "meow" brings
+it over. Click it to pet it, drag it to carry it, click blank space to send it after a spot, and
+click the yarn to knock it along. It has a mood, energy and a bond with you that carry across
+sessions in `meowcode/pet.json` under the config directory; nothing it feels goes down because you
+were away.
 
-`/cat` says how it is; `/cat pet`, `play` (a yarn ball), `treat`, `name <name>`, `nap`, `wake`,
-`come` (to this window), `off` and `on` (this window only). `/config` has a "Cat" row: off, calm
-(never walks), adaptive (the default) or lively; `MEOWCODE_CAT=off` turns it off for one run.
-Reduced motion keeps it in place; with a screen reader there is no cat. Anything that goes wrong
-in it hides it for the session and writes one line to `meowcode/cat.log`.
+There is one cat for the machine, shared by every window. One session, the keeper, runs it and
+every window draws the part of the cat that is inside it, so nothing is handed over and nothing
+is doubled. They talk over a Unix socket (on Linux an abstract one named for your user, so it is
+never stale); if the keeper's window closes, another session takes over from where the cat was.
+On Hyprland, windows on a visible workspace are one room: the cat walks off the side of one window
+and into the next (half in each while it crosses) and hops a small gap between them, and a session
+that needs you (a permission question) pulls it over to sit by that prompt with `?`. The window it
+left shows paw prints toward where it went for a minute. A window it can't walk to (another
+workspace, or no Hyprland) gets it through the door: focus that window for a few seconds and the
+cat leaves the old one and comes in at the side nearest it; `/cat come` calls it from either. Each
+session finds its window by setting its terminal title to a token for a moment.
+
+`/cat` says how it is and where; `/cat pet`, `play` (a yarn ball), `treat`, `name <name>`, `nap`,
+`wake`, `come` (to this window), `off` and `on` (this window only: a window with the cat off isn't
+part of the room). In a window the cat isn't in, pet, play, treat, nap and wake tell you
+which window it is in. `/config` has a "Cat" row: off, calm (never walks), adaptive (the default)
+or lively; `MEOWCODE_CAT=off` turns it off for one run. Reduced motion keeps it in place; with a
+screen reader there is no cat. Anything that goes wrong in it hides it in that window for the
+session and writes one line to `meowcode/cat.log`.
 
 ## Yolo mode
 
