@@ -17,6 +17,7 @@
 // settings, hooks, MCP servers or which folders you trust, and verifying never touches your real
 // config.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { REPO, sh, log } from "../lib/run.js";
 import { STORE, at } from "../lib/store.js";
@@ -32,8 +33,8 @@ export function python() {
 
 // the first screen, as soon as it shows the banner and the prompt (30s at most)
 function screen(bin, dir, version) {
-  const cwd = path.join(dir, "cwd"), config = path.join(dir, "config");
-  fs.mkdirSync(cwd, { recursive: true });
+  // a short working directory: the banner prints it, and the text cat needs blank rows beside it
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "vf-")), config = path.join(dir, "config");
   fs.mkdirSync(config, { recursive: true });
   fs.writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, hasSeenAutoDefaultNotice: true, theme: "dark", projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
   // the cat naps (its closed eyes are what the screen waits for), so the screen settles. The nap
@@ -41,9 +42,10 @@ function screen(bin, dir, version) {
   // holds it, and a window waits a moment for the terminal's cell before it shows the cat.
   const script = path.join(dir, "cat-nap.jsonl");
   fs.writeFileSync(script, `${JSON.stringify({ at: 3000, event: { type: "interact", action: "nap" } })}\n`);
-  const r = sh(python(), [path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
+  const r = sh("env", [...unsetMarkers(), python(), path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
     "--until", `Meowcode v${version}`, "--until", "❯", "--until", "‿ ω ‿", "--", bin],
   { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "", MEOWCODE_CAT_SCRIPT: script } });
+  fs.rmSync(cwd, { recursive: true, force: true });
   try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
@@ -52,13 +54,14 @@ const pinkish = (hex) => {
   return b > g && r > g;
 };
 
+const FACE = /[●‿°O] ω [●‿°O]/g;
+
 // The living cat on the first screen. Without kitty graphics (as here, under a pty) it is the text
 // cat, standing on whatever ledge it found: its face (an eye, ω, an eye, as sprites.js draws them:
 // ● ‿ ° O) anywhere but in the banner's mascot (the first 4 rows' first 10 columns, as the visual
 // check reads it), so a stray ω in the text is not it, and in the cells around the face
 // (its 3 rows, 6 columns to each side) at least 6 truecolor cells, all in the pink/purple
 // gradient. -> [ok, detail]
-const FACE = /[●‿°O] ω [●‿°O]/g;
 export function catOnScreen(cells) {
   const faces = cells.flatMap((row, y) => {
     const text = row.map((c) => c[0] || " ").join("");
@@ -81,6 +84,12 @@ function cleanEnv() {
   for (const k of Object.keys(env)) if (/^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE") delete env[k];
   return env;
 }
+
+// ...and the screen must not inherit the terminal this runs in: the markers a kitty, tmux or
+// similar session sets make the build draw the cat as images, which a pty's screen can't show.
+// sh() merges its env over this process's, so these are unset by `env -u` instead.
+const TERMINAL_MARKERS = /^(KITTY_|WEZTERM_|GHOSTTY_|ITERM_|WT_|VTE_|KONSOLE_|TERM_PROGRAM|TERM_SESSION_ID|LC_TERMINAL|TMUX|STY$)/;
+const unsetMarkers = () => Object.keys(process.env).filter((k) => TERMINAL_MARKERS.test(k) || /^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE").flatMap((k) => ["-u", k]);
 
 // a bytecode build starts in ~50 ms and one parsed from source in ~900 ms; well clear of both
 const STARTUP_MS = 300;
