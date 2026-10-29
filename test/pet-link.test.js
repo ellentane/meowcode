@@ -87,8 +87,8 @@ function keeperStarter(opts = {}) {
   return { start, live, all };
 }
 
-function link(name, keep, env, id) {
-  const l = connectCat({ env, id, path: name, startKeeper: keep.start });
+function link(name, keep, env, id, opts = {}) {
+  const l = connectCat({ env, id, path: name, startKeeper: keep.start, ...opts });
   links.push(l);
   const got = [];
   for (const type of ["cat", "trace", "status"]) l.on(type, (m) => got.push(m));
@@ -127,6 +127,98 @@ function fakeTime(start = 1_800_000_000_000) {
 }
 // Hyprland as a session sees it: its own window, and no monitors (scale 1, shown)
 const hyprOf = (client) => ({ window: () => client, monitors: () => [] });
+
+// a socket file nobody listens on, as a crashed keeper leaves it
+function staleSocket(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const r = Bun.spawnSync(["python3", "-c", "import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()", file]);
+  if (r.exitCode !== 0 || !fs.statSync(file).isSocket()) throw new Error("no stale socket");
+}
+const refuses = (file) =>
+  new Promise((resolve) => {
+    const s = net.createConnection(file);
+    s.once("connect", () => (s.destroy(), resolve(false)));
+    s.once("error", (e) => resolve(e.code === "ECONNREFUSED"));
+  });
+
+suite("the socket file", () => {
+  test("Final review I6: its directory is made the user's alone (0700), even one that was there", async () => {
+    const env = envFor();
+    const file = socketPath(env);
+    const keep = keeperStarter();
+    const a = link(file, keep, env, "a");
+    show(a, winA, { focused: true });
+    await until(() => a.last("status"));
+    expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
+    a.l.stop();
+    // a directory left open by something else is closed up when it is next used
+    const env2 = envFor();
+    fs.mkdirSync(path.join(env2.XDG_RUNTIME_DIR, "meowcode"), { mode: 0o755 });
+    fs.chmodSync(path.join(env2.XDG_RUNTIME_DIR, "meowcode"), 0o755);
+    const b = link(socketPath(env2), keeperStarter(), env2, "b");
+    show(b, winA, { focused: true });
+    await until(() => b.last("status"));
+    expect(fs.statSync(path.join(env2.XDG_RUNTIME_DIR, "meowcode")).mode & 0o777).toBe(0o700);
+  });
+
+  test("Final review I6: a stale socket file is taken over at once, and the lock goes with it", async () => {
+    const env = envFor();
+    const file = socketPath(env);
+    staleSocket(file);
+    expect(await refuses(file)).toBe(true);
+    const keep = keeperStarter();
+    const started = Date.now();
+    const a = link(file, keep, env, "a");
+    show(a, winA, { focused: true });
+    await until(() => a.last("status"));
+    expect(Date.now() - started).toBeLessThan(1000); // not the 2 s retry
+    expect(keep.all).toHaveLength(1);
+    expect(await refuses(file)).toBe(false);
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  test("Final review I6: sessions finding a stale socket at once make one keeper", async () => {
+    // a refused connection is heard 30 ms late, so the sessions all find the file dead before any
+    // of them has bound it again: without the lock each would remove the last one's and bind
+    const slow = {
+      ...net,
+      createConnection(where) {
+        const s = net.createConnection(where);
+        const emit = s.emit.bind(s);
+        s.emit = (event, ...args) => (event === "error" || event === "close" ? (setTimeout(() => emit(event, ...args), 30), true) : emit(event, ...args));
+        return s;
+      },
+    };
+    for (let round = 0; round < 5; round++) {
+      const env = envFor();
+      const file = socketPath(env);
+      staleSocket(file);
+      const keep = keeperStarter();
+      const views = ["a", "b", "c"].map((id) => link(file, keep, env, id, { net: slow }));
+      views.forEach((v, i) => show(v, [winA, winB, far][i], { focused: i === 0 }));
+      await until(() => views.every((v) => v.last("status")), 3000);
+      await sleep(100);
+      expect(keep.all).toHaveLength(1);
+      expect(keep.all[0].views().map((v) => v.id).sort()).toEqual(["a", "b", "c"]);
+      while (links.length) links.pop().stop();
+    }
+  });
+
+  test("Final review I6: a lock left by a crash is stale after 2 s", async () => {
+    const env = envFor();
+    const file = socketPath(env);
+    staleSocket(file);
+    fs.writeFileSync(`${file}.lock`, "12345.crashed");
+    const old = new Date(Date.now() - 5000);
+    fs.utimesSync(`${file}.lock`, old, old);
+    const keep = keeperStarter();
+    const a = link(file, keep, env, "a");
+    show(a, winA, { focused: true });
+    await until(() => a.last("status"));
+    expect(keep.all).toHaveLength(1);
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+});
 
 suite("the link", () => {
   test("the first session keeps, the next connects", async () => {
@@ -232,9 +324,10 @@ suite("the link", () => {
   });
 
   test("another protocol version keeps to itself", async () => {
-    const uid = 1_000_000 + Math.floor(Math.random() * 1_000_000);
-    const mine = socketPath({}, { platform: "linux", uid });
-    const other = mine.replace(`-v${PROTOCOL}-`, "-v2-");
+    const env = envFor();
+    const mine = socketPath(env);
+    const other = mine.replace(`-v${PROTOCOL}.`, "-v2.");
+    fs.mkdirSync(path.dirname(mine), { recursive: true, mode: 0o700 });
     expect(other).not.toBe(mine);
     let joined = 0;
     const server = net.createServer((s) => {
@@ -244,7 +337,7 @@ suite("the link", () => {
     servers.push(server);
     await new Promise((resolve) => server.listen(other, resolve));
     const keep = keeperStarter();
-    const a = link(mine, keep, envFor(), "a");
+    const a = link(mine, keep, env, "a");
     show(a, winA, { focused: true });
     await until(() => a.last("status"));
     expect(keep.all).toHaveLength(1);

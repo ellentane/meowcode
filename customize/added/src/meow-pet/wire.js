@@ -3,6 +3,10 @@
 // included, connects to it as a view. The protocol's version is in the socket's name, so a
 // Meowcode speaking another version keeps a cat of its own.
 //
+// The socket is a file in $XDG_RUNTIME_DIR/meowcode, a directory only its user may enter (0700),
+// so no other user can reach the keeper, listen in on what the sessions tell it or take its name.
+// (An abstract socket would vanish with its process, but anyone on the machine can connect to one.)
+//
 // A message is an object with a `type`. View to keeper, each sent when it changes:
 //   hello   { id, title, renderer, cell, reducedMotion }
 //   window  { rect, grid, address, workspace, shown }   grid in desktop px (world.js gridOf)
@@ -15,18 +19,23 @@
 //   command { name, arg }        pet, play, treat, name, nap, wake, come
 // Keeper to views: cat, trace and status (see keeper.js).
 
+import fs from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 export const PROTOCOL = 1;
 const MAX_LINE = 64 * 1024;
 
-// The socket every session of this user meets on: an abstract socket on Linux (gone with its
-// process, so never stale), a file under $XDG_RUNTIME_DIR elsewhere, or null.
-export function socketPath(env = process.env, { platform = process.platform, uid = process.getuid?.() } = {}) {
-  if (platform === "linux" && Number.isInteger(uid)) return `\0meowcode-cat-v${PROTOCOL}-${uid}`;
-  if (env.XDG_RUNTIME_DIR) return path.join(env.XDG_RUNTIME_DIR, "meowcode", `cat-v${PROTOCOL}.sock`);
-  return null;
+// The socket every session of this user meets on, or null without $XDG_RUNTIME_DIR.
+export function socketPath(env = process.env) {
+  return env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, "meowcode", `cat-v${PROTOCOL}.sock`) : null;
+}
+
+// Makes the cat's directory under the runtime dir (the socket's, the failure count's) its user's
+// alone: created 0700, and put back to 0700 if it was made otherwise. Throws when it can't be.
+export function privateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if ((fs.statSync(dir).mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
 }
 
 export const encode = (msg) => `${JSON.stringify(msg)}\n`;

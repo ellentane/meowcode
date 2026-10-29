@@ -149,11 +149,10 @@ const focus = async (v, focused) => {
 };
 
 suite("wire", () => {
-  test("the socket's name carries the protocol and the user", () => {
+  test("Final review I6: the socket is a file in the user's runtime dir, its name carrying the protocol", () => {
     expect(PROTOCOL).toBe(1);
-    expect(socketPath({}, { platform: "linux", uid: 1000 })).toBe("\0meowcode-cat-v1-1000");
-    expect(socketPath({ XDG_RUNTIME_DIR: "/run/user/501" }, { platform: "darwin", uid: 501 })).toBe("/run/user/501/meowcode/cat-v1.sock");
-    expect(socketPath({}, { platform: "darwin", uid: 501 })).toBe(null);
+    expect(socketPath({ XDG_RUNTIME_DIR: "/run/user/1000" })).toBe("/run/user/1000/meowcode/cat-v1.sock");
+    expect(socketPath({})).toBe(null);
   });
   test("lines split on newlines, across chunks, and drop junk and overlong lines", () => {
     const got = [];

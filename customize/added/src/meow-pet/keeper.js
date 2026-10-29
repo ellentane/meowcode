@@ -42,7 +42,7 @@ import { CAT_W, CAT_H } from "./body.js";
 import { roomOf, neighbors, localWorld, toDesktop, toLocal } from "./world.js";
 import { loadPet, savePet, petPath, elapse, sanitizeName, sanitizeText } from "./mood.js";
 import { readCatMode } from "./settings.js";
-import { encode, lines } from "./wire.js";
+import { encode, lines, privateDir } from "./wire.js";
 
 const MOVING_MS = 33;
 const RESTING_MS = 333;
@@ -508,7 +508,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
       const failures = failuresFile(env);
       if (failures) {
         const t = now();
-        fs.mkdirSync(path.dirname(failures), { recursive: true });
+        privateDir(path.dirname(failures));
         fs.writeFileSync(failures, [...recentFailures(failures, t), t].map((at) => `${at}\n`).join(""));
       }
     } catch {}

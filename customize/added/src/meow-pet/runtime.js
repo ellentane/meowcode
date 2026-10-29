@@ -245,7 +245,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     if (!may) {
       ownDir ??= fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-cat-"));
       keeperEnv = { ...env, XDG_RUNTIME_DIR: ownDir, ...(script ? { CLAUDE_CONFIG_DIR: ownDir } : {}) };
-      where = process.platform === "linux" ? `\0meowcode-cat-own-${id}` : path.join(ownDir, "cat.sock");
+      where = path.join(ownDir, "cat.sock");
     }
     const startKeeper = (o) =>
       keeperAllowed(o.env, now) ? realStartKeeper({ ...o, mode: readMode, ...(step ? { step } : {}), ...(script ? { seed: 1 } : seed !== undefined ? { seed } : {}) }) : null;
