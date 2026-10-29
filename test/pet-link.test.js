@@ -239,7 +239,6 @@ suite("the link", () => {
     broken = true;
     expect(() => hub.feed({ type: "status", status: "working" })).not.toThrow();
     expect(rt.render()).toBe(null);
-    expect(rt.cellRender()).toBe(null);
     expect(() => rt.interact("pet")).not.toThrow();
     expect(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "cat.log"), "utf8")).toContain("a broken view");
     // its window is gone from the world: the cat goes on in B's once B is looked at

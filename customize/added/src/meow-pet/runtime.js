@@ -23,7 +23,6 @@ import os from "node:os";
 import path from "node:path";
 import { useEffect, useState, useSyncExternalStore } from "../vendor/react/react.js";
 import { defaultHub } from "./senses.js";
-import { CAT_H } from "./body.js";
 import { newInner, petPath, sanitizeName } from "./mood.js";
 import { connectCat } from "./view-link.js";
 import { startKeeper as realStartKeeper, keeperAllowed } from "./keeper.js";
@@ -97,7 +96,6 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let screen = { columns: null, rows: null, renderer: null, reducedMotion: false, cell: null };
   let win = null; // the window message last sent
   let ledges = null; // { ledges, keepOut, prompt? } from the view
-  let band = 0; // transitional: rows above the old views' cell world (see setWorld)
   let cat = null; // the last cat message
   let trace = null; // the last trace for this window
   let lastStatus = null;
@@ -335,37 +333,11 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
   }
 
-  // Transitional, until the pixel views replace the cell ones (Tasks 8-9): the old views' cell
-  // world and cell render. A cell platform's y is the row the feet are on; the floor band's world
-  // is the bottom rows of the window.
-  let cells = null;
-  let cellsKey = "";
-  function cellRender() {
-    const r = mine();
-    const g = win?.grid;
-    if (!r || !g) return (cells = null);
-    const col = (x) => Math.round((x - g.x) / g.cell.w);
-    const row = (y) => Math.round((y - g.y) / g.cell.h) - 1 - band;
-    const next = {
-      x: col(r.x),
-      y: row(r.y),
-      pose: r.pose,
-      facing: r.facing,
-      effects: r.effects.map((e) => ({ glyph: e.glyph, dx: Math.floor((e.x - r.x) / g.cell.w), dy: Math.round((e.y - (r.y - CAT_H)) / g.cell.h) })),
-      props: r.props.map((p) => ({ kind: p.kind, x: col(p.x), y: row(p.y) })),
-    };
-    const key = JSON.stringify(next);
-    if (key !== cellsKey || !cells) {
-      cellsKey = key;
-      cells = next;
-    }
-    return cells;
-  }
-  // a cell { x, y } of the old views on the desktop: the cell's middle, the feet on the line under it
+  // a cell { x, y } of the views on the desktop: the cell's middle, the feet on the line under it
   function cellToPx(a) {
     const g = win?.grid;
     if (!g || !num(a?.x) || !num(a?.y)) return {};
-    return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + band + 1) * g.cell.h };
+    return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + 1) * g.cell.h };
   }
 
   function setLedges({ ledges: list, keepOut = [], scrolled, prompt }) {
@@ -382,19 +354,11 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       sendWindow();
       sendHello();
     }),
-    // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up
+    // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up;
+    // prompt: { col } where the prompt's cursor is
     setLedges: guard(setLedges),
-    // Transitional (Tasks 8-9 remove it): the old views' cell world as ledges.
-    setWorld: guard((w) => {
-      const rows = screen.rows ?? w.height;
-      band = w.screen ? 0 : Math.max(0, rows - w.height);
-      const list = [];
-      for (const p of w.platforms ?? []) if (band + p.y + 1 < rows) list.push({ c0: p.x0, c1: p.x1, row: band + p.y + 1 });
-      setLedges({ ledges: list, keepOut: [], prompt: num(w.prompt?.x) ? { col: w.prompt.x } : undefined });
-    }),
     // the keeper's cat message (desktop px) while the cat is in this window, else null
     render: () => mine(),
-    cellRender: guard(cellRender, null),
     // paw prints in the window the cat left: { room, side, at, title, name } for a minute, else null
     traces: () => {
       if (trace && (now() - trace.at >= TRACE_MS || here())) trace = null;

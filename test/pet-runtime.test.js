@@ -20,8 +20,8 @@ const { stepBody } = present ? await import(`${SRC}/meow-pet/body.js`) : {};
 
 const CELL = { w: 10, h: 20 };
 const SCREEN = { columns: 126, rows: 77, renderer: "default", reducedMotion: false, cell: CELL };
-// the floor band (floor-view.js): four rows at the bottom of the window
-const BAND = { width: 126, height: 4, platforms: [{ x0: 0, x1: 125, y: 3 }], props: [], prompt: { x: 8 } };
+// what the renderer finds in the window: no ledges, the prompt near the left
+const LEDGES = { ledges: [], keepOut: [], prompt: { col: 8 } };
 
 function fakeTime(start = 1_800_000_000_000) {
   let now = start;
@@ -84,14 +84,14 @@ const faller = (state, dt) => {
   return { state: s, behavior: "sit", render: drawn(s) };
 };
 
-// a session: its own sense hub, the window of SCREEN with the floor band
+// a session: its own sense hub, the window of SCREEN with LEDGES
 function session(opts) {
   const hub = opts.hub ?? createSenseHub();
   const rt = startCat({ interactive: true, config: {}, hypr: null, seed: 1, step: faller, hub, ...opts });
   if (!rt) return null;
   running.push(rt);
   rt.setScreen(SCREEN);
-  rt.setWorld(BAND);
+  rt.setLedges(LEDGES);
   return { rt, hub };
 }
 
@@ -123,7 +123,7 @@ suite("startCat", () => {
     expect(startCat({ env: {}, interactive: true, config: { meowCat: "off" } })).toBe(null);
   });
 
-  test("render is the cat only in its own window; cellRender is it in the band's cells", async () => {
+  test("render is the cat only in its own window", async () => {
     const env = envFor();
     const socket = uniqueName();
     const a = session({ env, socket });
@@ -133,12 +133,10 @@ suite("startCat", () => {
     await until(() => b.rt.status().room);
     const cat = a.rt.render();
     expect(b.rt.render()).toBe(null);
-    expect(b.rt.cellRender()).toBe(null);
     expect(b.rt.status().room.id).toBe(cat.room);
     const grid = a.rt.grid();
     expect(grid).toMatchObject({ cols: 126, rows: 77, cell: CELL });
     expect(cat.y).toBe(grid.y + 77 * CELL.h); // on the window's floor
-    expect(a.rt.cellRender()).toMatchObject({ x: Math.round((cat.x - grid.x) / CELL.w), y: 3, pose: "stand", effects: [], props: [] });
   });
 
   test("traces and status: /cat come brings it through the door, the prints stay behind", async () => {
@@ -171,9 +169,9 @@ suite("startCat", () => {
     };
     const a = session({ env: envFor(), socket: uniqueName(), step: listener });
     await until(() => a.rt.render());
-    expect(a.rt.interact("spot", { x: 10, y: 2 })).toBe(true);
+    expect(a.rt.interact("spot", { x: 10, y: 75 })).toBe(true);
     await until(() => heard.some((m) => m.action === "spot"));
-    // the band's row 2 is the window's row 75; the feet go on the line under it
+    // the feet go on the line under row 75
     expect(heard.find((m) => m.action === "spot")).toEqual({ type: "interact", action: "spot", x: 105, y: 76 * CELL.h });
   });
 
@@ -271,7 +269,7 @@ suite("startCat", () => {
 
   test("an exception in a call never reaches the caller", () => {
     const a = session({ env: envFor(), socket: uniqueName() });
-    expect(() => a.rt.setWorld(null)).not.toThrow();
+    expect(() => a.rt.setLedges(null)).not.toThrow();
     expect(a.rt.render()).toBe(null);
     expect(() => a.rt.interact("pet")).not.toThrow();
     expect(() => a.rt.setScreen(SCREEN)).not.toThrow();
