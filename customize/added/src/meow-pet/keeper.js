@@ -8,16 +8,19 @@
 // that room's own pixels, and what it draws goes out in desktop pixels.
 //
 // The cat leaves a room by walking out of an open side into the neighbour there, or through the
-// door: when the room you look at has been focused for DOOR_MS and can't be walked to, on
-// /cat come, or when its own room goes away (the view left, the window was hidden or its
-// workspace is no longer shown). Through the door it comes in by the new room's side nearest
+// door: when the room you look at has been focused for DOOR_MS and the cat can't walk there (no
+// way across, or it doesn't walk: calm, or reduced motion), when it has been focused for
+// WALK_GRACE_MS and the cat hasn't come, on /cat come, or when its own room goes away (the view
+// left, the window was hidden or its workspace is no longer shown). Through the door it comes in by the new room's side nearest
 // the old one. The room it left gets the paw prints.
 //
 // Ticks: every 33 ms while the cat moves or what it shows changes, 333 ms at rest, none while no
 // view is focused; a message from a view brings the next tick forward. pet.json is saved every
 // 60 s and on stop(). Anything that throws writes one line to meowcode/cat.log, counts a failure
 // in $XDG_RUNTIME_DIR/meowcode/cat-failures and closes the socket, so another session takes
-// over; keeperAllowed() says no after three failures in a minute.
+// over; keeperAllowed() says no after three failures in a minute, and when failures can't be
+// counted (no $XDG_RUNTIME_DIR: each session keeps its own cat). A view that stops reading (a
+// suspended session) is dropped once 256 KiB wait for it; it gets the cat again when it comes back.
 //
 // Keeper to views:
 //   cat    { seq, room, x, y, name, edits, rise, pose, facing, effects: [{ glyph, x, y }],
@@ -41,6 +44,8 @@ const RESTING_MS = 333;
 const SAVE_MS = 60_000;
 const MODE_MS = 2000; // how often the cat's setting is read again
 const DOOR_MS = 3000;
+const WALK_GRACE_MS = 12_000; // a room the cat could walk to gets it through the door after this
+const MAX_QUEUE = 256 * 1024; // bytes waiting for a view that stopped reading
 const FROM_WAIT_MS = 1000; // how long a keeper taking over waits for the window the cat was in
 const FAIL_MS = 60_000;
 const FAILS = 3;
@@ -78,10 +83,11 @@ function recentFailures(file, t) {
   }
 }
 
-// False after three keeper failures in the last minute. `now` is the clock or a time in ms.
+// False after three keeper failures in the last minute, or without a place to count them. `now`
+// is the clock or a time in ms.
 export function keeperAllowed(env = process.env, now = Date.now) {
   const file = failuresFile(env);
-  if (!file) return true;
+  if (!file) return false;
   return recentFailures(file, typeof now === "function" ? now() : now).length < FAILS;
 }
 
@@ -93,13 +99,14 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   const random = rng(seed ?? (started ^ process.pid) >>> 0);
   const views = new Set();
   let order = 0;
-  let inner = loadInner(started);
+  let inner = null; // pet.json's, until the brain starts (read below, once failing is set up)
   let brain = null;
   let behavior = null;
   let home = null; // the key of the window holding the cat
   let lastRoom = null; // its room at the last tick: where the cat leaves from when it goes away
   let exitIds = { left: null, right: null };
   let exitFoot = null; // the foot line the exits were found for (kept while the cat is in the air)
+  let lastLeft = { key: null, at: -Infinity }; // the room the cat last left, and when
   let lift = 0; // px the frame under the cat scrolled up since the last tick
   let comeTo = null; // the window that asked for the cat (/cat come)
   let moments = [];
@@ -109,7 +116,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   let lastCat = null;
   let catKey = "";
   let statusDue = false;
-  let curMode = mode();
+  let curMode = "adaptive";
   let modeAt = started;
   let lastTick = null;
   let lastSave = started;
@@ -134,7 +141,8 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
 
   const send = (v, msg) => {
     try {
-      v.sock.write(encode(msg));
+      if (v.sock.writableLength > MAX_QUEUE) v.sock.destroy();
+      else v.sock.write(encode(msg));
     } catch {}
   };
   const broadcast = (msg) => {
@@ -171,6 +179,15 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     worldKey = JSON.stringify(world);
   }
 
+  const walks = (room) => curMode !== "calm" && !room.view.reducedMotion;
+  // Whether the focused room `to` has waited long enough for the cat to come through the door:
+  // DOOR_MS when it can't walk there, WALK_GRACE_MS when it could (counted from the focus, or
+  // from when the cat last walked out of it).
+  function waited(t, all, room, to) {
+    const since = Math.max(to.view.focusAt, lastLeft.key === to.key ? lastLeft.at : -Infinity);
+    return t - since >= (walks(room) && reachable(all, room, to) ? WALK_GRACE_MS : DOOR_MS);
+  }
+
   // Whether the cat can walk from one room to the other, hopping from floor to floor.
   function reachable(all, a, b) {
     const seen = new Set([a.id]);
@@ -188,7 +205,10 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   }
 
   function leave(t, old, side, to) {
-    if (old) broadcast({ type: "trace", room: old.id, side, at: t, title: to.view.title, name: brain.inner.name ?? null });
+    if (old) {
+      lastLeft = { key: old.key, at: t };
+      broadcast({ type: "trace", room: old.id, side, at: t, title: to.view.title, name: brain.inner.name ?? null });
+    }
     home = to.key;
     exitFoot = null;
     lift = 0; // a scroll of the room it left
@@ -330,7 +350,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     } else if (called && called !== room) {
       door(t, all, called, room);
       room = called;
-    } else if (looked !== room && looked.view.focused && t - looked.view.focusAt >= DOOR_MS && !reachable(all, room, looked)) {
+    } else if (looked !== room && looked.view.focused && waited(t, all, room, looked)) {
       door(t, all, looked, room);
       room = looked;
     }
@@ -456,6 +476,9 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     dead = true;
     tickCancel?.();
     try {
+      save(now());
+    } catch {}
+    try {
       const log = path.join(path.dirname(file), "cat.log");
       fs.mkdirSync(path.dirname(log), { recursive: true });
       fs.appendFileSync(log, `${new Date().toISOString()} the cat's keeper stopped: ${String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ")}\n`);
@@ -499,6 +522,10 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     );
   });
   server.on("connection", onConnection);
+  guard(() => {
+    curMode = mode();
+    inner = loadInner(started);
+  })();
 
   return {
     stop() {

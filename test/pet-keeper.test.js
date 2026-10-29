@@ -120,9 +120,10 @@ async function view(k, id) {
       sock.write(encode(msg));
     },
     synced: () => until(() => k.keeper.views().find((x) => x.id === id)?.heard === sent),
+    hello: { type: "hello", id, title: `${id}-title`, renderer: "fullscreen", cell: CELL, reducedMotion: false },
     async flushed() {
       const n = v.all("status").length;
-      v.send({ type: "hello", id, title: `${id}-title`, renderer: "fullscreen", cell: CELL, reducedMotion: false });
+      v.send(v.hello);
       await until(() => v.all("status").length > n);
     },
     last: (type) => got.findLast((m) => m.type === type) ?? null,
@@ -132,9 +133,10 @@ async function view(k, id) {
 }
 
 // a view of one window: hello, its window, its ledges and its focus
-async function windowView(k, id, client, { ledges = [], focused = false, address = client.address, grid = gridOf(client, 1, LAYOUT), shown = true } = {}) {
+async function windowView(k, id, client, { ledges = [], focused = false, address = client.address, grid = gridOf(client, 1, LAYOUT), shown = true, reducedMotion = false } = {}) {
   const v = await view(k, id);
-  v.send({ type: "hello", id, title: `${id}-title`, renderer: "fullscreen", cell: CELL, reducedMotion: false });
+  v.hello = { ...v.hello, reducedMotion };
+  v.send(v.hello);
   v.send({ type: "window", rect: { at: client.at, size: client.size }, grid, address, workspace: client.workspace.id, shown });
   v.send({ type: "ledges", ledges, keepOut: [] });
   v.send({ type: "focus", focused });
@@ -220,6 +222,63 @@ suite("the keeper", () => {
     await until(() => f.last("cat")?.room === "f");
     expect(f.last("cat").x).toBe(gridOf(far, 1, LAYOUT).x); // in by its left side, nearest A
     expect(f.last("trace")).toMatchObject({ room: "a", side: null, title: "f-title" });
+  });
+
+  test("a cat that doesn't walk comes to a focused neighbour through the door", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true, reducedMotion: true });
+    const b = await windowView(k, "b", winB);
+    clock.advance(100);
+    await until(() => a.last("cat"));
+    await focus(a, false);
+    await focus(b, true);
+    clock.advance(2900);
+    await b.flushed();
+    expect(b.last("cat").room).toBe("a");
+    clock.advance(500);
+    await until(() => b.last("cat")?.room === "b");
+    expect(b.last("trace")).toMatchObject({ room: "a", side: null, title: "b-title" });
+  });
+
+  test("a neighbour the cat could walk to gets it through the door after 12 s", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    const b = await windowView(k, "b", winB);
+    clock.advance(100);
+    await until(() => a.last("cat"));
+    await focus(a, false);
+    await focus(b, true);
+    clock.advance(11_900);
+    await b.flushed();
+    expect(b.last("cat").room).toBe("a");
+    clock.advance(500);
+    await until(() => b.last("cat")?.room === "b");
+  });
+
+  test("a view that stops reading is dropped, the others go on", async () => {
+    const clock = fakeTime();
+    // a cat that shows something new every tick, with a lot to draw
+    const busy = (state) => {
+      const s = { ...state, n: (state.n ?? 0) + 1 };
+      const effects = Array.from({ length: 40 }, (_, i) => ({ glyph: "*", dx: i, dy: s.n % 50, ttl: 1 }));
+      return { state: s, behavior: "sit", render: { ...drawn(s), effects } };
+    };
+    const k = await keeperOn({ ...clock, step: busy });
+    const a = await windowView(k, "a", winA, { focused: true });
+    const stuck = await windowView(k, "stuck", winB);
+    stuck.sock.pause(); // a suspended session: its socket stays open, nothing reads it
+    // (paused, it never reads up to its own close either: the keeper's side tells)
+    const ids = () => k.keeper.views().map((v) => v.id);
+    for (let i = 0; i < 400 && ids().length === 2; i++) {
+      clock.advance(1000);
+      await sleep(1);
+    }
+    expect(ids()).toEqual(["a"]);
+    const seen = a.last("cat").seq;
+    clock.advance(1000);
+    await until(() => a.last("cat").seq > seen);
   });
 
   test("tabs of one window make one room", async () => {
@@ -372,8 +431,26 @@ suite("the keeper", () => {
     }
     expect(fs.readFileSync(path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-failures"), "utf8").trim().split("\n")).toHaveLength(3);
     expect(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "cat.log"), "utf8")).toContain("a broken brain");
+    expect(fs.existsSync(path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "pet.json"))).toBe(true); // saved on the way down
     clock.advance(60_000);
     expect(keeperAllowed(env, clock.now)).toBe(true);
+    // without $XDG_RUNTIME_DIR failures can't be counted: no keeper
+    expect(keeperAllowed({ CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR }, clock.now)).toBe(false);
+  });
+
+  test("a keeper that can't start fails the same way", async () => {
+    const clock = fakeTime();
+    const env = { CLAUDE_CONFIG_DIR: tmp("keeper-cfg-"), XDG_RUNTIME_DIR: tmp("keeper-run-") };
+    const k = await keeperOn({
+      ...clock,
+      env,
+      mode: () => {
+        throw new Error("no setting");
+      },
+    });
+    expect(k.server.listening).toBe(false);
+    expect(fs.readFileSync(path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-failures"), "utf8").trim().split("\n")).toHaveLength(1);
+    expect(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "cat.log"), "utf8")).toContain("no setting");
   });
 
   test("saves pet.json on stop", async () => {
