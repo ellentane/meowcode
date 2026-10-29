@@ -2,9 +2,9 @@
 // the transcript never re-renders for the cat and a cat frame costs no React work.
 //
 // Each frame, catFrame finds the window's ledges in it (world.js's scanLedges: the top of each
-// block of text at least the cat's width, the prompt box kept out) and tells the runtime, with how
-// far the frame scrolled. The scan reruns only when a row's content changes or the frame moves on
-// the terminal. Then the cat is drawn one of two ways: with kitty graphics (catOutput returns the
+// block of text at least the cat's width, and the prompt box's top rule; the rest of the prompt
+// box kept out) and tells the runtime, with how far the frame scrolled. The scan reruns only when
+// a row's content changes or the frame moves on the terminal. Then the cat is drawn one of two ways: with kitty graphics (catOutput returns the
 // escape sequences, written after the frame) or as the text cat in the frame's cells
 // (cell-view.js). catOutput says which each frame; catFrame runs before it, so it goes by the last
 // frame's answer, the text cat until the first. After the cat left this window, its paw prints are
@@ -61,17 +61,25 @@ export function tracePrints(trace, columns, now) {
   return out;
 }
 
-// The rows of the prompt box, kept out: from its top rule (the nearest row above the cursor that is
-// mostly ─) to the bottom of the screen; from the cursor row down when there is no rule.
-export function promptKeepOut(screen, cursorRow) {
-  if (!(cursorRow >= 0) || cursorRow >= screen.height) return [];
+// The prompt box: its top rule (the nearest row above the cursor that is mostly ─) is always a
+// ledge, across the rule's whole width, and the rows under it to the bottom of the screen are kept
+// out; with no rule, the rows from the cursor's down are. -> { ledge: { c0, c1, row } | null,
+// keepOut: [{ y0, y1 }] }
+export function promptBox(screen, cursorRow) {
+  if (!(cursorRow >= 0) || cursorRow >= screen.height) return { ledge: null, keepOut: [] };
   for (let y = cursorRow - 1; y >= 0 && y >= cursorRow - 12; y--) {
-    let rule = 0;
-    for (let x = 0; x < screen.width; x++) if (screen.at(x, y).char === "─") rule++;
-    if (rule >= screen.width / 2) return [{ y0: y, y1: screen.height - 1 }];
+    let rule = 0, c0 = -1, c1 = -1;
+    for (let x = 0; x < screen.width; x++)
+      if (screen.at(x, y).char === "─") {
+        rule++;
+        if (c0 < 0) c0 = x;
+        c1 = x;
+      }
+    if (rule >= screen.width / 2) return { ledge: { c0, c1, row: y }, keepOut: [{ y0: y + 1, y1: screen.height - 1 }] };
   }
-  return [{ y0: cursorRow, y1: screen.height - 1 }];
+  return { ledge: null, keepOut: [{ y0: cursorRow, y1: screen.height - 1 }] };
 }
+export const promptKeepOut = (screen, cursorRow) => promptBox(screen, cursorRow).keepOut;
 
 // ---------------------------------------------------------------- colours
 
@@ -255,10 +263,13 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
       const scrolled = rowHashes ? scrollShift(rowHashes, hashes) + wasTop - top : 0;
       rowHashes = hashes;
       const cursor = ctx.cursor;
-      const kept = promptKeepOut(s, Number.isInteger(cursor?.y) ? cursor.y : -1);
+      const box = promptBox(s, Number.isInteger(cursor?.y) ? cursor.y : -1);
+      const kept = box.keepOut;
       const minCols = Math.ceil(CAT_PX / (cell ?? rt.grid()?.cell ?? DEFAULT_CELL).w);
-      // a ledge on the terminal's first row or above it is out of the window
-      const ledges = scanLedges(s, { keepOut: kept, minCols })
+      // the scan leaves the rule's row to the rule's own ledge; a ledge on the terminal's first row
+      // or above it is out of the window
+      const scanned = scanLedges(s, { keepOut: box.ledge ? [{ y0: box.ledge.row, y1: box.ledge.row }, ...kept] : kept, minCols });
+      const ledges = (box.ledge ? [...scanned, box.ledge].sort((a, b) => a.row - b.row || a.c0 - b.c0) : scanned)
         .map((l) => ({ ...l, row: l.row + top }))
         .filter((l) => l.row >= 1);
       const keepOut = kept.map((k) => ({ y0: k.y0 + top, y1: k.y1 + top }));

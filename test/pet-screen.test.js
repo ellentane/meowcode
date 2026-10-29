@@ -8,7 +8,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/screen-view.js`) && fs.existsSync(`${SRC}/meow-pet/cell-view.js`);
 const suite = present ? describe : describe.skip;
-const { promptKeepOut, frameTop, tracePrints, catFrame, catOutput, catOverlay, catPointer, catClick, setScreenRuntime, setCatLook } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
+const { promptKeepOut, promptBox, frameTop, tracePrints, catFrame, catOutput, catOverlay, catPointer, catClick, setScreenRuntime, setCatLook } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
 const { cellCat, catCells, paintCat, eraseCat, hitTest, catClickKind } = present ? await import(`${SRC}/meow-pet/cell-view.js`) : {};
 const { rng } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { petSprite } = present ? await import(`${SRC}/meow-pet/sprites.js`) : {};
@@ -344,10 +344,25 @@ suite("paw prints", () => {
 });
 
 suite("the prompt box", () => {
-  test("Review I1: the rows from the prompt box's top rule down are kept out", () => {
+  test("Final review I1: the prompt box's top rule is a ledge across its width, the rows under it are kept out", () => {
     const rule = "─".repeat(40);
     const s = screenFrom(["", "", "", "  hello world, this is text  ", "", "", "", rule, "❯ a", "  b", "  c", "  longer line of text here", rule], 40, 13);
-    expect(promptKeepOut(s, 8)).toEqual([{ y0: 7, y1: 12 }]);
+    expect(promptBox(s, 8)).toEqual({ ledge: { c0: 0, c1: 39, row: 7 }, keepOut: [{ y0: 8, y1: 12 }] });
+    expect(promptKeepOut(s, 8)).toEqual([{ y0: 8, y1: 12 }]);
+    // a rule inset from the sides is a ledge where it is drawn
+    const inset = screenFrom(["text", "", "  " + "─".repeat(34), "❯ a"], 40, 4);
+    expect(promptBox(inset, 3).ledge).toEqual({ c0: 2, c1: 35, row: 2 });
+  });
+  test("Final review I1: in fullscreen, with the cursor inside the box and text right above it, the rule is told as a ledge", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    const rule = "─".repeat(40);
+    // the row above the rule is text: the scan alone would find no ledge there
+    draw(frameFrom(["", "  hello world, this is text", "  more text right above it", rule, "❯ typing", rule, "  footer"]), stylePool(), { cursor: { x: 9, y: 4 }, alt: true });
+    const told = rt.told.ledges.at(-1);
+    expect(told.ledges).toEqual([{ c0: 2, c1: 26, row: 1 }, { c0: 0, c1: 39, row: 3 }]);
+    expect(told.keepOut).toEqual([{ y0: 4, y1: 6 }]);
+    setScreenRuntime(null);
   });
   test("no rule above the cursor: from the cursor row down", () => {
     const s = screenFrom(["", "", "", "text text text text", "❯ x"], 40, 5);
