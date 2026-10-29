@@ -9,7 +9,7 @@ const suite = present ? describe : describe.skip;
 const { catCommandText } = present ? await import(`${SRC}/commands/cat-command.js`) : {};
 const { newInner } = present ? await import(`${SRC}/meow-pet/mood.js`) : {};
 
-function fakeRuntime({ holding = true, room = null, behavior = "sit", inner, hidden = false, broken = false } = {}) {
+function fakeRuntime({ holding = true, room = null, behavior = "sit", inner, hidden = false } = {}) {
   const calls = [];
   return {
     calls,
@@ -19,7 +19,7 @@ function fakeRuntime({ holding = true, room = null, behavior = "sit", inner, hid
       if (["off", "on", "come"].includes(action)) return true;
       return holding;
     },
-    status: () => ({ holding, room, behavior, inner: inner ?? newInner(0), mode: "adaptive", hidden, dead: false, broken }),
+    status: () => ({ holding, room, behavior, inner: inner ?? newInner(0), mode: "adaptive", hidden, dead: false }),
   };
 }
 
@@ -60,10 +60,6 @@ suite("/cat", () => {
   test("/cat come where the cat already is says so; elsewhere it is on its way", () => {
     expect(catCommandText(["come"], fakeRuntime(), newInner(0))).toMatch(/right here/);
     expect(catCommandText(["come"], fakeRuntime({ holding: false }), newInner(0))).toMatch(/on its way/);
-  });
-  test("a damaged memory file is mentioned once", () => {
-    const out = catCommandText([], fakeRuntime({ broken: true }), newInner(0));
-    expect(out).toContain("pet.json.broken");
   });
   test("no runtime: the cat is off", () => {
     expect(catCommandText([], null, null)).toMatch(/off/);

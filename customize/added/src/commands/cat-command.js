@@ -72,7 +72,6 @@ function statusText(status, inner) {
   lines.push(`${name} ${moodWords(inner.mood)} and ${energyWords(inner.energy, inner.mood + inner.bond)}.${status.holding && status.behavior ? ` ${DOING[status.behavior] ?? ""}` : ""} ${it} ${bondWords(inner.bond)}.`.replace(/ {2,}/g, " "));
   if (!status.holding) lines.push(whereItIs(status, inner));
   if (status.hidden) lines.push("Hidden in this window; /cat on brings it back.");
-  if (status.broken) lines.push("Its memory file was damaged; it was moved to pet.json.broken and the cat started fresh.");
   return lines.join("\n");
 }
 
