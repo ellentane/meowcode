@@ -1,10 +1,18 @@
-// The living cat on the whole screen in fullscreen (customize/added/src/meow-pet/screen-view.js):
+// The living cat in the renderer, in both renderers (customize/added/src/meow-pet/screen-view.js):
 //   - the frame loop: right before patch 45's scrim call (which stays last before the frame's
 //     damage is widened, and fades the cat with the rest under a dialog), catFrame(...) draws the
 //     cat into the rendered frame with the renderer's own cell reader (the one the scrim line
 //     passes) and cell writer (the function that writes a cell's char through
-//     `.setCell(<screen>.cells, `), and gets the frame's cursor and the renderer's scheduleRender
-//     to ask for frames when the cat moves;
+//     `.setCell(<screen>.cells, `), and gets the frame's cursor, the renderer's scheduleRender
+//     to ask for frames when the cat moves, the terminal's cell in pixels (getTerminalInfo()'s
+//     cellPixels) and the frame's top row on the terminal (frameTop, from the rows scrolled out by
+//     the last frame, the latest the renderer knows at that point);
+//   - the frame write: right before the frame's image uploads are drained (the drain after the
+//     `this.terminalImages.placeIterm(` call, whose output is put ahead of the frame's), the kitty
+//     cat's escapes from catOutput(...) are added after the frame's own, so this frame's uploads
+//     go before the cat's placements. They are placed with placeIterm's own positions: its third
+//     argument, copied as text (its helpers are minified). kitty graphics: what the terminal
+//     answered, and never inside tmux;
 //   - the frame's overlay flag (`overlayActive` in the renderer call) is also set while the cat is
 //     on screen, so a scrolling frame isn't made by copying the last one, cat and all;
 //   - the pointer: handlePointerPress (after its `altScreenActive` check), handlePointerDrag and
@@ -19,13 +27,63 @@
 import { ensureImport, fileWith, specifier, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: the cat";
+const SITES = 6;
 const SCRIM_RE = /^( *)scrimFrame\(([\w$]+)\.screen, this\.stylePool, ([\w$]+), [\w$]+\); \/\/ meowcode: dialog scrim\n/m;
 const WRITER_RE = /^function ([\w$]+)\(([\w$]+), [\w$]+, [\w$]+, [\w$]+\) \{\n(?:(?!\n\})[\s\S])*?\.setCell\(\2\.cells, /m;
-const importOf = (file) => `import { catFrame, catPointer, catClick, catOverlay } from "${specifier(file, "meow-pet/screen-view.js")}";`;
+const importOf = (file) => `import { catFrame, catOutput, catPointer, catClick, catOverlay, frameTop } from "${specifier(file, "meow-pet/screen-view.js")}";`;
+const PLACE = "this.terminalImages.placeIterm(";
+// the frame's uploads, put ahead of its operations: `let <x> = this.terminalImages.drain();
+// if (<x> !== "") { <operations>.unshift(`
+const DRAIN_RE = /^( *)let ([\w$]+) = this\.terminalImages\.drain\(\);\n *if \(\2 !== ""\) \{\n *([\w$]+)\.unshift\(/m;
 // the frame's overlay flag in the renderer call: `this.renderer({ ..., overlayActive: <x>\n })`
 const OVERLAY_RE = /(this\.renderer\(\{\n(?:[ \t]+[^\n]*\n)*?[ \t]+overlayActive: )([\w$]+)\n/;
 
 const target = (tree) => fileWith(tree, "// meowcode: dialog scrim", "vendor/ink/screen-renderer.js");
+
+// the name the module binds an imported `name` to (`name`, or `name as <local>`)
+function imported(text, name, file) {
+  for (const m of text.matchAll(/^import \{([^}]*)\} from /gm))
+    for (const spec of m[1].split(",")) {
+      const [from, local] = spec.trim().split(/\s+as\s+/);
+      if (from === name) return local ?? from;
+    }
+  throw new AnchorMissing(`${file}: ${name} is not imported`);
+}
+
+// the arguments of the call whose "(" is at `open`, as text: split at its top-level commas,
+// skipping strings and whatever is nested in brackets
+function callArgs(text, open, file) {
+  const args = [];
+  let depth = 0, start = open + 1;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      for (i++; i < text.length && text[i] !== ch; i++) if (text[i] === "\\") i++;
+    } else if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) {
+      if (--depth === 0) return [...args, text.slice(start, i)].map((a) => a.trim());
+    } else if (ch === "," && depth === 1) {
+      args.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  throw new AnchorMissing(`${file}: the placeIterm call's arguments are unbalanced`);
+}
+
+// the kitty cat's output, right before the frame's uploads are drained
+function outputSite(text, file) {
+  const at = text.indexOf(PLACE);
+  if (at < 0 || text.indexOf(PLACE, at + 1) >= 0) throw new AnchorMissing(`${file}: not one ${PLACE}...) call in the frame loop`);
+  const pos = callArgs(text, at + PLACE.length - 1, file)[2];
+  if (!pos) throw new AnchorMissing(`${file}: placeIterm's call has no third argument (where images go)`);
+  const drain = DRAIN_RE.exec(text.slice(at));
+  if (!drain) throw new AnchorMissing(`${file}: the frame's image drain after placeIterm (let x = this.terminalImages.drain(); if (x !== "") { operations.unshift(`);
+  const [, indent, , ops] = drain;
+  const caps = imported(text, "getTerminalCapabilities", file);
+  const env = imported(text, "env", file);
+  const out = `${indent}{ const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX }); if (catOut) ${ops}.push({ type: "stdout", content: catOut }); } ${MARK}\n`;
+  return { at: at + drain.index, text: out, pos };
+}
 
 // a class method's signature line and the text right after it
 function method(text, name, file) {
@@ -41,9 +99,15 @@ function sites(text, file) {
   if (!scrim) throw new AnchorMissing(`${file}: patch 45's scrim call in the frame loop`);
   const writer = WRITER_RE.exec(text);
   if (!writer) throw new AnchorMissing(`${file}: the cell writer (function f(screen, x, y, cell) { ... .setCell(screen.cells, ...)`);
-  const [line, indent, frame, cellAt] = scrim;
-  const frameLine = `${indent}catFrame(${frame}.screen, this.stylePool, ${cellAt}, ${writer[1]}, { alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender }); ${MARK}\n`;
-  const out = [{ at: scrim.index, text: frameLine }];
+  const [, indent, frame, cellAt] = scrim;
+  const output = outputSite(text, file);
+  // the rows the last frame scrolled out, read the way placeIterm's positions read them
+  const scrolledOut = /(this\.[\w$]+\.scrolledOutRowsOf)\(/.exec(output.pos)?.[1];
+  if (!scrolledOut || !/\bthis\.frontFrame\b/.test(text)) throw new AnchorMissing(`${file}: the rows scrolled out (this.log.scrolledOutRowsOf(frame)) or this.frontFrame`);
+  const info = imported(text, "getTerminalInfo", file);
+  const ctx = `{ alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender, cell: ${info}().cellPixels, top: this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(this.frontFrame) ?? 0) }`;
+  const frameLine = `${indent}catFrame(${frame}.screen, this.stylePool, ${cellAt}, ${writer[1]}, ${ctx}); ${MARK}\n`;
+  const out = [{ at: scrim.index, text: frameLine }, { at: output.at, text: output.text }];
   // a frame with the cat in it is not scroll-copied: the copy would shift the cat's cells with it
   const ov = OVERLAY_RE.exec(text);
   if (!ov) throw new AnchorMissing(`${file}: the renderer call's overlayActive (this.renderer({ ..., overlayActive: x }))`);
@@ -70,7 +134,7 @@ function sites(text, file) {
 
 export default {
   id: "cat-screen",
-  description: "in fullscreen the living cat roams the whole screen, drawn in the frame loop, and answers the mouse",
+  description: "the living cat roams the screen, drawn in the frame loop or as kitty images after it, and answers the mouse",
   async apply(tree) {
     const file = target(tree);
     let text = tree.read(file);
@@ -88,6 +152,7 @@ export default {
     // each insertion is where sites() would put it in the text without them
     const bare = text.split("\n").filter((l) => !l.endsWith(MARK)).join("\n").replace(" || catOverlay()", "");
     for (const s of sites(bare, file)) if (!text.includes(s.text)) throw new AnchorMissing(`${file}: missing ${JSON.stringify(s.text.trim())}`);
-    if ((text.match(new RegExp(escapeRe(MARK), "g")) ?? []).length !== 5) throw new AnchorMissing(`${file}: the cat is wired in ${(text.match(new RegExp(escapeRe(MARK), "g")) ?? []).length} places, not 5`);
+    const marks = (text.match(new RegExp(escapeRe(MARK), "g")) ?? []).length;
+    if (marks !== SITES) throw new AnchorMissing(`${file}: the cat is wired in ${marks} places, not ${SITES}`);
   },
 };

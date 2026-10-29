@@ -197,6 +197,28 @@ suite("drawing", () => {
     expect(out).toMatch(new RegExp(`\\x1b7${pos(20, 6).replace("[", "\\[")}\\x1b_Ga=p,i=\\d+,p=10,X=0,Y=16,`));
   });
 
+  test("paw prints go under their own ids from 20, with or without the cat, in the subtle colour", () => {
+    const { images, v } = view();
+    const prints = Array.from({ length: 12 }, (_, i) => ({ x: 120 + i * 40, y: 400 }));
+    const out = v.draw({ cat: null, grid, pos, prints });
+    // ten slots; one image shared by every print
+    expect(placements(out).map((c) => Number(c.p))).toEqual([20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+    expect(images.log.transmits).toHaveLength(1);
+    const rgba = inflateSync(Buffer.from(/;([^\x1b]*)\x1b\\$/.exec(images.log.transmits[0].seq)[1], "base64"));
+    const at = rgba.findIndex((p, j) => j % 4 === 3 && p === 255);
+    expect([...rgba.subarray(at - 3, at)]).toEqual(pal().subtle);
+    // the cat and its prints together keep apart
+    expect(placements(v.draw({ cat: cat(), grid, pos, prints: prints.slice(0, 2) })).map((c) => Number(c.p))).toEqual([1, 20, 21]);
+  });
+
+  test("a print in place of the cat deletes the cat's placement", () => {
+    const { v } = view();
+    v.draw({ cat: cat(), grid, pos });
+    const out = v.draw({ cat: null, grid, pos, prints: [{ x: 120, y: 400 }] });
+    expect(placements(out).map((c) => Number(c.p))).toEqual([20]);
+    expect(deletes(out).map((c) => Number(c.p))).toEqual([1]);
+  });
+
   test("an unknown glyph draws nothing", () => {
     const { v } = view();
     const out = v.draw({ cat: cat({ effects: [{ glyph: "?!", x: 200, y: 100 }] }), grid, pos });

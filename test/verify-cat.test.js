@@ -1,5 +1,5 @@
 // verify's cat check (tools/fork/stages/verify.js catOnScreen): the first screen shows the living
-// cat, in its gradient, in the rows right above the prompt box.
+// cat, in its gradient, wherever it stands, and the banner's mascot doesn't count for it.
 import { describe, expect, test } from "bun:test";
 import { catOnScreen } from "../tools/fork/stages/verify.js";
 
@@ -10,14 +10,18 @@ const line = (text, fg = "default", bg = "default") => {
   [...text].forEach((ch, i) => (r[i] = [ch, fg, bg]));
   return r;
 };
-// a screen: banner, the band with the cat at column 10, a gap, the prompt box
-function screen({ catRows = [" ▗▄▖ ▗▄▖ ", "▐ ‿ ω ‿ ▌", "▝▀▀▀▀▀▀▀▜"], color = "c070e0", gap = 1 } = {}) {
+const FACE = [" ▗▄▖ ▗▄▖ ", "▐ ‿ ω ‿ ▌", "▝▀▀▀▀▀▀▀▜"];
+// the cat's rows drawn into `rows` from (x, y)
+function drawCat(rows, x, y, catRows, color) {
+  catRows.forEach((t, dy) => {
+    [...t].forEach((ch, i) => (rows[y + dy][x + i] = ch === " " ? [" ", "default", "default"] : [ch, /[‿ω]/.test(ch) ? "000000" : color, /[‿ω]/.test(ch) ? color : "default"]));
+  });
+}
+// a screen: banner, the cat at column 10, a gap, the prompt box
+function screen({ catRows = FACE, color = "c070e0", gap = 1 } = {}) {
   const rows = [line("Meowcode v2.1.312"), blank(), blank()];
-  for (const t of catRows) {
-    const r = blank();
-    [...t].forEach((ch, i) => (r[10 + i] = ch === " " ? [" ", "default", "default"] : [ch, /[‿ω]/.test(ch) ? "000000" : color, /[‿ω]/.test(ch) ? color : "default"]));
-    rows.push(r);
-  }
+  catRows.forEach(() => rows.push(blank()));
+  drawCat(rows, 10, 3, catRows, color);
   for (let i = 0; i < gap; i++) rows.push(blank());
   rows.push(line("─".repeat(W), "8a7098"), line("❯"), line("─".repeat(W), "8a7098"));
   return rows;
@@ -35,12 +39,23 @@ describe("catOnScreen", () => {
     expect(ok).toBe(false);
     expect(detail).toMatch(/off-palette/);
   });
-  test("a cat far above the prompt box is not on the floor", () => {
-    expect(catOnScreen(screen({ gap: 8 }))[0]).toBe(false);
+  test("a cat far above the prompt box, on a ledge, passes", () => {
+    expect(catOnScreen(screen({ gap: 8 }))[0]).toBe(true);
   });
-  test("no prompt box fails with a reason", () => {
-    const [ok, detail] = catOnScreen([line("nothing")]);
+  test("a cat standing on the prompt box's top rule passes", () => {
+    expect(catOnScreen(screen({ gap: 0 }))[0]).toBe(true);
+  });
+  test("coloured text beside the cat's box is not the cat", () => {
+    const s = screen();
+    [..."orange words"].forEach((ch, i) => (s[4][26 + i] = [ch, "e07040", "default"]));
+    expect(catOnScreen(s)[0]).toBe(true);
+  });
+  test("the banner's mascot alone is not the living cat", () => {
+    const s = screen({ catRows: [] });
+    s.unshift(blank(), blank(), blank());
+    drawCat(s, 0, 0, FACE, "c070e0");
+    const [ok, detail] = catOnScreen(s);
     expect(ok).toBe(false);
-    expect(detail).toMatch(/prompt/);
+    expect(detail).toMatch(/face/);
   });
 });

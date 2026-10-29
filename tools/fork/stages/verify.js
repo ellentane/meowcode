@@ -8,8 +8,8 @@
 //   tui           the interactive UI renders under a pty: banner, prompt
 //   visual        the mascot is drawn in the pink/purple gradient (upstream's is orange), and
 //                 no "Claude Code"/"Clawd" anywhere on screen
-//   cat           the living cat is on its floor right above the prompt box, in the gradient
-//                 (scripted to nap, so the screen settles)
+//   cat           the living cat is on the first screen, in the gradient (scripted to nap, so the
+//                 screen settles)
 //   tests         bun test, against the tree this binary was built from
 //
 // The TUI runs against a throwaway config (onboarding done, its directory trusted, nobody logged
@@ -49,17 +49,18 @@ const pinkish = (hex) => {
   return b > g && r > g;
 };
 
-// The living cat on the first screen: in the rows right above the prompt box (its floor, up to 5
-// rows over the box's top rule) its face and at least 6 truecolor cells, all in the pink/purple
+// The living cat on the first screen. Without kitty graphics (as here, under a pty) it is the text
+// cat, standing on whatever ledge it found: its face (ω) anywhere but in the banner's mascot (the
+// first 4 rows' first 10 columns, as the visual check reads it), and in the cells around the face
+// (its 3 rows, 6 columns to each side) at least 6 truecolor cells, all in the pink/purple
 // gradient. -> [ok, detail]
 export function catOnScreen(cells) {
-  const text = cells.map((row) => row.map((c) => c[0]).join(""));
-  const prompt = text.findIndex((l) => l.startsWith("❯"));
-  if (prompt < 1) return [false, "no prompt box on screen"];
-  const band = cells.slice(Math.max(0, prompt - 6), prompt - 1);
-  if (!band.some((row) => row.some((c) => c[0] === "ω"))) return [false, "no cat face in the rows above the prompt box"];
-  const art = band.flat().filter((c) => c[0].trim() && /^[0-9a-f]{6}$/.test(c[1]) && c[1] !== "000000");
-  const face = band.flat().filter((c) => /^[0-9a-f]{6}$/.test(c[2] ?? ""));
+  const faces = cells.flatMap((row, y) => row.flatMap((c, x) => (c[0] === "ω" && !(y < 4 && x < 10) ? [{ x, y }] : [])));
+  if (!faces.length) return [false, "no cat face on the first screen"];
+  const { x, y } = faces[0];
+  const box = cells.slice(Math.max(0, y - 1), y + 2).flatMap((row) => row.slice(Math.max(0, x - 6), x + 7));
+  const art = box.filter((c) => c[0].trim() && /^[0-9a-f]{6}$/.test(c[1]) && c[1] !== "000000");
+  const face = box.filter((c) => /^[0-9a-f]{6}$/.test(c[2] ?? ""));
   const coloured = [...art.map((c) => c[1]), ...face.map((c) => c[2])];
   const off = coloured.filter((h) => !pinkish(h));
   if (coloured.length < 6) return [false, `cat not drawn (${coloured.length} coloured cells)`];

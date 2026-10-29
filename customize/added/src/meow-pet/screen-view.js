@@ -3,11 +3,17 @@
 //
 // Each frame, catFrame finds the window's ledges in it (world.js's scanLedges: the top of each
 // block of text at least the cat's width, the prompt box kept out) and tells the runtime, with how
-// far the frame scrolled. The scan reruns only when a row's content changes. Then the cat is
-// drawn one of two ways: with kitty graphics (catOutput returns the escape sequences, written
-// after the frame) or as the text cat in the frame's cells (cell-view.js). catOutput says which
-// each frame; catFrame runs before it, so it goes by the last frame's answer, the text cat until
-// the first.
+// far the frame scrolled. The scan reruns only when a row's content changes or the frame moves on
+// the terminal. Then the cat is drawn one of two ways: with kitty graphics (catOutput returns the
+// escape sequences, written after the frame) or as the text cat in the frame's cells
+// (cell-view.js). catOutput says which each frame; catFrame runs before it, so it goes by the last
+// frame's answer, the text cat until the first. After the cat left this window, its paw prints are
+// drawn the same way along the frame's last row for a minute.
+//
+// The runtime's grid is the whole terminal. In fullscreen the frame is the terminal, row for row;
+// in the default renderer it is the live area, whose first row is `top` on the terminal (negative
+// once it is taller than the terminal). Everything told to the runtime or read from its grid is in
+// terminal rows; the frame's cells and the renderer's positions are in frame rows.
 //
 // The mouse: a press on the cat picks it up (a press and release without moving pets it; a drag
 // carries it and lets it drop); a click on the yarn knocks it along; a click on blank space is a
@@ -23,6 +29,35 @@ import { cellCat, catCells, paintCat, eraseCat, hitTest, catClickKind } from "./
 
 const CAT_PX = 64; // the cat's width in desktop pixels: a ledge is at least this wide
 const DEFAULT_CELL = { w: 10, h: 20 }; // until the terminal's cell is known
+const TRACE_MS = 60_000; // how long the paw prints stay (the runtime's trace lasts as long)
+const PRINTS = 6;
+const PRINT_GAP = 4; // columns from one print to the next
+const PAW_H = PIX.paw.length * SCALE;
+
+// The terminal row of a default-renderer frame's first row, worked out as upstream does to place
+// its images there: the rows above the terminal's top are those past its height (counting a cursor
+// on the row under the frame) or those already scrolled out, whichever is more. scrolledOut: the
+// renderer's count for the frame before this one, the latest it knows when catFrame runs.
+export function frameTop(frame, scrolledOut = 0) {
+  const height = frame?.screen?.height, rows = frame?.viewport?.height;
+  if (!(height >= 0 && rows > 0)) return 0;
+  const tall = Math.max(height, (frame.cursor?.y ?? -1) + 1);
+  return 0 - Math.max(0, tall - rows, scrolledOut || 0);
+}
+
+// The columns of the paw prints a trace ({ side, at }) leaves on a row `columns` wide at time now:
+// six of them, the nearest the side it left by first, each gone in turn from the farthest over the
+// trace's minute. None when it left through the door.
+export function tracePrints(trace, columns, now) {
+  if (!trace?.side) return [];
+  const left = Math.max(0, Math.ceil(PRINTS * (1 - Math.max(0, now - trace.at) / TRACE_MS)));
+  const out = [];
+  for (let i = 0; i < left; i++) {
+    const x = trace.side === "right" ? columns - 2 - i * PRINT_GAP : 1 + i * PRINT_GAP;
+    if (x >= 0 && x < columns) out.push(x);
+  }
+  return out;
+}
 
 // The rows of the prompt box, kept out: from its top rule (the nearest row above the cursor that is
 // mostly ─) to the bottom of the screen; from the cursor row down when there is no rule.
@@ -119,6 +154,9 @@ let kitty = false; // the last catOutput drew the kitty cat
 let kittyView = null;
 let kittyImages = null; // the allocator kittyView was made with
 let placed = false; // kittyView has placements on screen
+let top = 0; // the terminal row of the last frame's first row
+let bottom = null; // the terminal row of its last row
+let told = null; // the cell size last told to the runtime, as "<w>x<h>"
 
 // The session's cat runtime, from the view that started it (null: no cat). A new runtime gets
 // the ledges afresh.
@@ -128,6 +166,17 @@ export function setScreenRuntime(rt) {
   unsubscribe = null;
   runtime = rt;
   rowHashes = null;
+  top = 0;
+  bottom = null;
+  told = null;
+}
+
+// the terminal's cell as upstream knows it ({ width, height } px) -> { w, h }, or null
+export const cellOf = (c) => (c?.width > 0 && c?.height > 0 ? { w: c.width, h: c.height } : null);
+
+// the paw prints after the cat left, if it isn't here: the columns they are in, or []
+function printsNow(rt, columns) {
+  return rt.render() ? [] : tracePrints(rt.traces(), columns, Date.now());
 }
 
 function adapt(screen, pool, cellAt, setCell) {
@@ -158,13 +207,14 @@ function hashRows(screen) {
 }
 const sameRows = (a, b) => a && b && a.length === b.length && a.every((v, i) => v === b[i]);
 
-// A frame when the cat moved: every move for the kitty cat, a move to another cell for the text cat.
+// A frame when the cat moved: every move for the kitty cat, a move to another cell for the text cat
+// (or a paw print gone).
 function watch(rt) {
   let drawn = "";
   unsubscribe = rt.subscribe(() => {
     try {
       if (!kitty) {
-        const next = JSON.stringify(cellCat(rt.render(), rt.grid()));
+        const next = JSON.stringify([cellCat(rt.render(), rt.grid()), printsNow(rt, rt.grid()?.cols ?? 0).length]);
         if (next === drawn) return;
         drawn = next;
       }
@@ -177,7 +227,8 @@ function watch(rt) {
 
 // Called by the renderer after each frame is rendered (patch 71): screen is the frame's cell buffer,
 // cellAt/setCell the renderer's own accessors. ctx: { alt (fullscreen), cursor ({ x, y }),
-// schedule (asks the renderer for a frame), cell (the terminal's cell in pixels, { w, h }) }.
+// schedule (asks the renderer for a frame), cell (the terminal's cell in pixels, { width, height },
+// once it is known), top (the terminal row of the frame's first row, frameTop) }.
 export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
   if (off && !written.length) return;
   try {
@@ -188,19 +239,34 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     const rt = runtime;
     if (off || !rt) return;
     if (!unsubscribe) watch(rt);
+    const cell = cellOf(ctx.cell);
+    if (cell && `${cell.w}x${cell.h}` !== told) {
+      told = `${cell.w}x${cell.h}`;
+      rt.setScreen({ cell });
+    }
+    const wasTop = top;
+    top = Number.isInteger(ctx.top) ? ctx.top : 0;
+    bottom = screen.height - 1 + top;
     const hashes = hashRows(screen);
-    if (!sameRows(hashes, rowHashes)) {
-      const scrolled = rowHashes ? scrollShift(rowHashes, hashes) : 0;
+    if (!sameRows(hashes, rowHashes) || top !== wasTop) {
+      // rows the content moved up the terminal: up the frame, and the frame up the terminal
+      const scrolled = rowHashes ? scrollShift(rowHashes, hashes) + wasTop - top : 0;
       rowHashes = hashes;
       const cursor = ctx.cursor;
-      const keepOut = promptKeepOut(s, Number.isInteger(cursor?.y) ? cursor.y : -1);
-      const cell = ctx.cell ?? rt.grid()?.cell ?? DEFAULT_CELL;
-      const ledges = scanLedges(s, { keepOut, minCols: Math.ceil(CAT_PX / cell.w) });
+      const kept = promptKeepOut(s, Number.isInteger(cursor?.y) ? cursor.y : -1);
+      const minCols = Math.ceil(CAT_PX / (cell ?? rt.grid()?.cell ?? DEFAULT_CELL).w);
+      // a ledge on the terminal's first row or above it is out of the window
+      const ledges = scanLedges(s, { keepOut: kept, minCols })
+        .map((l) => ({ ...l, row: l.row + top }))
+        .filter((l) => l.row >= 1);
+      const keepOut = kept.map((k) => ({ y0: k.y0 + top, y1: k.y1 + top }));
       rt.setLedges({ ledges, keepOut, scrolled, ...(Number.isInteger(cursor?.x) ? { prompt: { col: cursor.x } } : {}) });
     }
     if (kitty || !look) return;
     const cat = cellCat(rt.render(), rt.grid());
-    if (cat) written = paintCat(s, catCells(cat, look.sprite), { styleOf: (c) => styleFor(pool, c) });
+    const style = { styleOf: (c) => styleFor(pool, c) };
+    if (cat) written = paintCat(s, catCells(cat, look.sprite).map((c) => ({ ...c, y: c.y - top })), style);
+    else written = paintCat(s, printsNow(rt, screen.width).map((x) => ({ x, y: screen.height - 1, ch: "·", kind: "trace" })), style);
   } catch {
     off = true; // the cat is gone for this session; the frame is left as the renderer drew it
     written = [];
@@ -209,8 +275,9 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 
 // Called by the renderer after catFrame (patch 71): the kitty cat's escape sequences, written after
 // the frame, or "" (the text cat, or no cat). kitty: whether the terminal shows kitty graphics;
-// images: upstream's image id allocator; pos(col, row): the sequence moving the cursor to a cell.
-// When the cat leaves this window (or the text cat takes over) its placements are cleared once.
+// images: upstream's image id allocator; pos(col, row): the sequence moving the cursor to a cell
+// of the frame. After the cat leaves this window its paw prints are placed for a minute; when
+// there is nothing left to show (or the text cat takes over) the placements are cleared once.
 // A switch between the two cats asks for a frame at once, so neither lingers a frame. When the
 // cat is turned off (a throw) with placements on screen, they are cleared once.
 export function catOutput({ pos, images, kitty: graphics } = {}) {
@@ -229,9 +296,13 @@ export function catOutput({ pos, images, kitty: graphics } = {}) {
       placed = false;
     }
     const cat = kitty ? runtime.render() : null;
-    if (cat) {
+    const grid = kitty ? runtime.grid() : null;
+    // the paws' 8 px stand on the line under the frame's last row
+    const floor = grid && grid.y + ((bottom ?? grid.rows - 1) + 1) * grid.cell.h;
+    const prints = grid ? printsNow(runtime, grid.cols).map((col) => ({ x: grid.x + col * grid.cell.w, y: floor - PAW_H })) : [];
+    if (cat || prints.length) {
       placed = true;
-      return out + kittyView.draw({ cat, grid: runtime.grid(), pos });
+      return out + kittyView.draw({ cat, grid, pos: (col, row) => pos(col, row - top), prints });
     }
     if (!placed) return out;
     placed = false;
@@ -283,11 +354,14 @@ function onKittyYarn(col, row) {
   return x >= yarn.x - grid.cell.w && x < yarn.x + w + grid.cell.w && y >= yarn.y - h && y < yarn.y;
 }
 
-const onCat = (col, row) => (kitty ? onKittyCat(col, row) : hitTest(written, col, row));
+// the text cat's cells are frame rows
+const onCat = (col, row) => (kitty ? onKittyCat(col, row) : hitTest(written, col, row - top));
 
-// The pointer, from the renderer's handlers (patch 71). True when the cat took the event.
-export function catPointer(kind, col, row) {
+// The pointer, from the renderer's handlers (patch 71), at a cell of the frame. True when the cat
+// took the event.
+export function catPointer(kind, col, frameRow) {
   try {
+    const row = frameRow + top;
     const rt = runtime;
     if (off || !rt) return false;
     if (kind === "down") {
@@ -311,12 +385,14 @@ export function catPointer(kind, col, row) {
   return false;
 }
 
-// A click the renderer is dispatching (patch 71): -> "cat" | "yarn" | "spot" | null.
-export function catClick(col, row, isBlank) {
+// A click the renderer is dispatching (patch 71), at a cell of the frame: -> "cat" | "yarn" |
+// "spot" | null.
+export function catClick(col, frameRow, isBlank) {
   try {
     const rt = runtime;
     if (off || !rt) return null;
-    const kind = kitty ? (onKittyCat(col, row) ? "cat" : onKittyYarn(col, row) ? "yarn" : isBlank ? "spot" : null) : catClickKind(written, col, row, isBlank);
+    const row = frameRow + top;
+    const kind = kitty ? (onKittyCat(col, row) ? "cat" : onKittyYarn(col, row) ? "yarn" : isBlank ? "spot" : null) : catClickKind(written, col, frameRow, isBlank);
     if (kind === "yarn") rt.interact("bat");
     else if (kind === "spot") rt.interact("spot", { x: col, y: row });
     else if (kind === "cat") rt.interact("pet");

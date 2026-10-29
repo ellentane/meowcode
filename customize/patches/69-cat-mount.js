@@ -1,17 +1,17 @@
-// The living cat's floor (customize/added/src/meow-pet/floor-view.js): in the default renderer the
-// cat lives in a 4-row band right above the prompt box. The band is the last of the live status
-// rows: in the function that renders them (the one holding `liveStateRowMounted`), the Fragment
-// listing them (`children: [<retry banner>, ..., <spinner row>, ...]`, the list with the spinner
-// row the same function builds behind `!liveStateRowMounted`) gains `meowFloor()` at its end. The
-// element is made once by floor-view.js, so the rows' memo holds and only the band redraws for the
-// cat. In fullscreen, on small terminals and with a screen reader the band draws nothing.
+// The living cat's mount (customize/added/src/meow-pet/cat-mount.js): a component that draws
+// nothing (the renderer draws the cat, patch 71) and hands the cat what the session knows. It is
+// the last of the live status rows: in the function that renders them (the one holding
+// `liveStateRowMounted`), the Fragment listing them (`children: [<retry banner>, ..., <spinner
+// row>, ...]`, the list with the spinner row the same function builds behind
+// `!liveStateRowMounted`) gains `meowCat()` at its end. The element is made once by cat-mount.js,
+// so the rows' memo holds.
 import { fileWith, specifier, ensureImport, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const NEEDLE = "liveStateRowMounted";
-const importOf = (file) => `import { meowFloor } from "${specifier(file, "meow-pet/floor-view.js")}";`;
+const importOf = (file) => `import { meowCat } from "${specifier(file, "meow-pet/cat-mount.js")}";`;
 // the spinner row: `<row> = <show> && !liveStateRowMounted && ...`
 const SPINNER_RE = /^ *([\w$]+) = [\w$]+ && !liveStateRowMounted && /m;
-const LIST_RE = (spinner) => new RegExp(`^( *)children: \\[((?:[\\w$]+, )*${escapeRe(spinner)}(?:, [\\w$]+)*)(, meowFloor\\(\\))?\\]\\n`, "m");
+const LIST_RE = (spinner) => new RegExp(`^( *)children: \\[((?:[\\w$]+, )*${escapeRe(spinner)}(?:, [\\w$]+)*)(, meowCat\\(\\))?\\]\\n`, "m");
 
 // [start, end) of the function holding the live status rows, with its text
 function span(tree) {
@@ -33,17 +33,17 @@ function span(tree) {
 }
 
 export default {
-  id: "cat-floor",
-  description: "the living cat's floor, a band above the prompt box in the default renderer",
+  id: "cat-mount",
+  description: "the living cat's mount with the live status rows: it hands the renderer the runtime and the looks",
   async apply(tree) {
     const s = span(tree);
-    if (!s.list[3]) tree.write(s.file, s.text.slice(0, s.at) + ", meowFloor()" + s.text.slice(s.at));
+    if (!s.list[3]) tree.write(s.file, s.text.slice(0, s.at) + ", meowCat()" + s.text.slice(s.at));
     ensureImport(tree, s.file, importOf(s.file));
   },
   async assert(tree) {
     const s = span(tree);
-    if (!s.list[3]) throw new AnchorMissing(`${s.file}: the live status rows do not end with the cat's floor`);
-    if ((s.text.match(/meowFloor\(\)/g) ?? []).length !== 1) throw new AnchorMissing(`${s.file}: the floor is placed more than once`);
+    if (!s.list[3]) throw new AnchorMissing(`${s.file}: the live status rows do not end with the cat's mount`);
+    if ((s.text.match(/meowCat\(\)/g) ?? []).length !== 1) throw new AnchorMissing(`${s.file}: the cat is mounted more than once`);
     if (!s.text.includes(importOf(s.file))) throw new AnchorMissing(`${s.file}: missing ${importOf(s.file)}`);
   },
 };

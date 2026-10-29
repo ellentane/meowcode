@@ -1,14 +1,15 @@
 // Draws the cat as kitty graphics images above the terminal's text, at pixel precision.
 //
 // A cat message from the keeper (the cat, its effects, the yarn and the dust, all in desktop
-// pixels) and this window's text grid become escape sequences. Each picture is painted in the
-// theme's colours, uploaded once (zlib-deflated RGBA, in chunks) under an id from upstream's
-// KittyGraphicsIdAllocator, and kept for later frames; the allocator sends it again after a clear
-// or a resize. At most `cap` pictures are kept, the least recently used freed first. Every frame
-// each thing is placed: the cell it starts in and its pixel offset inside that cell (X, Y), with
-// the part outside this window's grid cut off by the placement's source rectangle. The cursor is
-// saved and restored around each placement. A thing that changes picture is placed before its
-// old placement is deleted, so there is no frame without it. Whole pixels only: nothing is scaled.
+// pixels), or the paw prints it left behind, and this window's text grid become escape sequences.
+// Each picture is painted in the theme's colours, uploaded once (zlib-deflated RGBA, in chunks)
+// under an id from upstream's KittyGraphicsIdAllocator, and kept for later frames; the allocator
+// sends it again after a clear or a resize. At most `cap` pictures are kept, the least recently
+// used freed first. Every frame each thing is placed: the cell it starts in and its pixel offset
+// inside that cell (X, Y), with the part outside this window's grid cut off by the placement's
+// source rectangle. The cursor is saved and restored around each placement. A thing that changes
+// picture is placed before its old placement is deleted, so there is no frame without it. Whole
+// pixels only: nothing is scaled.
 //
 // The view has no terminal of its own: the renderer hands it the allocator and a `pos(col, row)`
 // that returns the escape sequence moving the cursor to a cell (or undefined to skip the item).
@@ -19,13 +20,16 @@ const ESC = "\x1b";
 const CHUNK = 4096; // base64 characters in one chunk of an upload
 const Z = 10; // above the text
 
-// placement ids: the cat, then room for eight effects, the yarn, and nine specks of dust
+// placement ids: the cat, then room for eight effects, the yarn, nine specks of dust and ten paw
+// prints
 const CAT = 1;
 const EFFECT = 2;
 const EFFECTS = 8;
 const PROP = 10;
 const DUST = 11;
 const SPECKS = 9;
+const PRINT = 20;
+const PRINTS = 10;
 
 // img: { w, h, rgba } -> the escape sequence(s) that transmit it as image `id`
 export function uploadSeq(id, img) {
@@ -120,21 +124,26 @@ export function createKittyView({ images, cap = 64 }) {
     palKey = key;
   }
 
-  function draw({ cat, grid, pos }) {
-    if (!pal || !cat || !grid) return "";
+  // prints: paw prints, [{ x, y }] the top-left of each in desktop pixels. Whatever was placed
+  // before and isn't drawn now (the cat, when only prints are) is deleted.
+  function draw({ cat, grid, pos, prints = [] }) {
+    if (!pal || !grid || (!cat && !prints.length)) return "";
     // what to draw: { pid, key, make, x, y } with (x, y) the picture's top-left
     const wanted = [];
-    const air = cat.rise > 0;
-    const at = place(cat.name, cat.x, cat.y, cat.rise);
-    wanted.push({ pid: CAT, key: `${cat.name}|${editsKey(cat.edits)}|${air}|false`, make: () => paint(frame(cat.name, cat.edits), pal, { air, jingle: false }), ...at });
-    (cat.effects ?? []).slice(0, EFFECTS).forEach((e, i) => {
-      const name = GLYPH[e.glyph];
-      if (name) wanted.push({ pid: EFFECT + i, key: `pix:${name}`, make: () => paintPix(name, name === "heart" ? pal.body : pal.subtle), x: e.x, y: e.y });
-    });
-    const prop = cat.props?.[0];
-    // the yarn's y is the line it rests on, like the cat's feet
-    if (prop?.kind === "yarn") wanted.push({ pid: PROP, key: "pix:yarn", make: () => paintPix("yarn", pal.partner, pal.body), x: prop.x, y: prop.y - PIX.yarn.length * SCALE });
-    (cat.dust ?? []).slice(0, SPECKS).forEach((d, i) => wanted.push({ pid: DUST + i, key: "pix:dust", make: () => paintPix("dust", pal.subtle), x: d.x, y: d.y }));
+    if (cat) {
+      const air = cat.rise > 0;
+      const at = place(cat.name, cat.x, cat.y, cat.rise);
+      wanted.push({ pid: CAT, key: `${cat.name}|${editsKey(cat.edits)}|${air}|false`, make: () => paint(frame(cat.name, cat.edits), pal, { air, jingle: false }), ...at });
+      (cat.effects ?? []).slice(0, EFFECTS).forEach((e, i) => {
+        const name = GLYPH[e.glyph];
+        if (name) wanted.push({ pid: EFFECT + i, key: `pix:${name}`, make: () => paintPix(name, name === "heart" ? pal.body : pal.subtle), x: e.x, y: e.y });
+      });
+      const prop = cat.props?.[0];
+      // the yarn's y is the line it rests on, like the cat's feet
+      if (prop?.kind === "yarn") wanted.push({ pid: PROP, key: "pix:yarn", make: () => paintPix("yarn", pal.partner, pal.body), x: prop.x, y: prop.y - PIX.yarn.length * SCALE });
+      (cat.dust ?? []).slice(0, SPECKS).forEach((d, i) => wanted.push({ pid: DUST + i, key: "pix:dust", make: () => paintPix("dust", pal.subtle), x: d.x, y: d.y }));
+    }
+    prints.slice(0, PRINTS).forEach((p, i) => wanted.push({ pid: PRINT + i, key: "pix:paw", make: () => paintPix("paw", pal.subtle), x: p.x, y: p.y }));
 
     const next = new Map();
     let out = "";

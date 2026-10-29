@@ -1,8 +1,8 @@
-// The cat's view in the session (patch 69 mounts it with the live status rows). It draws nothing:
+// The cat's mount in the session (patch 69 puts it with the live status rows). It draws nothing:
 // in both renderers the renderer draws the cat (screen-view.js) with the runtime and the looks
-// this view hands it. It tells the runtime what it knows: the terminal's size, focus and reduced
-// motion. With a screen reader there is no cat. Anything that throws in it hides it for the
-// session instead of reaching the session.
+// this component hands it. It tells the runtime what it knows: the terminal's size and cell,
+// focus and reduced motion. With a screen reader there is no cat. Anything that throws in it hides
+// it for the session instead of reaching the session.
 
 import { jsx } from "../vendor/react/jsx-runtime.js";
 import { useEffect, ComponentExport, ReactExports } from "../vendor/react/react.js";
@@ -11,12 +11,13 @@ import { useResolvedTheme } from "../ui/theme/theme-provider.js";
 import { usePrefersReducedMotion } from "../ui/hooks/flags/reduced-motion.js";
 import { useTerminalSize } from "../ui/hooks/terminal/use-terminal-size.js";
 import { useTerminalFocus, useTerminalFocusState } from "../ui/hooks/terminal/terminal-focus-clock.js";
+import { getTerminalInfo } from "../ink/terminal/terminal-capabilities.js";
 import { detectMascotStyle, restingPaint } from "../meow-mascot.js";
 import { petSprite } from "./sprites.js";
 import { palette } from "./neko.js";
 import { emit } from "./senses.js";
 import { useCatRuntime } from "./runtime.js";
-import { setCatLook, setScreenRuntime } from "./screen-view.js";
+import { setCatLook, setScreenRuntime, cellOf } from "./screen-view.js";
 
 ReactExports();
 
@@ -25,7 +26,7 @@ const STYLE = detectMascotStyle();
 // The text cat's effects in theme colours.
 const EFFECT_COLOR = { "♥": "meow_body", "♪": "suggestion", "!": "warning", "?": "permission", z: "subtle" };
 
-function Floor() {
+function Mount() {
   const hidden = useIsScreenReaderEnabled();
   const fullscreen = useIsFullscreen();
   const { columns, rows } = useTerminalSize();
@@ -39,7 +40,9 @@ function Floor() {
     if (focused !== undefined) emit({ type: "focus", focused: focused !== false, known: focusState !== "unknown" });
   }, [focused, focusState]);
   useEffect(() => {
-    rt?.setScreen({ columns, rows, renderer: fullscreen ? "fullscreen" : "default", reducedMotion: Boolean(reducedMotion) });
+    // the cell once the terminal has told it (the renderer tells the runtime when it changes)
+    const cell = cellOf(getTerminalInfo().cellPixels);
+    rt?.setScreen({ columns, rows, renderer: fullscreen ? "fullscreen" : "default", reducedMotion: Boolean(reducedMotion), ...(cell ? { cell } : {}) });
   }, [rt, columns, rows, fullscreen, reducedMotion]);
 
   // the renderer draws the cat (screen-view.js); it needs the runtime and the looks
@@ -59,11 +62,11 @@ function Floor() {
   return null;
 }
 
-// Hides the floor for the rest of the session after a throw.
+// Hides the cat for the rest of the session after a throw.
 let Boundary = null;
 function boundary() {
   if (!Boundary)
-    Boundary = class MeowFloorBoundary extends ComponentExport {
+    Boundary = class MeowCatBoundary extends ComponentExport {
       constructor(props) {
         super(props);
         this.state = { failed: false };
@@ -79,13 +82,13 @@ function boundary() {
   return Boundary;
 }
 
-export function MeowFloor() {
-  return jsx(boundary(), { children: jsx(Floor, {}) });
+export function MeowCat() {
+  return jsx(boundary(), { children: jsx(Mount, {}) });
 }
 
 // The element patch 69 adds to the live status rows: one, made on first use, so their memo holds.
 let element = null;
-export function meowFloor() {
-  element ??= jsx(MeowFloor, {});
+export function meowCat() {
+  element ??= jsx(MeowCat, {});
   return element;
 }

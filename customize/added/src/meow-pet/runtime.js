@@ -34,7 +34,7 @@ import { catMode, readCatMode } from "./settings.js";
 const BEAT_MS = 2000; // how often the setting is read again
 const AWAY_MS = 10 * 60 * 1000;
 const TRACE_MS = 60_000; // paw prints in the window it left
-const PRINTS = 6; // they fade one at a time (floor-view.js); the views redraw for each
+const PRINTS = 6; // they fade one at a time (screen-view.js), a redraw for each
 const DEFAULT_CELL = { w: 10, h: 20 }; // until the view knows the terminal's cell
 const FAR = 100_000; // px between windows placed without Hyprland
 const POINTER = new Set(["pet", "hold", "drop", "bat", "spot"]);
@@ -485,11 +485,6 @@ export function useCatRuntime(enabled = true) {
 
 const noSubscribe = () => () => {};
 const nothing = () => null;
-
-// The paw prints after the cat left this window, or null.
-export function useCatTraces(rt) {
-  return useSyncExternalStore(rt ? rt.subscribe : noSubscribe, rt ? rt.traces : nothing);
-}
 
 // What the cat looks like now, or null when this window doesn't show it.
 export function useCatRender(rt) {

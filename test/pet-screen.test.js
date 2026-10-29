@@ -1,14 +1,14 @@
 // The cat in the renderer (meow-pet/screen-view.js) and the text cat (meow-pet/cell-view.js): ledges
-// found in the frame, the kitty cat or the text cat, drawing only on blank cells, cleaning up after
-// itself, and the mouse. A fake frame and a fake runtime stand in for the renderer's and the
+// found in the frame, in terminal rows in either renderer, the kitty cat or the text cat, drawing
+// only on blank cells, cleaning up after itself, paw prints after it left, and the mouse. A fake frame and a fake runtime stand in for the renderer's and the
 // session's. Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/screen-view.js`) && fs.existsSync(`${SRC}/meow-pet/cell-view.js`);
 const suite = present ? describe : describe.skip;
-const { promptKeepOut, catFrame, catOutput, catOverlay, catPointer, catClick, setScreenRuntime, setCatLook } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
+const { promptKeepOut, frameTop, tracePrints, catFrame, catOutput, catOverlay, catPointer, catClick, setScreenRuntime, setCatLook } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
 const { cellCat, catCells, paintCat, eraseCat, hitTest, catClickKind } = present ? await import(`${SRC}/meow-pet/cell-view.js`) : {};
 const { rng } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { petSprite } = present ? await import(`${SRC}/meow-pet/sprites.js`) : {};
@@ -71,20 +71,28 @@ function stylePool() {
 const draw = (f, pool, ctx = {}) => catFrame(f.screen, pool, f.cellAt, f.setCell, { cursor: { x: 5, y: f.screen.height - 1 }, ...ctx });
 
 const GRID = { x: 100, y: 50, cols: 40, rows: 12, cell: { w: 10, h: 20 } };
-// a runtime as the session's facade: the cat (desktop px) in this window or null, the grid, and
-// what the renderer told it
+// a runtime as the session's facade: the cat (desktop px) in this window or null, its paw prints,
+// the grid, and what the renderer told it
 function fakeRuntime(grid = GRID) {
-  const told = { ledges: [], interact: [] };
+  const told = { ledges: [], interact: [], screen: [] };
   const subs = new Set();
   let cat = null;
+  let trace = null;
   return {
     told,
     show(next) {
       cat = next;
       for (const fn of subs) fn();
     },
+    leave(next) {
+      cat = null;
+      trace = next;
+      for (const fn of subs) fn();
+    },
     render: () => cat,
+    traces: () => trace,
     grid: () => grid,
+    setScreen: (s) => told.screen.push(s),
     setLedges: (l) => told.ledges.push(l),
     interact: (...args) => (told.interact.push(args), true),
     subscribe(fn) {
@@ -117,10 +125,10 @@ suite("ledges from the frame", () => {
   test("a ledge is at least the cat's width, 64 px in the terminal's cells", () => {
     const lines = ["", "  abc", "", "  abcdefg"];
     const rows = (rt) => rt.told.ledges.at(-1).ledges.map((l) => l.row);
-    // 10 px cells: 7 columns
+    // 10 px cells, as the terminal reports them: 7 columns
     const narrow = fakeRuntime();
     setScreenRuntime(narrow);
-    draw(frameFrom(lines), stylePool(), { cursor: undefined, cell: { w: 10, h: 20 } });
+    draw(frameFrom(lines), stylePool(), { cursor: undefined, cell: { width: 10, height: 20 } });
     expect(rows(narrow)).toEqual([3]);
     // 22 px cells, from the runtime's grid: 3 columns
     const wide = fakeRuntime({ ...GRID, cell: { w: 22, h: 44 } });
@@ -141,6 +149,150 @@ suite("ledges from the frame", () => {
     draw(frameFrom([...lines.slice(2), "", "sixth line of text"]), pool, { cursor: undefined });
     expect(rt.told.ledges).toHaveLength(2);
     expect(rt.told.ledges[1].scrolled).toBe(2);
+    setScreenRuntime(null);
+  });
+});
+
+suite("the terminal's cell", () => {
+  test("the terminal's cell size goes to the runtime once, and again when it changes", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    const pool = stylePool();
+    draw(frameFrom(["", "  abc"]), pool);
+    expect(rt.told.screen).toEqual([]);
+    draw(frameFrom(["", "  abc"]), pool, { cell: { width: 22, height: 44 } });
+    draw(frameFrom(["", "  abcd"]), pool, { cell: { width: 22, height: 44 } });
+    expect(rt.told.screen).toEqual([{ cell: { w: 22, h: 44 } }]);
+    draw(frameFrom(["", "  abc"]), pool, { cell: { width: 11, height: 22 } });
+    expect(rt.told.screen).toEqual([{ cell: { w: 22, h: 44 } }, { cell: { w: 11, h: 22 } }]);
+    // a new runtime hears it afresh; a cell not known yet is not told
+    const next = fakeRuntime();
+    setScreenRuntime(next);
+    draw(frameFrom(["", "  abc"]), pool, { cell: undefined });
+    draw(frameFrom(["", "  abc"]), pool, { cell: { width: 11, height: 22 } });
+    expect(next.told.screen).toEqual([{ cell: { w: 11, h: 22 } }]);
+    setScreenRuntime(null);
+  });
+});
+
+suite("the default renderer's rows", () => {
+  const TEXT = "  hello world, this is text";
+  const f = (height, cursorY, rows) => ({ screen: { height }, cursor: { y: cursorY }, viewport: { height: rows } });
+  test("frameTop: the terminal row of the frame's first row, as upstream places images there", () => {
+    expect(frameTop(f(10, 9, 30), 0)).toBe(0); // a live area shorter than the terminal
+    expect(frameTop(f(50, 49, 30), 0)).toBe(-20); // taller: its last row is the terminal's
+    expect(frameTop(f(50, 50, 30), 0)).toBe(-21); // the cursor on the row under it
+    expect(frameTop(f(50, 49, 30), 25)).toBe(-25); // more rows already scrolled out
+    expect(frameTop(undefined, 0)).toBe(0);
+  });
+  test("ledges and the rows kept out are told in terminal rows; a ledge above the terminal is dropped", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    // frame row 2 is the terminal's first: the ledge on frame row 1 is above it
+    draw(frameFrom(["", TEXT, "", TEXT, "", "", "", "❯ x"]), stylePool(), { cursor: { x: 3, y: 7 }, top: -2 });
+    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }], keepOut: [{ y0: 5, y1: 5 }], scrolled: 0, prompt: { col: 3 } }]);
+    setScreenRuntime(null);
+  });
+  test("the frame moving up the terminal is a scroll, as is its content moving up the frame", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    const pool = stylePool();
+    const lines = ["", "first line of text", "", "second line of text", "", "third line of text", "", "fourth line of text", "", "fifth line"];
+    draw(frameFrom(lines), pool, { cursor: undefined, top: 0 });
+    draw(frameFrom(lines), pool, { cursor: undefined, top: -1 });
+    expect(rt.told.ledges.map((l) => l.scrolled)).toEqual([0, 1]);
+    expect(rt.told.ledges[1].ledges.map((l) => l.row)).toEqual([2, 4, 6, 8]);
+    draw(frameFrom([...lines.slice(2), "", "sixth line of text"]), pool, { cursor: undefined, top: -2 });
+    expect(rt.told.ledges.at(-1).scrolled).toBe(3);
+    setScreenRuntime(null);
+  });
+  test("the text cat at a terminal row is drawn at its frame row", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook(textLook);
+    const fr = frameFrom(["", TEXT, "", "", "", "", "", TEXT]);
+    // feet on terminal row 4: frame rows 4 to 6 with the frame two rows above the terminal's top
+    rt.show(catAt(4, 4));
+    draw(fr, stylePool(), { top: -2 });
+    expect(fr.text()[4].slice(4, 13)).toBe(" ▗▙▖ ▗▟▖ ");
+    expect(fr.text()[6].slice(4, 13).trim()).not.toBe("");
+    rt.show(null);
+    draw(fr, stylePool(), { top: -2 });
+    setScreenRuntime(null);
+  });
+  test("the kitty cat is placed by frame row; a click is told to the cat in terminal rows", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    rt.show(catAt(4, 2));
+    draw(frameFrom(["", "", "", "", "", ""]), stylePool(), { top: -2 });
+    const rows = [];
+    const out = catOutput({ alt: false, pos: (c, r) => (rows.push(r), pos(c, r)), images: fakeImages(), kitty: true });
+    // the picture's top is on terminal row 0, frame row 2
+    expect(rows).toEqual([2]);
+    expect(out).toContain(pos(4, 2));
+    expect(catClick(30, 5, true)).toBe("spot");
+    expect(rt.told.interact.at(-1)).toEqual(["spot", { x: 30, y: 3 }]);
+    rt.show(null);
+    catOutput({ alt: false, pos, images: fakeImages(), kitty: false });
+    setScreenRuntime(null);
+  });
+});
+
+suite("paw prints", () => {
+  test("tracePrints: six prints leading off the side it left, the farthest gone first, over a minute", () => {
+    expect(tracePrints({ side: "right", at: 0 }, 40, 0)).toEqual([38, 34, 30, 26, 22, 18]);
+    expect(tracePrints({ side: "left", at: 0 }, 40, 0)).toEqual([1, 5, 9, 13, 17, 21]);
+    expect(tracePrints({ side: "right", at: 0 }, 40, 10_001)).toEqual([38, 34, 30, 26, 22]);
+    expect(tracePrints({ side: "right", at: 0 }, 40, 59_999)).toEqual([38]);
+    expect(tracePrints({ side: "right", at: 0 }, 40, 60_000)).toEqual([]);
+    expect(tracePrints({ side: "left", at: 0 }, 10, 0)).toEqual([1, 5, 9]);
+    // through the door: no prints
+    expect(tracePrints({ side: null, at: 0 }, 40, 0)).toEqual([]);
+    expect(tracePrints(null, 40, 0)).toEqual([]);
+  });
+  test("the text cat's prints go on the frame's last row, on blank cells, and go when the trace does", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook(textLook);
+    const pool = stylePool();
+    let frames = 0;
+    const fr = frameFrom(["", "  some text here", "", "x".padStart(39)]);
+    draw(fr, pool, { schedule: () => frames++ });
+    rt.leave({ room: "a", side: "right", at: Date.now(), title: "other", name: null });
+    expect(frames).toBe(1);
+    draw(fr, pool);
+    // column 38 holds text; the rest of the prints are drawn
+    expect([...fr.text()[3]].flatMap((ch, x) => (ch === "·" ? [x] : []))).toEqual([18, 22, 26, 30, 34]);
+    expect(fr.text()[3][38]).toBe("x");
+    expect(catOverlay()).toBe(true);
+    rt.leave(null);
+    draw(fr, pool);
+    expect(fr.text()[3]).toBe("x".padStart(39) + " ");
+    expect(catOverlay()).toBe(false);
+    setScreenRuntime(null);
+  });
+  test("the kitty prints stand on the frame's last row, each under its own placement", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const images = fakeImages();
+    rt.show(catAt(4, 2));
+    draw(frameFrom(["", "", "", ""]), stylePool());
+    catOutput({ alt: true, pos, images, kitty: true });
+    rt.leave({ room: "a", side: "left", at: Date.now(), title: "other", name: null });
+    const out = catOutput({ alt: true, pos, images, kitty: true });
+    // the cat's placement goes; six prints, the paw's 8 px resting on the line under row 3
+    expect(commands(out).filter((c) => c.a === "d").map((c) => c.p)).toEqual(["1"]);
+    const placed = commands(out).filter((c) => c.a === "p");
+    expect(placed.map((c) => c.p)).toEqual(["20", "21", "22", "23", "24", "25"]);
+    expect(placed[0]).toMatchObject({ X: "0", Y: "12" });
+    for (const col of [1, 5, 9, 13, 17, 21]) expect(out).toContain(pos(col, 3));
+    // the trace is over: the prints are cleared once
+    rt.leave(null);
+    expect(commands(catOutput({ alt: true, pos, images, kitty: true })).filter((c) => c.a === "d")).toHaveLength(6);
+    expect(catOutput({ alt: true, pos, images, kitty: true })).toBe("");
+    catOutput({ alt: true, pos, images, kitty: false });
     setScreenRuntime(null);
   });
 });
@@ -428,10 +580,12 @@ suite("guarding", () => {
 // ---- patch 71 on a fixture in the renderer's 2.1.312 shape (after patch 45) -----------------------
 import os from "node:os";
 import path from "node:path";
-import { openTree, AnchorMissing } from "../tools/fork/lib/patch.js";
+import { openTree, parseModule, AnchorMissing } from "../tools/fork/lib/patch.js";
 import patch71 from "../customize/patches/71-cat-screen.js";
 
-const RENDERER = `import { scrimFrameStart, scrimFrame } from "../../meow-scrim.js";
+const RENDERER = `import { env } from "../../platform/host-info.js";
+import { TERMINAL_CAPABILITY_NAMES, getTerminalInfo, getTerminalCapabilities, setTerminalVersionName } from "../../ink/terminal/terminal-capabilities.js";
+import { scrimFrameStart, scrimFrame } from "../../meow-scrim.js";
 function setScreenCell(screen, x2, y2, cell) {
   if (x2 < 0 || y2 < 0 || x2 >= screen.width || y2 >= screen.height) {
     return;
@@ -441,14 +595,41 @@ function setScreenCell(screen, x2, y2, cell) {
 }
 class Ink {
   onRender() {
+    let {
+      columns,
+      rows
+    } = this.stdoutSize();
     let renderedFrame = this.renderer({
       prevFrameContaminated: frameContaminated,
       overlayActive: H
     });
+    if (this.frameSink) {
+      let imageOutput = this.altScreenActive ? "" : this.terminalImages.drain();
+      if (imageOutput !== "") {
+        this.writeContent(imageOutput);
+      }
+    }
     scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim
     if (renderedFrame.layoutShifted || frameContaminated) {
       renderedFrame.screen.damage = full;
     }
+    let previousFrame = this.frontFrame;
+    let operations = compactOperations(this.log.render(previousFrame, renderedFrame));
+    let xe = this.terminalImages.placeIterm(renderedFrame.screen, de ? undefined : previousFrame.screen, this.altScreenActive ? uM2(columns, rows) : cM(renderedFrame, this.displayCursor ?? renderedFrame.cursor, rows, this.log.scrolledOutRowsOf(renderedFrame) ?? 0), D ? sM2(overlayActive, this.altScreenActive && overlayActive.isPlaced && !getTerminalInfo().isTmuxPaneAsked, columns, rows) : undefined, RUs(D, getTerminalInfo().tmuxPaneAnsweredAt, performance.now()));
+    if (xe !== "") {
+      operations.push({
+        type: "stdout",
+        content: xe
+      });
+    }
+    let imageOutput = this.terminalImages.drain();
+    if (imageOutput !== "") {
+      operations.unshift({
+        type: "stdout",
+        content: imageOutput
+      });
+    }
+    writeOutputOperations(this.terminal, operations);
   }
   dispatchMouseClick(col, row, button, mods) {
     if (!this.altScreenActive) {
@@ -476,21 +657,63 @@ class Ink {
   }
 }
 `;
+const roots = [];
+afterAll(() => roots.forEach((r) => fs.rmSync(r, { recursive: true, force: true })));
 const rtree = (text = RENDERER) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-cat-screen-"));
+  roots.push(root);
   fs.mkdirSync(path.join(root, "vendor/ink"), { recursive: true });
   fs.writeFileSync(path.join(root, "vendor/ink/screen-renderer.js"), text);
   fs.writeFileSync(path.join(root, "meow-scrim.js"), "export {};\n");
   return openTree(root);
 };
 
+// the third argument of the fixture's placeIterm call: where an image goes on the terminal
+const POS = "this.altScreenActive ? uM2(columns, rows) : cM(renderedFrame, this.displayCursor ?? renderedFrame.cursor, rows, this.log.scrolledOutRowsOf(renderedFrame) ?? 0)";
+const OUTPUT = (pos, caps = "getTerminalCapabilities", env = "env") =>
+  `    { const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX }); if (catOut) operations.push({ type: "stdout", content: catOut }); } // meowcode: the cat\n`;
+
 describe("patch 71: cat screen", () => {
-  test("the frame loop draws the cat right before the scrim, with the renderer's own cell writer", async () => {
+  test("the frame loop draws the cat right before the scrim, with the renderer's own cell writer, the cell size and the frame's top row", async () => {
     const t = rtree();
     await patch71.apply(t);
     const s = t.read("vendor/ink/screen-renderer.js");
-    expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
-    expect(s).toContain('import { catFrame, catPointer, catClick, catOverlay } from "../../meow-pet/screen-view.js";');
+    expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender, cell: getTerminalInfo().cellPixels, top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0) }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
+    expect(s).toContain('import { catFrame, catOutput, catPointer, catClick, catOverlay, frameTop } from "../../meow-pet/screen-view.js";');
+  });
+  test("the kitty cat's output goes in right before the frame's image uploads are drained, with placeIterm's own positions", async () => {
+    const t = rtree();
+    await patch71.apply(t);
+    const s = t.read("vendor/ink/screen-renderer.js");
+    expect(s).toContain(`        content: xe\n      });\n    }\n${OUTPUT(POS)}    let imageOutput = this.terminalImages.drain();\n    if (imageOutput !== "") {\n      operations.unshift({`);
+    // the frame sink's drain, earlier, is left alone
+    expect(s).toContain('    if (this.frameSink) {\n      let imageOutput = this.altScreenActive ? "" : this.terminalImages.drain();\n');
+    expect(s.split("catOutput({").length - 1).toBe(1);
+  });
+  test("the patched renderer is still valid JavaScript", async () => {
+    const t = rtree();
+    await patch71.apply(t);
+    await parseModule(t, "vendor/ink/screen-renderer.js", { strict: true });
+  });
+  test("names the module imports under another name are used as they are bound", async () => {
+    const aliased = RENDERER.replace("getTerminalInfo, getTerminalCapabilities,", "getTerminalInfo as info2, getTerminalCapabilities as caps3,")
+      .replace('import { env } from', 'import { env as env4 } from')
+      .replaceAll("getTerminalInfo()", "info2()");
+    const t = rtree(aliased);
+    await patch71.apply(t);
+    const s = t.read("vendor/ink/screen-renderer.js");
+    expect(s).toContain(OUTPUT(POS, "caps3", "env4"));
+    expect(s).toContain("cell: info2().cellPixels,");
+  });
+  test("a renderer without placeIterm's call, the drain after it, or the capability helpers is an AnchorMissing", async () => {
+    const without = [
+      RENDERER.replace("this.terminalImages.placeIterm(", "this.terminalImages.placeImages("),
+      RENDERER.replace("let imageOutput = this.terminalImages.drain();\n    if", "let imageOutput = this.terminalImages.take();\n    if"),
+      RENDERER.replace(", getTerminalCapabilities,", ","),
+      RENDERER.replace('import { env } from "../../platform/host-info.js";\n', ""),
+      RENDERER.replace("this.log.scrolledOutRowsOf(renderedFrame)", "this.log.rowsOutOf(renderedFrame)"),
+    ];
+    for (const text of without) await expect(patch71.apply(rtree(text))).rejects.toBeInstanceOf(AnchorMissing);
   });
   test("Review C1: while the cat is on screen the renderer treats the frame as overlaid (no scroll blit of old cat cells)", async () => {
     const t = rtree();
