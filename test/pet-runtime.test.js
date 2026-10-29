@@ -1,26 +1,34 @@
-// The cat's runtime (meow-pet/runtime.js, settings.js): the clock it ticks on, the house, saving,
-// and failing quietly. Time is faked through the injected `now` and `schedule`. Imports the
-// generated tree (MEOWCODE_SRC=<the customized tree>).
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+// The session's cat facade (meow-pet/runtime.js, settings.js): each session is a view of the one
+// cat over a socket (view-link.js); the first to start runs the keeper. Real sockets on a unique
+// abstract name per test; time is real unless a test fakes it through `now` and `schedule`.
+// Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
+import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 // the tree under test: the generated src/ by default, or the one verify just built
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
-const present = fs.existsSync(`${SRC}/meow-pet/runtime.js`);
+const present = fs.existsSync(`${SRC}/meow-pet/runtime.js`) && fs.existsSync(`${SRC}/meow-pet/view-link.js`);
 const suite = present ? describe : describe.skip;
 const { startCat, runtimeSlot } = present ? await import(`${SRC}/meow-pet/runtime.js`) : {};
 const { catMode } = present ? await import(`${SRC}/meow-pet/settings.js`) : {};
-const { emit, subscribe, createSenseHub } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
+const { createSenseHub } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
+const { connectCat } = present ? await import(`${SRC}/meow-pet/view-link.js`) : {};
+const { startKeeper } = present ? await import(`${SRC}/meow-pet/keeper.js`) : {};
+const { stepBody } = present ? await import(`${SRC}/meow-pet/body.js`) : {};
 
-function fakeTime(start = 1_000_000) {
+const CELL = { w: 10, h: 20 };
+const SCREEN = { columns: 126, rows: 77, renderer: "default", reducedMotion: false, cell: CELL };
+// the floor band (floor-view.js): four rows at the bottom of the window
+const BAND = { width: 126, height: 4, platforms: [{ x0: 0, x1: 125, y: 3 }], props: [], prompt: { x: 8 } };
+
+function fakeTime(start = 1_800_000_000_000) {
   let now = start;
   const timers = [];
-  const delays = [];
   const schedule = (fn, ms) => {
     const t = { at: now + ms, fn, live: true };
     timers.push(t);
-    delays.push(ms);
     return () => {
       t.live = false;
     };
@@ -36,31 +44,65 @@ function fakeTime(start = 1_000_000) {
     }
     now = end;
   };
-  return { now: () => now, schedule, advance, delays };
+  // fake time passing in steps, the sockets carrying what each step sent
+  const pass = async (ms, by = 50) => {
+    for (let t = 0; t < ms; t += by) {
+      advance(Math.min(by, ms - t));
+      await sleep(3);
+    }
+  };
+  return { now: () => now, schedule, advance, pass };
 }
 
-const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
-const running = [];
-function start(opts) {
-  const rt = startCat({ interactive: true, seed: 1, ...opts });
-  if (rt) running.push(rt);
-  return rt;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, ms = 1000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await sleep(2);
+  }
 }
-// the sense hub is shared by the whole test run: start each test from a quiet session
-const quiet = () => {
-  for (const e of [{ type: "focus", focused: true }, { type: "status", status: "idle", blockedOn: null }, { type: "streaming", on: false }, { type: "typing", length: null }])
-    emit(e);
+
+const dirs = [];
+const running = [];
+const tmp = (p) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), p));
+  dirs.push(d);
+  return d;
 };
-beforeEach(() => {
-  const off = subscribe(() => {});
-  quiet();
-  off();
-});
 afterEach(() => {
   while (running.length) running.pop().stop();
+  while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, force: true });
 });
-const envFor = (run = tmp("meow-run-")) => ({ XDG_RUNTIME_DIR: run, CLAUDE_CONFIG_DIR: tmp("meow-cfg-"), HOME: "/nonexistent" });
+const envFor = () => ({ XDG_RUNTIME_DIR: tmp("meow-run-"), CLAUDE_CONFIG_DIR: tmp("meow-cfg-"), HOME: "/nonexistent" });
 const petFile = (env) => path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "pet.json");
+const uniqueName = () => `\0meow-runtime-test-${process.pid}-${Math.random().toString(36).slice(2)}`;
+
+const drawn = (s) => ({ x: Math.round(s.body.x), y: Math.round(s.body.y), name: "idle", edits: {}, rise: 0, pose: "stand", facing: s.body.facing, effects: [], props: [], dust: [] });
+const faller = (state, dt) => {
+  const s = { ...state, body: stepBody(state.body, dt, state.world, { walk: 0 }) };
+  return { state: s, behavior: "sit", render: drawn(s) };
+};
+
+// a session: its own sense hub, the window of SCREEN with the floor band
+function session(opts) {
+  const hub = opts.hub ?? createSenseHub();
+  const rt = startCat({ interactive: true, config: {}, hypr: null, seed: 1, step: faller, hub, ...opts });
+  if (!rt) return null;
+  running.push(rt);
+  rt.setScreen(SCREEN);
+  rt.setWorld(BAND);
+  return { rt, hub };
+}
+
+// a keeper the test watches, run by a link that is no window
+async function watchedKeeper(name, env, opts = {}) {
+  let keeper = null;
+  const l = connectCat({ env, id: "keeper", path: name, startKeeper: (o) => (keeper = startKeeper({ seed: 1, mode: () => "lively", step: faller, ...o, ...opts })) });
+  running.push(l);
+  await until(() => keeper);
+  return { keeper, link: l };
+}
 
 suite("catMode", () => {
   test("the config key, with adaptive by default and MEOWCODE_CAT=off winning", () => {
@@ -80,77 +122,119 @@ suite("startCat", () => {
     expect(startCat({ env: {}, interactive: false, config: {} })).toBe(null);
     expect(startCat({ env: {}, interactive: true, config: { meowCat: "off" } })).toBe(null);
   });
-  test("ticks 4 Hz moving (a tick per frame), 3 Hz resting, only heartbeats while unfocused", () => {
-    const clock = fakeTime();
+
+  test("render is the cat only in its own window; cellRender is it in the band's cells", async () => {
     const env = envFor();
-    start({ env, config: { meowCat: "lively" }, ...clock });
+    const socket = uniqueName();
+    const a = session({ env, socket });
+    await until(() => a.rt.render());
+    const b = session({ env, socket });
+    b.hub.feed({ type: "focus", focused: false });
+    await until(() => b.rt.status().room);
+    const cat = a.rt.render();
+    expect(b.rt.render()).toBe(null);
+    expect(b.rt.cellRender()).toBe(null);
+    expect(b.rt.status().room.id).toBe(cat.room);
+    const grid = a.rt.grid();
+    expect(grid).toMatchObject({ cols: 126, rows: 77, cell: CELL });
+    expect(cat.y).toBe(grid.y + 77 * CELL.h); // on the window's floor
+    expect(a.rt.cellRender()).toMatchObject({ x: Math.round((cat.x - grid.x) / CELL.w), y: 3, pose: "stand", effects: [], props: [] });
+  });
+
+  test("traces and status: /cat come brings it through the door, the prints stay behind", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const a = session({ env, socket });
+    await until(() => a.rt.render());
+    const b = session({ env, socket });
+    b.hub.feed({ type: "focus", focused: false });
+    await until(() => b.rt.status().room);
+    const from = a.rt.render().room;
+    expect(a.rt.status()).toMatchObject({ holding: true, room: { id: from, title: path.basename(process.cwd()) } });
+    expect(b.rt.status().holding).toBe(false);
+    expect(a.rt.traces()).toBe(null);
+    expect(b.rt.interact("pet")).toBe(false); // not in this window
+    expect(b.rt.interact("come")).toBe(true);
+    await until(() => b.rt.render());
+    expect(a.rt.render()).toBe(null);
+    expect(b.rt.status().holding).toBe(true);
+    await until(() => a.rt.traces());
+    expect(a.rt.traces()).toMatchObject({ room: from, side: null, title: path.basename(process.cwd()) });
+    expect(b.rt.traces()).toBe(null);
+  });
+
+  test("the cell pointer reaches the brain in the room's pixels", async () => {
+    const heard = [];
+    const listener = (state, dt, senses) => {
+      heard.push(...senses.moments);
+      return faller(state, dt);
+    };
+    const a = session({ env: envFor(), socket: uniqueName(), step: listener });
+    await until(() => a.rt.render());
+    expect(a.rt.interact("spot", { x: 10, y: 2 })).toBe(true);
+    await until(() => heard.some((m) => m.action === "spot"));
+    // the band's row 2 is the window's row 75; the feet go on the line under it
+    expect(heard.find((m) => m.action === "spot")).toEqual({ type: "interact", action: "spot", x: 105, y: 76 * CELL.h });
+  });
+
+  test("/cat name is kept and saved", async () => {
+    const env = envFor();
+    const a = session({ env, socket: uniqueName() });
+    await until(() => a.rt.render());
+    expect(a.rt.interact("name", { name: "Mochi" })).toBe(true);
+    await until(() => a.rt.status().inner.name === "Mochi");
+    expect(JSON.parse(fs.readFileSync(petFile(env), "utf8")).name).toBe("Mochi");
+  });
+
+  test("off and on hide it for this window only", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const a = session({ env, socket });
+    await until(() => a.rt.render());
+    a.rt.interact("off");
+    expect(a.rt.render()).toBe(null);
+    await until(() => keeper.views().find((v) => v.id !== "keeper")?.room === false);
+    a.rt.interact("on");
+    await until(() => keeper.views().find((v) => v.id !== "keeper")?.room === true);
+    await until(() => a.rt.render());
+  });
+
+  test("turning the cat off in /config stops the link within 2 s, and on brings it back", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const cfg = { meowCat: "adaptive" };
+    const a = session({ env, socket, config: () => cfg, now: clock.now, schedule: clock.schedule });
+    await until(() => a.rt.render());
+    cfg.meowCat = "off";
     clock.advance(2000);
-    emit({ type: "status", status: "working", blockedOn: null });
-    clock.advance(30_000);
-    expect(clock.delays).toContain(250);
-    expect(clock.delays).toContain(333);
-    // 100 ms only as the answer to an event (a poke), never as the moving rate
-    expect(clock.delays.filter((d) => d === 100).length).toBeLessThan(5);
-    emit({ type: "focus", focused: false });
-    clock.advance(500);
-    clock.delays.length = 0;
-    clock.advance(10_000);
-    expect(clock.delays.length).toBeGreaterThan(0);
-    expect(clock.delays.every((d) => d === 2000)).toBe(true);
-    emit({ type: "focus", focused: true });
-    clock.advance(1000);
-    expect(clock.delays.some((d) => d === 100 || d === 250 || d === 333)).toBe(true);
+    expect(a.rt.render()).toBe(null);
+    expect(a.rt.status().mode).toBe("off");
+    await until(() => keeper.views().every((v) => v.id === "keeper"));
+    cfg.meowCat = "lively";
+    clock.advance(2000);
+    expect(a.rt.status().mode).toBe("lively");
+    await until(() => a.rt.render());
   });
-  test("one window holds the cat; the other renders nothing but keeps beating", () => {
-    const clock = fakeTime();
-    const run = tmp("meow-run-");
-    const a = start({ env: envFor(run), config: {}, hub: createSenseHub(), ...clock });
-    clock.advance(100);
-    const hubB = createSenseHub();
-    const b = start({ env: envFor(run), config: {}, hub: hubB, ...clock });
-    hubB.feed({ type: "focus", focused: false });
-    clock.advance(8000);
-    expect(a.render()).not.toBe(null);
-    expect(b.render()).toBe(null);
-    expect(fs.readdirSync(path.join(run, "meowcode", "house")).filter((f) => f !== "cat.json" && f.endsWith(".json"))).toHaveLength(2);
+
+  test("with no runtime dir each session keeps its own cat", async () => {
+    const socket = uniqueName();
+    const env = { CLAUDE_CONFIG_DIR: tmp("meow-cfg-"), HOME: "/nonexistent" };
+    const a = session({ env, socket });
+    const b = session({ env, socket });
+    await until(() => a.rt.render() && b.rt.render());
+    // neither is on the shared socket
+    const refused = await new Promise((resolve) => {
+      const s = net.createConnection(socket);
+      s.once("connect", () => (s.destroy(), resolve(false)));
+      s.once("error", () => resolve(true));
+    });
+    expect(refused).toBe(true);
   });
-  test("saves every 60 s and on stop, only while holding", () => {
-    const clock = fakeTime();
-    const run = tmp("meow-run-");
-    const envA = envFor(run), envB = envFor(run);
-    const hubA = createSenseHub(), hubB = createSenseHub();
-    const a = start({ env: envA, config: {}, hub: hubA, ...clock });
-    clock.advance(100);
-    const b = start({ env: envB, config: {}, hub: hubB, ...clock });
-    hubB.feed({ type: "focus", focused: false }); // only one window has focus
-    clock.advance(30_000);
-    expect(fs.existsSync(petFile(envA))).toBe(false);
-    clock.advance(31_000);
-    expect(fs.existsSync(petFile(envA))).toBe(true);
-    const saved = JSON.parse(fs.readFileSync(petFile(envA), "utf8"));
-    expect(saved.lastSeen).toBeGreaterThanOrEqual(1_060_000);
-    b.stop();
-    a.stop();
-    expect(fs.existsSync(petFile(envB))).toBe(false);
-  });
-  test("with no runtime dir each session keeps its own cat", () => {
-    const clock = fakeTime();
-    const rt = start({ env: { CLAUDE_CONFIG_DIR: tmp("meow-cfg-") }, config: {}, ...clock });
-    clock.advance(1000);
-    expect(rt.render()).not.toBe(null);
-  });
-  test("an exception inside the brain stops the cat for the session, not the caller", () => {
-    const clock = fakeTime();
-    const rt = start({ env: envFor(), config: {}, ...clock, step: () => { throw new Error("boom"); } });
-    let heard = 0;
-    rt.subscribe(() => heard++);
-    expect(() => clock.advance(2000)).not.toThrow();
-    expect(rt.render()).toBe(null);
-    expect(heard).toBeGreaterThan(0);
-    expect(() => rt.interact("pet")).not.toThrow();
-    expect(() => rt.setWorld({ width: 80, height: 4, platforms: [], props: [] })).not.toThrow();
-  });
-  test("script mode replays events at their times", () => {
+
+  test("script mode replays events at their times on a cat of its own and saves nothing", async () => {
     const clock = fakeTime();
     const dir = tmp("meow-script-");
     const script = path.join(dir, "cat.jsonl");
@@ -159,118 +243,38 @@ suite("startCat", () => {
       { at: 2000, event: { type: "tool", phase: "end", name: "Bash", ok: false } },
     ].map((l) => JSON.stringify(l)).join("\n"));
     const env = { ...envFor(), MEOWCODE_CAT_SCRIPT: script };
-    const rt = start({ env, config: {}, ...clock });
-    clock.advance(1900);
-    expect(rt.status().behavior).not.toBe("startle");
-    clock.advance(400);
-    expect(rt.status().behavior).toBe("startle");
-    rt.stop();
+    const socket = uniqueName();
+    const a = session({ env, socket, step: undefined, now: clock.now, schedule: clock.schedule });
+    await clock.pass(1900);
+    expect(a.rt.status().behavior).not.toBe("startle");
+    await clock.pass(400);
+    await until(() => a.rt.status().behavior === "startle");
+    a.rt.stop();
     expect(fs.existsSync(petFile(env))).toBe(false);
   });
-  test("/cat name is kept and saved", () => {
+
+  test("coming back after ten minutes away tells the cat", async () => {
+    const heard = [];
+    const listener = (state, dt, senses) => {
+      heard.push(...senses.moments);
+      return faller(state, dt);
+    };
     const clock = fakeTime();
-    const env = envFor();
-    const rt = start({ env, config: {}, ...clock });
-    clock.advance(500);
-    rt.interact("name", { name: "Mochi" });
-    expect(rt.status().inner.name).toBe("Mochi");
-    expect(JSON.parse(fs.readFileSync(petFile(env), "utf8")).name).toBe("Mochi");
-  });
-  test("off and on hide it for this session only", () => {
-    const clock = fakeTime();
-    const rt = start({ env: envFor(), config: {}, ...clock });
-    clock.advance(500);
-    rt.interact("off");
-    expect(rt.render()).toBe(null);
-    rt.interact("on");
-    clock.advance(500);
-    expect(rt.render()).not.toBe(null);
-  });
-  test("turning the cat off in /config hides it within a heartbeat, and on brings it back", () => {
-    const clock = fakeTime();
-    const cfg = { meowCat: "adaptive" };
-    const rt = start({ env: envFor(), config: () => cfg, ...clock });
-    clock.advance(500);
-    expect(rt.render()).not.toBe(null);
-    cfg.meowCat = "off";
-    clock.advance(2100);
-    expect(rt.render()).toBe(null);
-    expect(rt.status().mode).toBe("off");
-    cfg.meowCat = "lively";
-    clock.advance(2500);
-    expect(rt.render()).not.toBe(null);
-    expect(rt.status().mode).toBe("lively");
-  });
-  test("a sleeping cat ticks at the resting rate though its z fades", () => {
-    const clock = fakeTime();
-    const rt = start({ env: envFor(), config: {}, ...clock });
-    clock.advance(500);
-    rt.interact("nap");
-    clock.advance(5000);
-    expect(rt.status().behavior).toBe("sleep");
-    clock.delays.length = 0;
-    clock.advance(10_000);
-    expect(clock.delays.filter((d) => d !== 2000).every((d) => d === 333)).toBe(true);
-  });
-  test("a fading effect doesn't redraw the view every tick", () => {
-    const clock = fakeTime();
-    const rt = start({ env: envFor(), config: {}, ...clock });
-    clock.advance(500);
-    rt.interact("nap");
-    clock.advance(5000);
-    expect(rt.status().behavior).toBe("sleep");
-    let draws = 0;
-    rt.subscribe(() => draws++);
-    clock.advance(5000);
-    // z appears and goes every 2.5 s: a handful of changes, not 15 a second
-    expect(draws).toBeLessThanOrEqual(6);
-  });
-  test("never redraws more than 4 times a second, even running", () => {
-    const clock = fakeTime();
-    const rt = start({ env: envFor(), config: { meowCat: "lively" }, ...clock });
-    clock.advance(500);
-    rt.interact("play"); // it runs after the yarn
-    const at = [];
-    rt.subscribe(() => at.push(clock.now()));
-    clock.advance(10_000);
-    expect(at.length).toBeGreaterThan(5);
-    const gaps = at.slice(1).map((t, i) => t - at[i]);
-    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(250);
-  });
-  test("Review I2: /cat come doesn't add heartbeats", () => {
-    const clock = fakeTime();
-    const run = tmp("meow-run-");
-    start({ env: envFor(run), config: {}, hub: createSenseHub(), ...clock });
-    clock.advance(500);
-    const hubB = createSenseHub();
-    const b = start({ env: envFor(run), config: {}, hub: hubB, ...clock });
-    hubB.feed({ type: "focus", focused: false });
-    clock.advance(500);
-    b.interact("come"); // through the door: b takes it
-    b.interact("come");
-    clock.delays.length = 0;
-    clock.advance(20_000);
-    // two sessions, a beat every 2 s each
-    expect(clock.delays.filter((d) => d === 2000).length).toBeLessThanOrEqual(22);
-  });
-  test("coming back after ten minutes away: it greets you", () => {
-    const clock = fakeTime();
-    const rt = start({ env: envFor(), config: {}, ...clock });
-    clock.advance(500);
-    emit({ type: "focus", focused: false });
+    const a = session({ env: envFor(), socket: uniqueName(), step: listener, now: clock.now, schedule: clock.schedule });
+    await clock.pass(200);
+    a.hub.feed({ type: "focus", focused: false });
     clock.advance(11 * 60 * 1000);
-    emit({ type: "focus", focused: true });
-    clock.advance(500);
-    expect(rt.status().behavior).toBe("greet");
+    a.hub.feed({ type: "focus", focused: true });
+    await clock.pass(300);
+    expect(heard.some((m) => m.type === "returned")).toBe(true);
   });
-  test("time since lastSeen is applied when the cat is loaded", () => {
-    const clock = fakeTime(1_800_000_000_000);
-    const env = envFor();
-    fs.mkdirSync(path.dirname(petFile(env)), { recursive: true });
-    fs.writeFileSync(petFile(env), JSON.stringify({ v: 1, name: "Mochi", energy: 0.1, mood: 0.2, lastSeen: clock.now() - 2 * 3600 * 1000 }));
-    const rt = start({ env, config: {}, ...clock });
-    clock.advance(500);
-    expect(rt.status().inner.energy).toBeCloseTo(1, 3);
+
+  test("an exception in a call never reaches the caller", () => {
+    const a = session({ env: envFor(), socket: uniqueName() });
+    expect(() => a.rt.setWorld(null)).not.toThrow();
+    expect(a.rt.render()).toBe(null);
+    expect(() => a.rt.interact("pet")).not.toThrow();
+    expect(() => a.rt.setScreen(SCREEN)).not.toThrow();
   });
 });
 

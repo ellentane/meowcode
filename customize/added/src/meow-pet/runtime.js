@@ -1,63 +1,47 @@
-// The cat's runtime: the clock the brain ticks on, the house, saving, and the hook the views draw
-// from. Created lazily by the first view that mounts (never at import), only in interactive
-// sessions with the cat on.
+// The session's side of the cat: a view of the one cat every Meowcode window shares. It links to
+// the keeper over the socket (view-link.js; the first session to bind runs the keeper in-process),
+// tells it about this window and what the session senses, and keeps what the keeper sends that
+// concerns this window, for the views to draw. Created lazily by the first view that mounts (never
+// at import), only in interactive sessions with the cat on.
 //
-// Ticks: 4 a second while the cat moves (one per frame: the views redraw for it at most every
-// 250 ms, each redraw being a whole Ink frame), 3 at rest, none while the window is unfocused or
-// the cat is elsewhere (then only the 2 s heartbeat runs). A moment from the senses brings the next tick
-// forward so reactions don't wait for a resting tick. Only the session holding the cat runs the
-// brain and writes pet.json (every 60 s, on exit). Anything that throws hides the cat for the rest
-// of the session, writes one line to meowcode/cat.log and never reaches the caller.
+// What it tells the keeper: who it is (hello), where its window is on the desktop (window: from
+// Hyprland when there is one, else a place far from every other window, so the cat comes and goes
+// only through the door), the window's ledges, focus, whether the session waits for you, the sense
+// hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
+//
+// The setting is read every two seconds: off in /config closes the link, on opens it again. A
+// session that may not keep the shared cat (three keeper failures in the last minute, no
+// $XDG_RUNTIME_DIR, no socket) keeps a cat of its own on a private socket. Anything that throws
+// hides the cat for the rest of the session, writes one line to meowcode/cat.log and never reaches
+// the caller; its link closes, so another session takes over the keeper if it ran here.
 //
 // MEOWCODE_CAT_SCRIPT=<file> (screen captures): JSON lines { at: ms, event } replace the live
-// senses; the cat starts new (seed 1, clock 1), saves nothing and uses no house.
+// senses; the cat runs on a private keeper, starts new (seed 1) and saves nothing.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { useEffect, useState, useSyncExternalStore } from "../vendor/react/react.js";
 import { defaultHub } from "./senses.js";
-import { createBrain, step as brainStep, setWorld as brainSetWorld, enter as brainEnter, rng } from "./brain.js";
-import { UX, UY } from "./body.js";
-import { loadPet, savePet, petPath, newInner, elapse, sanitizeName, sanitizeText } from "./mood.js";
-import { houseDir, createHouse, HEARTBEAT_MS } from "./house.js";
-import { hyprAvailable, liveHypr, neighbors, cellSize, toRow } from "./hypr.js";
+import { CAT_H } from "./body.js";
+import { newInner, petPath, sanitizeName } from "./mood.js";
+import { connectCat } from "./view-link.js";
+import { startKeeper as realStartKeeper, keeperAllowed } from "./keeper.js";
+import { socketPath } from "./wire.js";
+import { gridOf } from "./world.js";
+import { hyprAvailable, liveHypr, cellSize } from "./hypr.js";
 import { catMode, readCatMode } from "./settings.js";
 
-const FRAME_MS = 250; // the views redraw for the cat at most this often: each redraw is a whole Ink frame
-const MOVING_MS = FRAME_MS; // a tick per frame while it moves; more would only be thrown away
-const POKE_MS = 100; // how soon a moment from the senses is answered
-const RESTING_MS = 333;
-const SAVE_MS = 60_000;
+const BEAT_MS = 2000; // how often the setting is read again
 const AWAY_MS = 10 * 60 * 1000;
-const DEFAULT_WORLD = { width: 80, height: 4, platforms: [{ x0: 0, x1: 79, y: 3 }], props: [] };
-const MOMENTS = new Set(["tool", "turn", "submit", "interact", "returned", "house"]);
-const DOOR_MS = 3000; // focus held this long brings the cat through the door
-const WALK_GRACE_MS = 12_000; // a window the cat could walk to asks through the door after this
 const TRACE_MS = 60_000; // paw prints in the window it left
-const CALL_MS = 15_000; // /cat come in a neighbor: how long the call pulls
-const FLOOR_FROM_BOTTOM = 7; // the floor band's feet row, counted from the terminal's last row
+const PRINTS = 6; // they fade one at a time (floor-view.js); the views redraw for each
+const DEFAULT_CELL = { w: 10, h: 20 }; // until the view knows the terminal's cell
+const FAR = 100_000; // px between windows placed without Hyprland
+const POINTER = new Set(["pet", "hold", "drop", "bat", "spot"]);
+const COMMANDS = new Set(["play", "treat", "nap", "wake"]);
 
-// The brain works in pixels and this runtime's views in cells: a cell is UX px wide and UY px tall,
-// a row's feet stand on the line under it and a column's x is its middle.
-const footPx = (row) => (row + 1) * UY;
-const colPx = (col) => col * UX + UX / 2;
-const pxWorld = (w) => ({
-  ...w,
-  width: w.width * UX,
-  height: w.height * UY,
-  platforms: (w.platforms ?? []).map((p) => ({ x0: p.x0 * UX, x1: (p.x1 + 1) * UX - 1, y: footPx(p.y) })),
-  ...(Number.isFinite(w.prompt?.x) ? { prompt: { ...w.prompt, x: colPx(w.prompt.x) } } : {}),
-});
-const pxSnapshot = (s) => (Number.isFinite(s.typing?.cursor) ? { ...s, typing: { ...s.typing, cursor: s.typing.cursor * UX } } : s);
-const pxMoment = (m) =>
-  m?.type === "interact" && Number.isFinite(m.x) ? { ...m, x: colPx(m.x), ...(Number.isFinite(m.y) ? { y: footPx(m.y) } : {}) } : m;
-const cellRender = (r) => ({
-  ...r,
-  x: Math.round(r.x / UX),
-  y: Math.round(r.y / UY) - 1,
-  effects: r.effects.map((e) => ({ ...e, dx: Math.floor(e.dx / UX), dy: Math.round(e.dy / UY) })),
-  props: r.props.map((p) => ({ ...p, x: Math.round(p.x / UX), y: Math.round(p.y / UY) - 1 })),
-});
+const num = (v) => typeof v === "number" && Number.isFinite(v);
 
 function realSchedule(fn, ms) {
   const h = setTimeout(fn, ms);
@@ -75,7 +59,7 @@ function readScript(file) {
     .sort((a, b) => a.at - b.at);
 }
 
-// A pet.json read for /cat in a window that doesn't hold the cat: never moves a broken file.
+// pet.json for /cat before the keeper's status arrives: never moves a broken file.
 function peekPet(file, now) {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -85,65 +69,50 @@ function peekPet(file, now) {
   }
 }
 
+// Where a window without Hyprland sits: x a large multiple of a hash of its id, so no two such
+// windows are ever neighbours.
+function farX(id) {
+  let h = 0;
+  for (const ch of id) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
+  return (1 + (h % 1_000_000)) * FAR;
+}
+
 // -> runtime, or null when the cat is off or the session isn't interactive. `config` is the
-// global config, or a function returning it (read from upstream when left out); the setting is
-// read again on every heartbeat, so /config's "Cat" row takes effect within two seconds. `step`
-// replaces the brain and `seed` its randomness in tests.
-// `hub` is the sense hub (tests give each session its own); `hypr` the window geometry
-// ({ window() -> client, clients() -> clients }, null for none; Hyprland's when left out).
-export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step = brainStep, seed, hub = defaultHub, hypr } = {}) {
+// global config, or a function returning it (read from upstream when left out). `hub` is the
+// sense hub (tests give each session its own); `hypr` the window geometry ({ window(), monitors() },
+// null for none; Hyprland's when left out); `socket` the shared socket's name (wire.js's by
+// default). `step` replaces the brain and `seed` its randomness in a keeper this session runs.
+export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step, seed, hub = defaultHub, hypr, socket } = {}) {
   const { subscribe: listen, snapshot, drain, feed, setScripted, setNameForSenses } = hub;
   const readMode = () => (config === undefined ? readCatMode(env) : catMode(env, typeof config === "function" ? config() : config));
   let mode = readMode();
   if (mode === "off" || !interactive) return null;
 
   const script = env.MEOWCODE_CAT_SCRIPT ? readScript(env.MEOWCODE_CAT_SCRIPT) : null;
+  const shared = socket ?? socketPath(env);
   const id = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const file = petPath(env);
-  const started = now();
-  let house = null;
-  if (!script) {
-    const dir = houseDir(env);
-    if (dir)
-      try {
-        house = createHouse({ dir, id, now: started });
-      } catch {}
-  }
-
-  let baseWorld = DEFAULT_WORLD; // the view's
-  let exits = { left: false, right: false };
-  let world = DEFAULT_WORLD; // the view's, with exits where a neighbor window has a session
-  let trace = null; // { side, at, title, name } after the cat left this window
-  let focusSince = started; // focused since when (null: not focused)
-  let focusKnown = false; // the terminal reports focus (else `focused` is only upstream's guess)
-  let wantedAt = -Infinity; // when this session last asked for the cat
-  let lostAt = -Infinity; // when the cat last left this session
-  let unwatch = null; // the house folder watch
-  let calledAt = null; // /cat come in a window the holder can walk to
-  let houseNews = ""; // the last house moment told to the brain
-  let othersFocused = false;
-  let screen = { columns: null, rows: null, renderer: null, reducedMotion: false };
-  let brain = null; // only while this session holds the cat
-  let behavior = null;
-  let render = null;
-  let renderKey = "";
-  let shownAt = -Infinity; // when the views were last told to redraw
+  const title = path.basename(process.cwd());
+  let link = null;
+  let ownDir = null; // a private keeper's runtime dir (and config dir in script mode)
+  let screen = { columns: null, rows: null, renderer: null, reducedMotion: false, cell: null };
+  let win = null; // the window message last sent
+  let ledges = null; // { ledges, keepOut, prompt? } from the view
+  let band = 0; // transitional: rows above the old views' cell world (see setWorld)
+  let cat = null; // the last cat message
+  let trace = null; // the last trace for this window
+  let lastStatus = null;
   let focused = true;
-  if (hypr === undefined) hypr = !script && hyprAvailable(env) && process.stdout.isTTY ? liveHypr({ env, write: (s) => process.stdout.write(s) }) : null;
+  let away = false;
+  let lastActive = now();
   let hidden = false;
   let dead = false;
   let stopped = false;
-  let away = false;
-  let lastTick = null;
-  let lastSave = started;
-  let lastActive = started; // last input, or when focus was lost
-  let broken = false;
-  let tickCancel = null;
-  let tickAt = Infinity;
   let beatCancel = null;
-  const timers = new Set();
+  const timers = new Set(); // the script's lines
+  const fades = new Set(); // the paw prints' redraws
   const subs = new Set();
-  const random = rng(script ? 1 : seed ?? (started ^ process.pid) >>> 0);
+  if (hypr === undefined)
+    hypr = !script && hyprAvailable(env) && process.stdout.isTTY ? liveHypr({ env, write: (s) => process.stdout.write(s), onChange: () => guardedWindow() }) : null;
 
   const notify = () => {
     for (const fn of subs)
@@ -152,108 +121,50 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       } catch {}
   };
 
+  function teardown() {
+    beatCancel?.();
+    for (const c of [...timers, ...fades]) c();
+    timers.clear();
+    fades.clear();
+    for (const quiet of [() => unlisten(), () => closeLink(), () => hypr?.stop?.(), () => script && setScripted(false)])
+      try {
+        quiet();
+      } catch {}
+    if (ownDir)
+      try {
+        fs.rmSync(ownDir, { recursive: true, force: true });
+      } catch {}
+    ownDir = null;
+  }
+
   function fail(error) {
     if (dead) return;
     dead = true;
-    render = null;
-    tickCancel?.();
-    beatCancel?.();
     try {
-      hypr?.stop?.();
-      unwatch?.();
-    } catch {}
-    for (const c of timers) c();
-    try {
-      unlisten();
-    } catch {}
-    try {
-      const log = path.join(path.dirname(file), "cat.log");
+      const log = path.join(path.dirname(petPath(env)), "cat.log");
       fs.mkdirSync(path.dirname(log), { recursive: true });
       fs.appendFileSync(log, `${new Date().toISOString()} the cat stopped: ${String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ")}\n`);
     } catch {}
+    teardown();
     notify();
   }
+  // fn, returning `otherwise` once the cat is gone or when fn throws
   const guard =
-    (fn) =>
+    (fn, otherwise) =>
     (...args) => {
-      if (dead || stopped) return undefined;
+      if (dead || stopped) return otherwise;
       try {
         return fn(...args);
       } catch (e) {
         fail(e);
-        return undefined;
+        return otherwise;
       }
     };
 
-  function loadInner(t) {
-    if (script) return newInner(1);
-    const loaded = loadPet(file, t);
-    if (loaded.broken) broken = true;
-    const gap = (t - loaded.inner.lastSeen) / 1000;
-    return gap > 0 ? { ...elapse(loaded.inner, gap, { asleep: true }), lastSeen: t } : loaded.inner;
-  }
+  const here = () => (cat?.room ?? lastStatus?.room?.id) === id;
+  const mine = () => (dead || hidden || stopped || !cat || cat.room !== id ? null : cat);
 
-  function save(t) {
-    if (!brain || script) return;
-    const inner = { ...brain.inner, lastSeen: t };
-    savePet(file, inner);
-    brain = { ...brain, inner };
-    lastSave = t;
-  }
-
-  function hold(t) {
-    const inner = loadInner(t);
-    setNameForSenses(inner.name);
-    brain = createBrain({ inner, world: pxWorld(world), seed: script ? 1 : random() * 2 ** 32, now: script ? 1 : t });
-    lastTick = t;
-    lastSave = t;
-  }
-
-  function scheduleTick(ms) {
-    tickCancel?.();
-    tickAt = now() + ms;
-    tickCancel = schedule(guardedTick, ms);
-  }
-  // brings the next tick forward (a moment came in) or starts ticking again
-  function wake() {
-    if (!brain || !(focused || othersFocused) || hidden || dead || stopped) return;
-    if (!tickCancel || tickAt - now() > POKE_MS) scheduleTick(POKE_MS);
-  }
-
-  function tick() {
-    tickCancel = null;
-    tickAt = Infinity;
-    const t = now();
-    if (!brain || hidden || !(focused || othersFocused)) {
-      if (!brain) drain();
-      return; // wake() starts it again
-    }
-    const dt = lastTick === null ? MOVING_MS / 1000 : (t - lastTick) / 1000;
-    lastTick = t;
-    const out = step(brain, dt, { snapshot: pxSnapshot(snapshot()), moments: drain().map(pxMoment), mode, reducedMotion: screen.reducedMotion }, random);
-    brain = out.state;
-    behavior = out.behavior;
-    if (brain.body.exited) {
-      crossOver(t, brain.body.exited);
-      return;
-    }
-    // what the views draw: an effect's remaining time is not a reason to redraw
-    const r = cellRender(out.render);
-    const key = JSON.stringify([r.x, r.y, r.pose, r.facing, r.effects.map((e) => [e.glyph, e.dx, e.dy]), r.props]);
-    // a change waits for the next tick when the last redraw was under FRAME_MS ago
-    if (key !== renderKey && t - shownAt >= FRAME_MS) {
-      renderKey = key;
-      render = r;
-      shownAt = t;
-      notify();
-    }
-    if (t - lastSave >= SAVE_MS) save(t);
-    const b = brain.body;
-    // a fading effect is fine at the resting rate; a change held back by the frame cap is not
-    const moving = b.vx !== 0 || !b.grounded || Boolean(brain.yarn?.vx) || key !== renderKey;
-    scheduleTick(moving ? MOVING_MS : RESTING_MS);
-  }
-  const guardedTick = guard(tick);
+  // ---------------------------------------------------------------- what the keeper hears
 
   const me = () => {
     try {
@@ -262,205 +173,134 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       return null;
     }
   };
-  const clients = () => {
+  const monitors = () => {
     try {
-      return hypr?.clients() ?? [];
+      return hypr?.monitors?.() ?? [];
     } catch {
       return [];
     }
   };
-  const cells = () => cellSize(me(), { columns: screen.columns, rows: screen.rows });
-  // where the cat's feet are on the screen, in pixels
-  function catPx() {
-    const w = me(), c = cells();
-    if (!w || !c) return null;
-    const row = screen.renderer === "fullscreen" && render ? render.y : (screen.rows ?? 24) - FLOOR_FROM_BOTTOM;
-    return w.at[1] + (row + 0.5) * c.h;
-  }
-  const info = () => {
-    const w = me();
-    return {
-      columns: screen.columns ?? world.width,
-      rows: screen.rows,
-      renderer: screen.renderer,
-      focused,
-      waiting: snapshot().status === "waiting" || (calledAt !== null && now() - calledAt < CALL_MS),
-      title: path.basename(process.cwd()),
-      window: w ? { address: w.address, at: w.at, size: w.size, workspace: w.workspace ? { id: w.workspace.id } : null } : null,
-      cellPx: cells(),
-    };
-  };
 
-  // The other live sessions by side: whose windows touch mine at the cat's height. Several
-  // sessions in tabs of one window: the most recently focused counts.
-  function sides(t, others) {
-    const out = { left: null, right: null };
-    const w = me(), c = cells(), y = catPx();
-    if (!w || !c || y === null) return out;
-    const n = neighbors(clients(), w, { cellPx: c, at: { y_px: y } });
-    for (const side of ["left", "right"]) {
-      const addr = n[side]?.address;
-      if (!addr) continue;
-      const there = others.filter((o) => o.window?.address === addr).sort((p, q) => (q.lastFocusAt ?? 0) - (p.lastFocusAt ?? 0));
-      out[side] = there[0] ?? null;
+  // The window message: the client's rectangle on the desktop, its grid in desktop px, and
+  // whether its workspace is shown on a monitor. Null until the view says the terminal's size.
+  function windowNow() {
+    const { columns, rows } = screen;
+    if (!(columns > 0 && rows > 0)) return null;
+    const client = me();
+    if (client?.at && client?.size) {
+      const all = monitors();
+      const scale = all.find((m) => m.id === client.monitor)?.scale;
+      const s = num(scale) && scale > 0 ? scale : 1;
+      const c = cellSize(client, { columns, rows });
+      const cell = screen.cell ?? (c && { w: c.w * s, h: c.h * s });
+      const shown = client.mapped !== false && !client.hidden && (!all.length || all.some((m) => m.activeWorkspace?.id === client.workspace?.id));
+      const rect = { at: client.at, size: client.size };
+      return { rect, grid: gridOf(rect, s, { columns, rows, cell }), address: client.address, workspace: client.workspace?.id ?? null, shown };
     }
-    return out;
+    const cell = screen.cell ?? DEFAULT_CELL;
+    const rect = { at: [farX(id), 0], size: [columns * cell.w, rows * cell.h] };
+    return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: true };
   }
-  const sideOf = (s, by) => (by.left?.id === s.id ? "left" : by.right?.id === s.id ? "right" : null);
+  function sendWindow() {
+    win = windowNow();
+    if (win) link?.send("window", win);
+  }
+  const guardedWindow = guard(sendWindow);
 
-  function setExits(next) {
-    if (next.left === exits.left && next.right === exits.right) return;
-    exits = next;
-    world = { ...baseWorld, exits };
-    if (brain) brain = brainSetWorld(brain, pxWorld(world));
+  const sendHello = () =>
+    link?.send("hello", { id, title, renderer: screen.renderer, cell: screen.cell ?? win?.grid.cell ?? null, reducedMotion: Boolean(screen.reducedMotion) });
+  function sendLedges() {
+    if (hidden) link?.send("ledges", { ledges: null, keepOut: [] });
+    else if (ledges) link?.send("ledges", ledges);
   }
 
-  // The holder's view of the house: exits where a session's window touches, and what pulls the cat.
-  function senseHouse(t) {
-    const others = house.sessions(t).filter((o) => o.id !== id);
-    othersFocused = others.some((o) => o.focused);
-    const by = sides(t, others);
-    setExits({ left: Boolean(by.left), right: Boolean(by.right) });
-    const pick = (list) => {
-      const withSide = list.find((o) => sideOf(o, by));
-      const o = withSide ?? list[0];
-      return o ? { id: o.id, side: sideOf(o, by) } : null;
-    };
-    const news = {
-      type: "house",
-      waitingElsewhere: pick(others.filter((o) => o.waiting)),
-      focusedElsewhere: focused ? null : pick(others.filter((o) => o.focused).sort((p, q) => (q.lastFocusAt ?? 0) - (p.lastFocusAt ?? 0))),
-    };
-    const key = JSON.stringify(news);
-    if (key !== houseNews) {
-      houseNews = key;
-      feed(news);
+  // what the sense hub knows now, and the moments it gathered since the last time
+  function forward() {
+    const moments = drain();
+    if (!link) return;
+    const snap = snapshot();
+    link.send("focus", { focused });
+    link.send("waiting", { waiting: snap.status === "waiting" });
+    link.send("senses", { snapshot: snap });
+    for (const moment of moments) link.send("moment", { moment });
+  }
+
+  // ---------------------------------------------------------------- the link
+
+  function openLink() {
+    const may = shared && !script && keeperAllowed(env, now);
+    let keeperEnv = env;
+    let where = shared;
+    if (!may) {
+      ownDir ??= fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-cat-"));
+      keeperEnv = { ...env, XDG_RUNTIME_DIR: ownDir, ...(script ? { CLAUDE_CONFIG_DIR: ownDir } : {}) };
+      where = process.platform === "linux" ? `\0meowcode-cat-own-${id}` : path.join(ownDir, "cat.sock");
     }
+    const startKeeper = (o) =>
+      keeperAllowed(o.env, now) ? realStartKeeper({ ...o, mode: readMode, ...(step ? { step } : {}), ...(script ? { seed: 1 } : seed !== undefined ? { seed } : {}) }) : null;
+    link = connectCat({ env: keeperEnv, id, path: where, startKeeper, now, schedule });
+    link.on(
+      "cat",
+      guard((m) => {
+        const was = mine();
+        cat = m;
+        if (was || mine()) notify();
+      }),
+    );
+    link.on("trace", guard(heardTrace));
+    link.on(
+      "status",
+      guard((m) => {
+        lastStatus = m;
+        if (m.inner && "name" in m.inner) setNameForSenses(m.inner.name);
+      }),
+    );
+    win = windowNow();
+    sendHello();
+    if (win) link.send("window", win);
+    sendLedges();
+    forward();
   }
 
-  // The cat walked off this window's `side` edge: hand it to the session there.
-  function crossOver(t, side) {
-    const others = house ? house.sessions(t).filter((o) => o.id !== id) : [];
-    const to = sides(t, others)[side];
-    if (!to) {
-      brain = brainSetWorld(brain, pxWorld({ ...world, exits: { left: false, right: false } }));
-      scheduleTick(MOVING_MS);
-      return;
-    }
-    save(t); // the receiver loads the cat from pet.json
-    house.handoff(t, { to: to.id, side, y_px: catPx(), vx: brain.body.vx, behavior });
-    leaveTrace(t, side, sanitizeText(to.title, 40));
+  function closeLink() {
+    if (!link) return;
+    link.stop();
+    link = null;
+    cat = null;
+    trace = null;
+    notify();
   }
 
-  function leaveTrace(t, side, title) {
-    lostAt = t;
-    trace = { side, at: t, title: title ?? null, name: brain?.inner?.name ?? null };
-    brain = null;
-    render = null;
-    renderKey = "";
-    tickCancel?.();
-    tickCancel = null;
-    // the prints fade one at a time (floor-view.js); the views redraw for each
-    for (let at = TRACE_MS / 6; at <= TRACE_MS + 10; at += TRACE_MS / 6) {
-      const cancel = schedule(guard(() => {
-        timers.delete(cancel);
-        notify();
-      }), Math.min(at + 10, TRACE_MS + 10));
-      timers.add(cancel);
+  function heardTrace(m) {
+    if (m.room !== id) return;
+    trace = m;
+    for (const c of fades) c();
+    fades.clear();
+    for (let i = 1; i <= PRINTS; i++) {
+      const cancel = schedule(
+        guard(() => {
+          fades.delete(cancel);
+          notify();
+        }),
+        (TRACE_MS / PRINTS) * i + 10,
+      );
+      fades.add(cancel);
     }
     notify();
   }
 
-  // This session just got the cat: it comes in by the handoff's side, or through the door.
-  function arrive(t, h, before) {
-    let side = h?.side ?? null;
-    let y = null;
-    const w = me(), c = cells();
-    if (h?.y_px != null && w && c && screen.renderer === "fullscreen") y = toRow(h.y_px, w, c);
-    if (!side) {
-      // through the door: from the side nearest where it was
-      const old = before?.window, mine = w;
-      if (old?.at && mine?.at) side = old.at[0] + old.size[0] / 2 < mine.at[0] + mine.size[0] / 2 ? "left" : "right";
-    }
-    brain = brainEnter(brain, { side, y: y === null ? null : footPx(y) });
-  }
+  // ---------------------------------------------------------------- the session
 
   function beat() {
-    beatCancel?.(); // called directly too (/cat come): never two heartbeat loops
-    beatCancel = null;
     const t = now();
-    const was = mode;
     mode = readMode();
-    if (mode === "off") {
-      // switched off in /config: nothing of the cat runs but this check
-      if (was !== "off") {
-        if (brain) save(t);
-        brain = null;
-        render = null;
-        renderKey = "";
-        tickCancel?.();
-        tickCancel = null;
-        house?.leave(t);
-        notify();
-      }
-      // off in /config: no geometry either (comes back with a restart or the next start)
-      hypr?.stop?.();
-      hypr = null;
-      beatCancel = schedule(guardedBeat, HEARTBEAT_MS);
-      return;
-    }
-    if (house) {
-      const before = house.sessions(t).find((o) => o.id === house.holder(t)) ?? null;
-      house.beat(t, info());
-      const holds = house.holds(t);
-      if (!holds && focused && focusKnown && focusSince !== null && t - focusSince >= DOOR_MS && t - wantedAt >= DOOR_MS) {
-        // looked at for a while: ask for the cat through the door, unless it can walk here (then
-        // only if it hasn't come after a while: calm, hidden, or the holder can't see this window)
-        // a window waiting for you keeps it
-        const holder = house.sessions(t).find((o) => o.id === house.holder(t));
-        const walkable = holder && Object.values(sides(t, [holder])).some(Boolean);
-        const since = Math.max(focusSince, lostAt, calledAt ?? -Infinity);
-        if (holder && !holder.waiting && (!walkable || t - since >= WALK_GRACE_MS)) {
-          wantedAt = t;
-          house.want(t);
-        }
-      }
-      if (holds && brain) {
-        // another window asked for the cat: unless this one is where you are looking, save and hand it over
-        const w = house.wanted(t);
-        const mineNow = focused && focusKnown && focusSince !== null && focusSince > (w?.at ?? Infinity);
-        if (w && !mineNow && !info().waiting) {
-          save(t);
-          const to = house.sessions(t).find((o) => o.id === w.id);
-          house.handoff(t, { to: w.id, side: null, y_px: catPx(), vx: 0, behavior });
-          leaveTrace(t, null, sanitizeText(to?.title, 40));
-        }
-      }
-      if (holds && !brain && house.holds(t)) {
-        const h = house.takeHandoff(t);
-        const from = h?.from ? house.sessions(t).find((o) => o.id === h.from) : before && before.id !== id ? before : null;
-        hold(t);
-        arrive(t, h, from);
-        trace = null;
-        calledAt = null;
-        wake();
-      } else if (!holds && brain) {
-        // someone took the cat (through the door, or /cat come in another window)
-        leaveTrace(t, null, sanitizeText(house.sessions(t).find((o) => o.id === house.holder(t))?.title, 40));
-      }
-      if (brain) {
-        senseHouse(t);
-        wake(); // a window you look at elsewhere keeps it going here
-      } else othersFocused = false;
-    } else if (!brain) {
-      hold(t);
-      wake();
-    }
+    if (mode === "off") closeLink();
+    else if (!link) openLink();
     if (!away && !focused && t - lastActive >= AWAY_MS) {
       away = true;
       feed({ type: "away", away: true });
     }
-    beatCancel = schedule(guardedBeat, HEARTBEAT_MS);
+    beatCancel = schedule(guardedBeat, BEAT_MS);
   }
   const guardedBeat = guard(beat);
 
@@ -469,10 +309,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const t = now();
       if (event.type === "typing" || event.type === "submit") lastActive = t;
       if (event.type === "focus") {
-        focusKnown = event.known !== false;
         if (focused && !event.focused) lastActive = t;
-        if (!focused && event.focused) focusSince = t;
-        if (!event.focused) focusSince = null;
         focused = Boolean(event.focused);
       }
       if (away && (event.type === "typing" || event.type === "submit" || (event.type === "focus" && event.focused))) {
@@ -480,7 +317,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
         feed({ type: "away", away: false });
         feed({ type: "returned" });
       }
-      if (MOMENTS.has(event.type) || event.type === "focus" || event.type === "status") wake();
+      forward();
     }),
   );
 
@@ -498,122 +335,122 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
   }
 
+  // Transitional, until the pixel views replace the cell ones (Tasks 8-9): the old views' cell
+  // world and cell render. A cell platform's y is the row the feet are on; the floor band's world
+  // is the bottom rows of the window.
+  let cells = null;
+  let cellsKey = "";
+  function cellRender() {
+    const r = mine();
+    const g = win?.grid;
+    if (!r || !g) return (cells = null);
+    const col = (x) => Math.round((x - g.x) / g.cell.w);
+    const row = (y) => Math.round((y - g.y) / g.cell.h) - 1 - band;
+    const next = {
+      x: col(r.x),
+      y: row(r.y),
+      pose: r.pose,
+      facing: r.facing,
+      effects: r.effects.map((e) => ({ glyph: e.glyph, dx: Math.floor((e.x - r.x) / g.cell.w), dy: Math.round((e.y - (r.y - CAT_H)) / g.cell.h) })),
+      props: r.props.map((p) => ({ kind: p.kind, x: col(p.x), y: row(p.y) })),
+    };
+    const key = JSON.stringify(next);
+    if (key !== cellsKey || !cells) {
+      cellsKey = key;
+      cells = next;
+    }
+    return cells;
+  }
+  // a cell { x, y } of the old views on the desktop: the cell's middle, the feet on the line under it
+  function cellToPx(a) {
+    const g = win?.grid;
+    if (!g || !num(a?.x) || !num(a?.y)) return {};
+    return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + band + 1) * g.cell.h };
+  }
+
+  function setLedges({ ledges: list, keepOut = [], scrolled, prompt }) {
+    ledges = { ledges: list, keepOut, ...(prompt ? { prompt } : {}) };
+    // a scroll happens once: the ledges go again without it, so a reconnect doesn't repeat it
+    if (!hidden && num(scrolled) && scrolled > 0) link?.send("ledges", { ...ledges, scrolled });
+    sendLedges();
+  }
+
   const runtime = {
-    setWorld: guard((w) => {
-      baseWorld = w;
-      world = { ...w, exits };
-      if (brain) brain = brainSetWorld(brain, pxWorld(world));
-      wake();
-    }),
-    // what the view knows about the terminal: { columns, rows, renderer, reducedMotion }
+    // what the view knows about the terminal: { columns, rows, renderer, reducedMotion, cell }
     setScreen: guard((s) => {
       screen = { ...screen, ...s };
+      sendWindow();
+      sendHello();
     }),
-    render: () => (dead || hidden || stopped || !brain ? null : render),
-    // paw prints in the window the cat left: { side, at, title, name } for a minute, else null
+    // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up
+    setLedges: guard(setLedges),
+    // Transitional (Tasks 8-9 remove it): the old views' cell world as ledges.
+    setWorld: guard((w) => {
+      const rows = screen.rows ?? w.height;
+      band = w.screen ? 0 : Math.max(0, rows - w.height);
+      const list = [];
+      for (const p of w.platforms ?? []) if (band + p.y + 1 < rows) list.push({ c0: p.x0, c1: p.x1, row: band + p.y + 1 });
+      setLedges({ ledges: list, keepOut: [], prompt: num(w.prompt?.x) ? { col: w.prompt.x } : undefined });
+    }),
+    // the keeper's cat message (desktop px) while the cat is in this window, else null
+    render: () => mine(),
+    cellRender: guard(cellRender, null),
+    // paw prints in the window the cat left: { room, side, at, title, name } for a minute, else null
     traces: () => {
-      if (trace && now() - trace.at >= TRACE_MS) trace = null;
-      return dead || hidden || stopped || brain ? null : trace;
+      if (trace && (now() - trace.at >= TRACE_MS || here())) trace = null;
+      return dead || hidden || stopped ? null : trace;
     },
+    // this window's text grid on the desktop, or null
+    grid: () => win?.grid ?? null,
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);
     },
-    // /cat. True when this session acted on it; false when the cat is elsewhere or the input was refused.
+    // /cat and the pointer. True when it was passed on; false when the cat is elsewhere (pet, play,
+    // treat, nap, wake and the pointer act only where it is) or the input was refused.
     interact: guard((action, args = {}) => {
-      const t = now();
       switch (action) {
         case "off":
           hidden = true;
+          sendLedges();
           notify();
           return true;
         case "on":
           hidden = false;
+          link?.send("ledges", ledges ?? { ledges: [], keepOut: [] });
           notify();
-          wake();
           return true;
-        case "come": {
-          if (brain) return true;
-          // a holder that can walk here is called over; any other comes through the door
-          const holder = house?.sessions(t).find((o) => o.id === house.holder(t));
-          if (holder && Object.values(sides(t, [holder])).some(Boolean)) {
-            calledAt = t;
-            house.beat(t, info());
-            return true;
-          }
-          if (!house) return Boolean(brain);
-          wantedAt = t;
-          house.want(t);
-          beat();
-          return true;
-        }
+        case "come":
+          link?.send("command", { name: "come" });
+          return Boolean(link);
         case "name": {
           const name = sanitizeName(args.name);
-          if (!name || !brain) return false;
-          brain = { ...brain, inner: { ...brain.inner, name } };
+          if (!name || !link) return false;
+          link.send("command", { name: "name", arg: name });
           setNameForSenses(name);
-          save(t);
           return true;
         }
         default:
-          if (!brain) return false;
-          feed({ type: "interact", action, ...args });
+          if (!link || !here()) return false;
+          if (POINTER.has(action)) link.send("pointer", { action, ...cellToPx(args) });
+          else if (COMMANDS.has(action)) link.send("command", { name: action });
+          else return false;
           return true;
       }
-    }),
+    }, false),
+    // the keeper's last status, holding meaning the cat is in this window:
+    // { holding, behavior, inner, mode, room: { id, title } | null, hidden, dead }
     status() {
-      const t = now();
-      let holderTitle = null;
-      try {
-        const h = house?.holder(t);
-        holderTitle = h ? sanitizeText(house.sessions(t).find((s) => s.id === h)?.title, 40) : null;
-      } catch {}
-      const wasBroken = broken;
-      broken = false;
-      return { holding: Boolean(brain) && !dead, behavior, inner: brain?.inner ?? peekPet(file, t), mode, hidden, dead, holderTitle, broken: wasBroken };
+      const s = lastStatus ?? {};
+      return { holding: here(), behavior: s.behavior ?? null, inner: s.inner ?? peekPet(petPath(env), now()), mode, room: s.room ?? null, hidden, dead };
     },
     stop() {
       if (stopped) return;
-      try {
-        if (brain && !dead) save(now());
-      } catch {}
       stopped = true;
-      tickCancel?.();
-      beatCancel?.();
-      for (const c of timers) c();
-      try {
-        unlisten();
-      } catch {}
-      try {
-        house?.leave(now());
-      } catch {}
-      try {
-        hypr?.stop?.();
-      } catch {}
-      try {
-        unwatch?.();
-      } catch {}
-      if (script) setScripted(false);
+      teardown();
       notify();
     },
   };
-
-  // a handoff or a claim shows up at once, not at the next beat
-  if (house && schedule === realSchedule) {
-    try {
-      let soon = null;
-      const w = fs.watch(houseDir(env), (_, name) => {
-        if (name !== "cat.json" || soon) return;
-        soon = schedule(() => {
-          soon = null;
-          beatCancel?.();
-          guardedBeat();
-        }, 30);
-      });
-      w.unref?.();
-      unwatch = () => w.close();
-    } catch {}
-  }
 
   guardedBeat();
   return runtime;
@@ -690,7 +527,7 @@ export function useCatTraces(rt) {
   return useSyncExternalStore(rt ? rt.subscribe : noSubscribe, rt ? rt.traces : nothing);
 }
 
-// What the cat looks like now, or null when this session doesn't show it.
+// What the cat looks like now, or null when this window doesn't show it.
 export function useCatRender(rt) {
   return useSyncExternalStore(rt ? rt.subscribe : noSubscribe, rt ? rt.render : nothing);
 }

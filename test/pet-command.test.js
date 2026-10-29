@@ -9,7 +9,7 @@ const suite = present ? describe : describe.skip;
 const { catCommandText } = present ? await import(`${SRC}/commands/cat-command.js`) : {};
 const { newInner } = present ? await import(`${SRC}/meow-pet/mood.js`) : {};
 
-function fakeRuntime({ holding = true, holderTitle = null, behavior = "sit", inner, hidden = false, broken = false } = {}) {
+function fakeRuntime({ holding = true, room = null, behavior = "sit", inner, hidden = false, broken = false } = {}) {
   const calls = [];
   return {
     calls,
@@ -19,7 +19,7 @@ function fakeRuntime({ holding = true, holderTitle = null, behavior = "sit", inn
       if (["off", "on", "come"].includes(action)) return true;
       return holding;
     },
-    status: () => ({ holding, holderTitle, behavior, inner: inner ?? newInner(0), mode: "adaptive", hidden, dead: false, broken }),
+    status: () => ({ holding, room, behavior, inner: inner ?? newInner(0), mode: "adaptive", hidden, dead: false, broken }),
   };
 }
 
@@ -38,7 +38,7 @@ suite("/cat", () => {
     expect(catCommandText(["name", "Sir", "Fluff"], rt, inner)).toContain("Sir Fluff");
   });
   test("/cat in a window without the cat says where it is", () => {
-    const rt = fakeRuntime({ holding: false, holderTitle: "meowcode-src" });
+    const rt = fakeRuntime({ holding: false, room: { id: "1234-abcdef", title: "meowcode-src" } });
     expect(catCommandText(["pet"], rt, newInner(0))).toContain("The cat is in meowcode-src");
     expect(catCommandText(["pet"], rt, { ...newInner(0), name: "Mochi" })).toContain("Mochi is in meowcode-src");
     expect(catCommandText(["treat"], fakeRuntime({ holding: false }), newInner(0))).toContain("another window");

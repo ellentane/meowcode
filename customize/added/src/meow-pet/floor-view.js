@@ -9,7 +9,7 @@
 // It also tells the runtime what it knows: the terminal's size, focus and reduced motion.
 
 import { jsx } from "../vendor/react/jsx-runtime.js";
-import { useEffect, ComponentExport, ReactExports } from "../vendor/react/react.js";
+import { useEffect, useSyncExternalStore, ComponentExport, ReactExports } from "../vendor/react/react.js";
 import { Box2 as Box, Text, useIsScreenReaderEnabled, useIsFullscreen } from "../ink/renderer/renderer.js";
 import { useResolvedTheme } from "../ui/theme/theme-provider.js";
 import { usePrefersReducedMotion } from "../ui/hooks/flags/reduced-motion.js";
@@ -18,7 +18,7 @@ import { useTerminalFocus, useTerminalFocusState } from "../ui/hooks/terminal/te
 import { detectMascotStyle, restingPaint, MASCOT_WIDTH, MASCOT_HEIGHT } from "../meow-mascot.js";
 import { petSprite } from "./sprites.js";
 import { emit } from "./senses.js";
-import { useCatRuntime, useCatRender, useCatTraces } from "./runtime.js";
+import { useCatRuntime, useCatTraces } from "./runtime.js";
 import { setCatLook, setScreenRuntime } from "./screen-view.js";
 
 ReactExports();
@@ -118,6 +118,9 @@ function FloorRow({ cells, paint }) {
   });
 }
 
+const noSubscribe = () => () => {};
+const nothing = () => null;
+
 function Floor() {
   const hidden = useIsScreenReaderEnabled();
   const fullscreen = useIsFullscreen();
@@ -151,8 +154,9 @@ function Floor() {
     });
   }, [rt, fullscreen, hidden, theme]);
 
-  // only a shown floor redraws for the cat (in fullscreen the renderer draws it)
-  const render = useCatRender(shown ? rt : null);
+  // only a shown floor redraws for the cat (in fullscreen the renderer draws it); in cells until
+  // the pixel views come (transitional)
+  const render = useSyncExternalStore(shown && rt ? rt.subscribe : noSubscribe, shown && rt ? rt.cellRender : nothing);
   const trace = useCatTraces(shown ? rt : null);
   if (!shown || (!render && !trace)) return null;
   const paint = restingPaint(theme);

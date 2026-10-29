@@ -61,7 +61,7 @@ const called = (inner) => inner?.name ?? "The cat";
 
 function whereItIs(status, inner) {
   const name = called(inner);
-  if (status?.holderTitle) return `${name} is in ${status.holderTitle}. /cat come calls it here.`;
+  if (status?.room?.title) return `${name} is in ${status.room.title}. /cat come calls it here.`;
   return `${name} is in another window. /cat come calls it here.`;
 }
 

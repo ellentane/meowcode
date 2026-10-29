@@ -267,7 +267,15 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     if (!ctx.alt || !look || !rt) return;
     if (subscribedTo !== rt) {
       subscribedTo = rt;
-      rt.subscribe(() => requestFrame?.());
+      // a frame only when the cat moved a cell (transitional, with cellRender)
+      let drawn = null;
+      rt.subscribe(() => {
+        const next = rt.cellRender();
+        if (next !== drawn) {
+          drawn = next;
+          requestFrame?.();
+        }
+      });
     }
     const hashes = hashRows(screen);
     if (!sameRows(hashes, rowHashes)) {
@@ -279,7 +287,7 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
         rt.setWorld({ width: screen.width, height: lowest + 1, platforms, props: [], prompt: { x: Number.isInteger(ctx.cursor?.x) ? ctx.cursor.x : screen.width - 14 }, screen: true });
       }
     }
-    const render = rt.render();
+    const render = rt.cellRender();
     if (!render || !platforms.length) return;
     written = paintCat(s, catCells(render, look.sprite), { styleOf: (c) => styleFor(pool, c) });
   } catch {

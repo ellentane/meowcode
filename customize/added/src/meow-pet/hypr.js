@@ -4,8 +4,8 @@
 // `hyprctl -j clients`, and restores the title. From then on Hyprland's event socket says when
 // windows move, open, close, change title or focus, or the workspace changes.
 //
-// Without HYPRLAND_INSTANCE_SIGNATURE nothing here connects or runs; the house works as before
-// (every other session is "through the door").
+// Without HYPRLAND_INSTANCE_SIGNATURE nothing here connects or runs; every other window is then
+// only reachable through the door.
 //
 // A client is hyprctl's: { address, at: [x, y], size: [w, h], workspace: { id }, hidden, mapped,
 // title, ... }, in pixels on the global layout.
@@ -143,21 +143,29 @@ export function watchHypr(onEvent, { env = process.env } = {}) {
   };
 }
 
-// This session's window and every client, kept current: the handshake at start (the title is
-// pushed on the terminal's title stack, set to a token and popped back), then a fresh
-// `hyprctl -j clients` whenever the event socket says something moved. write(s) writes to the
-// terminal. -> { window() -> client | null, clients() -> clients, stop() }
-export function liveHypr({ env = process.env, write }) {
+// This session's window, every client and the monitors, kept current: the handshake at start (the
+// title is pushed on the terminal's title stack, set to a token and popped back), then a fresh
+// `hyprctl -j clients` and `monitors` whenever the event socket says something moved, after which
+// onChange() is called. write(s) writes to the terminal.
+// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, stop() }
+export function liveHypr({ env = process.env, write, onChange = () => {} }) {
   let mine = null;
   let list = [];
+  let screens = [];
   let stopped = false;
   let pending = null;
   const token = `meowcat-${Math.random().toString(36).slice(2, 8)}`;
   const refresh = async () => {
-    const c = await readClients(env);
-    if (!c || stopped) return;
-    list = c;
-    if (mine) mine = c.find((x) => x.address === mine.address) ?? null;
+    const [c, m] = await Promise.all([readClients(env), readMonitors(env)]);
+    if (stopped) return;
+    if (m) screens = m;
+    if (c) {
+      list = c;
+      if (mine) mine = c.find((x) => x.address === mine.address) ?? null;
+    }
+    try {
+      onChange();
+    } catch {}
   };
   const setTitle = (t) => write(t === null ? "\x1b[23;2t" : `\x1b[22;2t\x1b]2;${t}\x07`);
   handshake({ setTitle, readClients: () => readClients(env), token })
@@ -181,6 +189,7 @@ export function liveHypr({ env = process.env, write }) {
   return {
     window: () => mine,
     clients: () => list,
+    monitors: () => screens,
     stop() {
       stopped = true;
       stopWatch();
