@@ -50,12 +50,17 @@ const pinkish = (hex) => {
 };
 
 // The living cat on the first screen. Without kitty graphics (as here, under a pty) it is the text
-// cat, standing on whatever ledge it found: its face (ω) anywhere but in the banner's mascot (the
-// first 4 rows' first 10 columns, as the visual check reads it), and in the cells around the face
+// cat, standing on whatever ledge it found: its face (an eye, ω, an eye, as sprites.js draws them:
+// ● ‿ ° O) anywhere but in the banner's mascot (the first 4 rows' first 10 columns, as the visual
+// check reads it), so a stray ω in the text is not it, and in the cells around the face
 // (its 3 rows, 6 columns to each side) at least 6 truecolor cells, all in the pink/purple
 // gradient. -> [ok, detail]
+const FACE = /[●‿°O] ω [●‿°O]/g;
 export function catOnScreen(cells) {
-  const faces = cells.flatMap((row, y) => row.flatMap((c, x) => (c[0] === "ω" && !(y < 4 && x < 10) ? [{ x, y }] : [])));
+  const faces = cells.flatMap((row, y) => {
+    const text = row.map((c) => c[0] || " ").join("");
+    return [...text.matchAll(FACE)].map((m) => ({ x: m.index + 2, y })).filter(({ x }) => !(y < 4 && x < 10));
+  });
   if (!faces.length) return [false, "no cat face on the first screen"];
   const { x, y } = faces[0];
   const box = cells.slice(Math.max(0, y - 1), y + 2).flatMap((row) => row.slice(Math.max(0, x - 6), x + 7));

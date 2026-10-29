@@ -50,6 +50,22 @@ describe("catOnScreen", () => {
     [..."orange words"].forEach((ch, i) => (s[4][26 + i] = [ch, "e07040", "default"]));
     expect(catOnScreen(s)[0]).toBe(true);
   });
+  test("an ω in the text is not the cat's face", () => {
+    const s = screen({ catRows: [] });
+    [..."ω"].forEach((ch, i) => (s[4][12 + i] = [ch, "e07040", "default"]));
+    const [ok, detail] = catOnScreen(s);
+    expect(ok).toBe(false);
+    expect(detail).toMatch(/face/);
+  });
+  test("an ω in the text above the cat doesn't hide it", () => {
+    const s = screen({ gap: 3 });
+    s[2][30] = ["ω", "default", "default"];
+    expect(catOnScreen(s)[0]).toBe(true);
+  });
+  test("every face the text cat can show is found", () => {
+    for (const face of [" ● ω ● ", "  ● ω ●", " ‿ ω ‿ ", " ‿ ω ● ", " ° ω ° ", " O ω O "])
+      expect(catOnScreen(screen({ catRows: [" ▗▄▖ ▗▄▖ ", `▐${face}▌`, "▝▀▀▀▀▀▀▀▜"] }))[0]).toBe(true);
+  });
   test("the banner's mascot alone is not the living cat", () => {
     const s = screen({ catRows: [] });
     s.unshift(blank(), blank(), blank());
