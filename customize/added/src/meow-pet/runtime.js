@@ -48,6 +48,7 @@ const pxWorld = (w) => ({
   platforms: (w.platforms ?? []).map((p) => ({ x0: p.x0 * UX, x1: (p.x1 + 1) * UX - 1, y: footPx(p.y) })),
   ...(Number.isFinite(w.prompt?.x) ? { prompt: { ...w.prompt, x: colPx(w.prompt.x) } } : {}),
 });
+const pxSnapshot = (s) => (Number.isFinite(s.typing?.cursor) ? { ...s, typing: { ...s.typing, cursor: s.typing.cursor * UX } } : s);
 const pxMoment = (m) =>
   m?.type === "interact" && Number.isFinite(m.x) ? { ...m, x: colPx(m.x), ...(Number.isFinite(m.y) ? { y: footPx(m.y) } : {}) } : m;
 const cellRender = (r) => ({
@@ -229,7 +230,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
     const dt = lastTick === null ? MOVING_MS / 1000 : (t - lastTick) / 1000;
     lastTick = t;
-    const out = step(brain, dt, { snapshot: snapshot(), moments: drain().map(pxMoment), mode, reducedMotion: screen.reducedMotion }, random);
+    const out = step(brain, dt, { snapshot: pxSnapshot(snapshot()), moments: drain().map(pxMoment), mode, reducedMotion: screen.reducedMotion }, random);
     brain = out.state;
     behavior = out.behavior;
     if (brain.body.exited) {

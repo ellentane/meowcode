@@ -42,7 +42,7 @@ const trace = (seed) => run({ status: "working" }, 60, { seed: 7 }).map((f) => `
 suite("the brain", () => {
   test("model working for 30 s: paces or watches", () => expect(mostly(run({ status: "working" }, 30))).toMatch(/^(pace|watch)$/));
   test("while you type only calm behaviors run", () => {
-    const seen = behaviorsDuring(run({ status: "idle", typing: { length: 12, cursor: 12 } }, 60));
+    const seen = behaviorsDuring(run({ status: "idle", typing: { length: 12, cursor: 84 } }, 60));
     for (const b of seen) expect(BEHAVIORS.find((x) => x.name === b).calm).toBe(true);
   });
   test("three tool errors: it startles and mood drops", () => {
@@ -189,7 +189,7 @@ suite("the brain", () => {
   test("calm mode never walks; lively mode walks while you type", () => {
     const calm = xs(run({ status: "working" }, 60, { mode: "calm" }));
     expect(Math.max(...calm) - Math.min(...calm)).toBeLessThanOrEqual(7);
-    const lively = xs(run({ status: "idle", typing: { length: 3, cursor: 3 } }, 60, { mode: "lively" }));
+    const lively = xs(run({ status: "idle", typing: { length: 3, cursor: 21 } }, 60, { mode: "lively" }));
     expect(Math.max(...lively) - Math.min(...lively)).toBeGreaterThan(14);
   });
   test("reduced motion: pose changes only, x never moves", () => {

@@ -1,0 +1,523 @@
+// The keeper: the one process that runs the cat for every Meowcode window. It owns the brain, the
+// clock the brain ticks on and pet.json; the views (one per session, the keeper's own included)
+// connect over the socket (wire.js), report their windows, and draw the cat it sends them.
+//
+// Rooms: every shown window a view reports is a room (world.js), in desktop pixels. Tabs of one
+// kitty window share its Hyprland address, and the most recently focused of them is the room; a
+// view whose cat is off (ledges null) is no room. The brain works in the room holding the cat, in
+// that room's own pixels, and what it draws goes out in desktop pixels.
+//
+// The cat leaves a room by walking out of an open side into the neighbour there, or through the
+// door: when the room you look at has been focused for DOOR_MS and can't be walked to, on
+// /cat come, or when its own room goes away (the view left, the window was hidden or its
+// workspace is no longer shown). Through the door it comes in by the new room's side nearest
+// the old one. The room it left gets the paw prints.
+//
+// Ticks: every 33 ms while the cat moves or what it shows changes, 333 ms at rest, none while no
+// view is focused; a message from a view brings the next tick forward. pet.json is saved every
+// 60 s and on stop(). Anything that throws writes one line to meowcode/cat.log, counts a failure
+// in $XDG_RUNTIME_DIR/meowcode/cat-failures and closes the socket, so another session takes
+// over; keeperAllowed() says no after three failures in a minute.
+//
+// Keeper to views:
+//   cat    { seq, room, x, y, name, edits, rise, pose, facing, effects: [{ glyph, x, y }],
+//            props: [{ kind, x, y }], dust: [{ x, y }] }: desktop px, x the box's left, y the
+//            foot line; room is the id of the view whose window holds the cat
+//   trace  { room, side, at, title, name }: the cat left room `room` by `side` (null: through
+//            the door) for the window titled `title`
+//   status { holding: true, behavior, inner, mode, room: { id, title } | null }
+
+import fs from "node:fs";
+import path from "node:path";
+import { createBrain, step as brainStep, setWorld, enter, rng } from "./brain.js";
+import { CAT_H } from "./body.js";
+import { roomOf, neighbors, localWorld, toDesktop, toLocal } from "./world.js";
+import { loadPet, savePet, petPath, elapse, sanitizeName, sanitizeText } from "./mood.js";
+import { readCatMode } from "./settings.js";
+import { encode, lines } from "./wire.js";
+
+const MOVING_MS = 33;
+const RESTING_MS = 333;
+const SAVE_MS = 60_000;
+const MODE_MS = 2000; // how often the cat's setting is read again
+const DOOR_MS = 3000;
+const FROM_WAIT_MS = 1000; // how long a keeper taking over waits for the window the cat was in
+const FAIL_MS = 60_000;
+const FAILS = 3;
+const MAX_MOMENTS = 64;
+const MOMENTS = new Set(["tool", "turn", "submit", "returned", "interact"]);
+const POINTER = new Set(["pet", "hold", "drop", "bat", "spot"]);
+const INTERACT = new Set(["pet", "play", "treat", "nap", "wake"]);
+const QUIET = { status: "idle", blockedOn: null, streaming: false, typing: null, focused: true, away: false, helpers: 0 };
+
+const num = (v) => typeof v === "number" && Number.isFinite(v);
+const pos = (v) => num(v) && v > 0;
+const validGrid = (g) => Boolean(g) && num(g.x) && num(g.y) && pos(g.cols) && pos(g.rows) && pos(g.cell?.w) && pos(g.cell?.h);
+const cleanLedges = (l) => (Array.isArray(l) ? l.filter((e) => num(e?.c0) && num(e?.c1) && num(e?.row)) : null);
+// one window, whatever tab: its Hyprland address, or the view itself without one
+const keyOf = (v) => (v.window?.address ? `address:${v.window.address}` : `view:${v.id}`);
+// the more recently focused of two views: focused first, then the one focused last
+const newer = (a, b) => (a.focused !== b.focused ? a.focused : a.seenAt !== b.seenAt ? a.seenAt > b.seenAt : a.order > b.order);
+
+function realSchedule(fn, ms) {
+  const h = setTimeout(fn, ms);
+  h.unref?.();
+  return () => clearTimeout(h);
+}
+
+const failuresFile = (env) => (env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-failures") : null);
+function recentFailures(file, t) {
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .split("\n")
+      .map(Number)
+      .filter((at) => at > 0 && t - at < FAIL_MS);
+  } catch {
+    return [];
+  }
+}
+
+// False after three keeper failures in the last minute. `now` is the clock or a time in ms.
+export function keeperAllowed(env = process.env, now = Date.now) {
+  const file = failuresFile(env);
+  if (!file) return true;
+  return recentFailures(file, typeof now === "function" ? now() : now).length < FAILS;
+}
+
+// server: a listening net.Server; from: the last `cat` message a view got, or null; mode() -> the
+// cat's setting. `step` replaces the brain and `seed` its randomness in tests.
+export function startKeeper({ server, env = process.env, now = Date.now, schedule = realSchedule, step = brainStep, seed, from = null, mode = () => readCatMode(env) }) {
+  const started = now();
+  const file = petPath(env);
+  const random = rng(seed ?? (started ^ process.pid) >>> 0);
+  const views = new Set();
+  let order = 0;
+  let inner = loadInner(started);
+  let brain = null;
+  let behavior = null;
+  let home = null; // the key of the window holding the cat
+  let lastRoom = null; // its room at the last tick: where the cat leaves from when it goes away
+  let exitIds = { left: null, right: null };
+  let exitFoot = null; // the foot line the exits were found for (kept while the cat is in the air)
+  let lift = 0; // px the frame under the cat scrolled up since the last tick
+  let comeTo = null; // the window that asked for the cat (/cat come)
+  let moments = [];
+  let houseNews = "";
+  let worldKey = "";
+  let seq = 0;
+  let lastCat = null;
+  let catKey = "";
+  let statusDue = false;
+  let curMode = mode();
+  let modeAt = started;
+  let lastTick = null;
+  let lastSave = started;
+  let tickCancel = null;
+  let tickAt = Infinity;
+  let dead = false;
+  let stopped = false;
+
+  function loadInner(t) {
+    const loaded = loadPet(file, t).inner;
+    const gap = (t - loaded.lastSeen) / 1000;
+    return gap > 0 ? { ...elapse(loaded, gap, { asleep: true }), lastSeen: t } : loaded;
+  }
+
+  function save(t) {
+    if (!brain) return;
+    inner = { ...brain.inner, lastSeen: t };
+    savePet(file, inner);
+    brain = { ...brain, inner };
+    lastSave = t;
+  }
+
+  const send = (v, msg) => {
+    try {
+      v.sock.write(encode(msg));
+    } catch {}
+  };
+  const broadcast = (msg) => {
+    for (const v of views) send(v, msg);
+  };
+
+  function rooms() {
+    const owners = new Map();
+    for (const v of views) {
+      if (!v.id || !v.window) continue;
+      const o = owners.get(keyOf(v));
+      if (!o || newer(v, o)) owners.set(keyOf(v), v);
+    }
+    const out = [];
+    for (const [key, v] of owners)
+      if (v.window.shown && v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [] }), key, view: v });
+    return out;
+  }
+  const latest = (list) => list.reduce((a, r) => (!a || newer(r.view, a.view) ? r : a), null);
+  const owns = (v) => home !== null && rooms().find((r) => r.key === home)?.view === v;
+
+  // The brain's world for `room`, with exits where a neighbour is in reach of feet on line footY.
+  function worldFor(all, room, footY) {
+    const n = neighbors(all, room, footY);
+    const exit = (e) => (e ? { land: e.land - room.top } : null);
+    const world = localWorld(room, { left: exit(n.left), right: exit(n.right) });
+    const grid = room.view.window.grid;
+    if (room.view.prompt) world.prompt = { x: grid.x + room.view.prompt.col * grid.cell.w - room.x0 };
+    return { world, ids: { left: n.left?.id ?? null, right: n.right?.id ?? null } };
+  }
+  function place({ world, ids }) {
+    brain = setWorld(brain, world);
+    exitIds = ids;
+    worldKey = JSON.stringify(world);
+  }
+
+  // Whether the cat can walk from one room to the other, hopping from floor to floor.
+  function reachable(all, a, b) {
+    const seen = new Set([a.id]);
+    const queue = [a];
+    while (queue.length) {
+      const r = queue.shift();
+      if (r.id === b.id) return true;
+      for (const n of Object.values(neighbors(all, r, r.bottom)))
+        if (n && !seen.has(n.id)) {
+          seen.add(n.id);
+          queue.push(all.find((x) => x.id === n.id));
+        }
+    }
+    return false;
+  }
+
+  function leave(t, old, side, to) {
+    if (old) broadcast({ type: "trace", room: old.id, side, at: t, title: to.view.title, name: brain.inner.name ?? null });
+    home = to.key;
+    exitFoot = null;
+    lift = 0; // a scroll of the room it left
+    statusDue = true;
+  }
+
+  function door(t, all, to, old) {
+    leave(t, old, null, to);
+    place(worldFor(all, to, to.bottom));
+    const side = old ? (old.x0 + old.x1 < to.x0 + to.x1 ? "left" : "right") : null;
+    brain = enter(brain, { side });
+  }
+
+  // The body walked out of `room` by `side`: it goes on in the neighbour there, where it is on
+  // the desktop.
+  function cross(t, all, room, side) {
+    const { exited, ...body } = brain.body;
+    brain = { ...brain, body };
+    const to = all.find((r) => r.id === exitIds[side]);
+    if (!to) return room;
+    leave(t, room, side, to);
+    const p = toLocal(to, toDesktop(room, body));
+    brain = { ...brain, body: { ...body, ...p } };
+    place(worldFor(all, to, p.y + to.top));
+    return to;
+  }
+
+  function begin(t, all) {
+    const at = from && all.find((r) => r.id === from.room);
+    if (from && !at && t - started < FROM_WAIT_MS) return false;
+    const room = at || latest(all);
+    if (!room) return false;
+    const w = worldFor(all, room, room.bottom);
+    brain = createBrain({ inner, world: w.world, seed: random() * 2 ** 32, now: t });
+    home = room.key;
+    lastSave = t;
+    if (at && num(from.x) && num(from.y)) {
+      const p = toLocal(room, from);
+      brain = { ...brain, body: { ...brain.body, ...p, facing: from.facing === "left" ? "left" : "right", grounded: true } };
+    }
+    place(w);
+    statusDue = true;
+    return true;
+  }
+
+  // What the other windows want, for the brain: { waitingElsewhere, focusedElsewhere }, each
+  // { id, side } (side null when it can't walk there) or null.
+  function houseMoment(all, room) {
+    const sideOf = (r) => (exitIds.left === r.id ? "left" : exitIds.right === r.id ? "right" : null);
+    const pick = (list) => {
+      const r = list.find(sideOf) ?? list[0];
+      return r ? { id: r.id, side: sideOf(r) } : null;
+    };
+    const f = latest(all);
+    return {
+      type: "house",
+      waitingElsewhere: pick(all.filter((r) => r !== room && r.view.waiting)),
+      focusedElsewhere: f && f !== room && f.view.focused ? pick([f]) : null,
+    };
+  }
+
+  function senses(all, room) {
+    const snap = { ...QUIET, ...room.view.snapshot };
+    const grid = room.view.window.grid;
+    // the cursor arrives as a column of that window and the brain wants room px
+    if (num(snap.typing?.cursor)) snap.typing = { ...snap.typing, cursor: grid.x + snap.typing.cursor * grid.cell.w - room.x0 };
+    const news = houseMoment(all, room);
+    const key = JSON.stringify(news);
+    const heard = moments;
+    moments = [];
+    if (key !== houseNews) {
+      houseNews = key;
+      heard.push(news);
+    }
+    return { snapshot: snap, moments: heard, mode: curMode, reducedMotion: room.view.reducedMotion };
+  }
+
+  function catMessage(room, id, r) {
+    const left = room.x0 + r.x;
+    const foot = room.top + r.y;
+    return {
+      room: id,
+      x: left,
+      y: foot,
+      name: r.name,
+      edits: r.edits,
+      rise: r.rise,
+      pose: r.pose,
+      facing: r.facing,
+      effects: r.effects.map((e) => ({ glyph: e.glyph, x: left + e.dx, y: foot - CAT_H + e.dy })),
+      props: r.props.map((p) => ({ kind: p.kind, ...toDesktop(room, p) })),
+      dust: r.dust.map((d) => toDesktop(room, d)),
+    };
+  }
+
+  const status = () => ({
+    type: "status",
+    holding: true,
+    behavior,
+    inner: brain?.inner ?? inner,
+    mode: curMode,
+    room: lastRoom ? { id: lastRoom.id, title: lastRoom.view.title } : null,
+  });
+
+  function scheduleTick(ms) {
+    tickCancel?.();
+    tickAt = now() + ms;
+    tickCancel = schedule(guardedTick, ms);
+  }
+  function poke() {
+    if (!dead && !stopped && tickAt - now() > MOVING_MS) scheduleTick(MOVING_MS);
+  }
+
+  function tick() {
+    tickCancel = null;
+    tickAt = Infinity;
+    const t = now();
+    if (t - modeAt >= MODE_MS) {
+      const m = mode();
+      if (m !== curMode) statusDue = true;
+      curMode = m;
+      modeAt = t;
+    }
+    if (![...views].some((v) => v.focused)) return; // a focus message starts it again
+    if (curMode === "off") return scheduleTick(RESTING_MS);
+    const all = rooms();
+    if (!brain && !begin(t, all)) {
+      if (all.length) scheduleTick(RESTING_MS); // waiting for the window the cat was in
+      return;
+    }
+    let room = all.find((r) => r.key === home);
+    const looked = latest(all);
+    const called = comeTo && all.find((r) => r.key === comeTo);
+    comeTo = null;
+    if (!room) {
+      if (!looked) return; // nowhere to be until a window is shown
+      door(t, all, looked, lastRoom);
+      room = looked;
+    } else if (called && called !== room) {
+      door(t, all, called, room);
+      room = called;
+    } else if (looked !== room && looked.view.focused && t - looked.view.focusAt >= DOOR_MS && !reachable(all, room, looked)) {
+      door(t, all, looked, room);
+      room = looked;
+    }
+
+    // the frame scrolled: a cat standing on a ledge rides it up
+    const b = brain.body;
+    if (lift && b.grounded && b.y < brain.world.height) brain = { ...brain, body: { ...b, y: b.y - lift } };
+    lift = 0;
+    exitFoot = brain.body.grounded || exitFoot === null ? brain.body.y + room.top : exitFoot;
+    const w = worldFor(all, room, exitFoot);
+    if (JSON.stringify(w.world) !== worldKey) place(w);
+
+    const dt = lastTick === null ? MOVING_MS / 1000 : (t - lastTick) / 1000;
+    lastTick = t;
+    const out = step(brain, dt, senses(all, room), random);
+    brain = out.state;
+    if (out.behavior !== behavior) statusDue = true;
+    behavior = out.behavior;
+    const shown = brain.body.exited ? cross(t, all, room, brain.body.exited) : room;
+    lastRoom = shown;
+
+    // drawn where the step left it; after a crossing the new room draws it
+    const msg = catMessage(room, shown.id, out.render);
+    const key = JSON.stringify(msg);
+    const changed = key !== catKey;
+    if (changed) {
+      catKey = key;
+      lastCat = { type: "cat", seq: ++seq, ...msg };
+      broadcast(lastCat);
+    }
+    if (t - lastSave >= SAVE_MS) save(t);
+    if (statusDue) {
+      statusDue = false;
+      broadcast(status());
+    }
+    const body = brain.body;
+    const moving = body.vx !== 0 || !body.grounded || Boolean(brain.yarn?.vx) || changed;
+    scheduleTick(moving ? MOVING_MS : RESTING_MS);
+  }
+
+  function pushMoment(m) {
+    moments.push(m);
+    if (moments.length > MAX_MOMENTS) moments.splice(0, moments.length - MAX_MOMENTS);
+  }
+
+  function command(v, name, arg) {
+    if (name === "name") {
+      const n = sanitizeName(arg);
+      if (n && brain) {
+        brain = { ...brain, inner: { ...brain.inner, name: n } };
+        save(now());
+      } else if (n) inner = { ...inner, name: n };
+    } else if (name === "come") {
+      comeTo = keyOf(v);
+      pushMoment({ type: "interact", action: "come" });
+    } else if (INTERACT.has(name)) pushMoment({ type: "interact", action: name });
+    statusDue = true;
+  }
+
+  function hear(v, m) {
+    v.heard++;
+    switch (m.type) {
+      case "hello":
+        if (typeof m.id === "string" && m.id) v.id = m.id;
+        v.title = sanitizeText(m.title, 40);
+        v.renderer = typeof m.renderer === "string" ? m.renderer : null;
+        v.reducedMotion = Boolean(m.reducedMotion);
+        if (lastCat) send(v, lastCat);
+        send(v, status());
+        break;
+      case "window":
+        v.window = { grid: m.grid, address: typeof m.address === "string" && m.address ? m.address : null, shown: m.shown !== false };
+        break;
+      case "ledges":
+        v.ledges = cleanLedges(m.ledges);
+        v.prompt = num(m.prompt?.col) ? { col: m.prompt.col } : null;
+        if (pos(m.scrolled) && validGrid(v.window?.grid) && owns(v)) lift += m.scrolled * v.window.grid.cell.h;
+        break;
+      case "focus": {
+        const focused = Boolean(m.focused);
+        const t = now();
+        if (focused && !v.focused) v.focusAt = t;
+        if (focused !== v.focused) v.seenAt = t;
+        v.focused = focused;
+        break;
+      }
+      case "waiting":
+        v.waiting = Boolean(m.waiting);
+        break;
+      case "senses":
+        v.snapshot = m.snapshot && typeof m.snapshot === "object" ? m.snapshot : null;
+        break;
+      case "moment":
+        if (MOMENTS.has(m.moment?.type) && owns(v)) pushMoment({ ...m.moment });
+        break;
+      case "pointer": {
+        const room = POINTER.has(m.action) && owns(v) ? rooms().find((r) => r.key === home) : null;
+        if (!room) break;
+        const p = num(m.x) && num(m.y) ? toLocal(room, m) : {};
+        pushMoment({ type: "interact", action: m.action, ...p });
+        break;
+      }
+      case "command":
+        command(v, m.name, m.arg);
+        break;
+      default:
+        return;
+    }
+    poke();
+  }
+
+  function shut() {
+    server.off("connection", onConnection);
+    try {
+      if (server.listening) server.close();
+    } catch {}
+    for (const v of views) v.sock.destroy();
+    views.clear();
+  }
+
+  function fail(error) {
+    if (dead) return;
+    dead = true;
+    tickCancel?.();
+    try {
+      const log = path.join(path.dirname(file), "cat.log");
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.appendFileSync(log, `${new Date().toISOString()} the cat's keeper stopped: ${String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ")}\n`);
+    } catch {}
+    try {
+      const failures = failuresFile(env);
+      if (failures) {
+        const t = now();
+        fs.mkdirSync(path.dirname(failures), { recursive: true });
+        fs.writeFileSync(failures, [...recentFailures(failures, t), t].map((at) => `${at}\n`).join(""));
+      }
+    } catch {}
+    try {
+      shut();
+    } catch {}
+  }
+  const guard =
+    (fn) =>
+    (...args) => {
+      if (dead || stopped) return undefined;
+      try {
+        return fn(...args);
+      } catch (e) {
+        fail(e);
+        return undefined;
+      }
+    };
+  const guardedTick = guard(tick);
+
+  const onConnection = guard((sock) => {
+    const v = { sock, id: null, title: null, renderer: null, reducedMotion: false, window: null, ledges: undefined, prompt: null, focused: false, focusAt: -Infinity, seenAt: -Infinity, waiting: false, snapshot: null, heard: 0, order: order++ };
+    views.add(v);
+    sock.on("error", () => {});
+    sock.on("data", guard(lines(guard((m) => hear(v, m)))));
+    sock.on(
+      "close",
+      guard(() => {
+        views.delete(v);
+        poke();
+      }),
+    );
+  });
+  server.on("connection", onConnection);
+
+  return {
+    stop() {
+      if (stopped) return;
+      try {
+        if (brain && !dead) save(now());
+      } catch {}
+      stopped = true;
+      tickCancel?.();
+      try {
+        shut();
+      } catch {}
+    },
+    // the views connected, for tests and /cat: { id, title, address, shown, focused, room, heard }
+    views() {
+      const owners = new Set(rooms().map((r) => r.view));
+      return [...views]
+        .filter((v) => v.id)
+        .map((v) => ({ id: v.id, title: v.title, address: v.window?.address ?? null, shown: Boolean(v.window?.shown), focused: v.focused, room: owners.has(v), heard: v.heard }));
+    },
+  };
+}

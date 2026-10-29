@@ -72,8 +72,8 @@ export const BEHAVIORS = [
       if (over(ctx)) return "done";
       const typing = ctx.snap.typing;
       if (!typing) return { pose: "look-up" };
-      // faces the prompt, eyes on the cursor
-      return { pose: "sit", face: (typing.cursor + 2) * UX > midOf(ctx) ? "right" : "left" };
+      // faces the prompt, eyes on the cursor (room px)
+      return { pose: "sit", face: typing.cursor + 2 * UX > midOf(ctx) ? "right" : "left" };
     },
   },
   {

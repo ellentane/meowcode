@@ -1,0 +1,63 @@
+// How the keeper and the views talk: newline-delimited JSON over a Unix socket. Binding the socket
+// is the election: whoever binds runs the cat (keeper.js) and every session, the keeper's own
+// included, connects to it as a view. The protocol's version is in the socket's name, so a
+// Meowcode speaking another version keeps a cat of its own.
+//
+// A message is an object with a `type`. View to keeper, each sent when it changes:
+//   hello   { id, title, renderer, cell, reducedMotion }
+//   window  { rect, grid, address, workspace, shown }   grid in desktop px (world.js gridOf)
+//   ledges  { ledges, keepOut, scrolled?, prompt? }      ledges null: /cat off in that window
+//   focus   { focused }          waiting { waiting }
+//   senses  { snapshot }         the sense hub's snapshot
+//   moment  { moment }           one moment the sense hub drained
+//   pointer { action, x, y }     pet | hold | drop | bat | spot, desktop px
+//   command { name, arg }        pet, play, treat, name, nap, wake, come
+// Keeper to views: cat, trace and status (see keeper.js).
+
+import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+
+export const PROTOCOL = 1;
+const MAX_LINE = 64 * 1024;
+
+// The socket every session of this user meets on: an abstract socket on Linux (gone with its
+// process, so never stale), a file under $XDG_RUNTIME_DIR elsewhere, or null.
+export function socketPath(env = process.env, { platform = process.platform, uid = process.getuid?.() } = {}) {
+  if (platform === "linux" && Number.isInteger(uid)) return `\0meowcode-cat-v${PROTOCOL}-${uid}`;
+  if (env.XDG_RUNTIME_DIR) return path.join(env.XDG_RUNTIME_DIR, "meowcode", `cat-v${PROTOCOL}.sock`);
+  return null;
+}
+
+export const encode = (msg) => `${JSON.stringify(msg)}\n`;
+
+// A socket's "data" handler: whole lines to onMsg as objects. A line over 64 KiB, one that isn't
+// JSON and one that isn't an object are dropped.
+export function lines(onMsg) {
+  const decoder = new StringDecoder("utf8");
+  let buf = "";
+  let skipping = false; // inside a line already too long: dropped up to its newline
+  return (chunk) => {
+    buf += typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (skipping) {
+        skipping = false;
+        continue;
+      }
+      if (Buffer.byteLength(line) > MAX_LINE) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg && typeof msg === "object" && !Array.isArray(msg)) onMsg(msg);
+    }
+    if (Buffer.byteLength(buf) > MAX_LINE) {
+      buf = "";
+      skipping = true;
+    }
+  };
+}
