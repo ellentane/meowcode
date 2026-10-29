@@ -6,9 +6,12 @@
 // the gather frame, then scratches a wall or stands. Reversing while moving skids and turns
 // through the two south frames before setting off the other way. The phases are still, antic,
 // run, skid, scratch, turn and air. Pure: stepGait returns a new gait and moves nothing itself;
-// the body integrates the ground speed it is given. `left` is the distance to the mark in the
-// walk's direction and must keep being supplied through the skid for the scratch to fire; a cat
-// at its mark stays still while walk is held toward it.
+// the body integrates the ground speed it is given. `left` is the distance to the mark measured
+// along `walk`: positive while the mark is ahead that way, negative once it is behind, null with
+// no mark (callers pass (markX - x) * walk; while walk is 0 it is measured along the way the cat
+// was going). It must keep being supplied through the skid for the scratch to fire. A cat at its
+// mark stays still while walk is held toward the mark; walking the other way sets off.
+
 
 export const RUN_PX = 70; // px/s at scale 2
 export const WALK_PX = 35;
@@ -57,7 +60,7 @@ export function stepGait(prev, dt, { walk, run, left, wall, grounded, vy, x }) {
   }
   if (g.phase === "still") {
     // at the mark and still walking into it: stay put rather than set off to skid again
-    if (walk === 0 || (left != null && left <= 0.01)) return out(0);
+    if (walk === 0 || (walk === g.dir && left != null && left <= 0.01)) return out(0);
     Object.assign(g, { phase: "antic", t: 0, dir: walk });
   }
 

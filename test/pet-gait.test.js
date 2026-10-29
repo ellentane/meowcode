@@ -224,12 +224,39 @@ suite("the mark", () => {
       expect(c.trace.filter((s) => s.dust.length)).toHaveLength(2);
     }
   });
-  test("walking away from the mark sets off again", () => {
-    const c = cat();
-    for (let i = 0; i < 60 * 6; i++) c.drive(1 / 60, { walk: 1, left: 300 - c.x });
-    expect(c.g.phase).toBe("still");
-    c.drive(1 / 60, { walk: -1, left: 200 });
-    expect(c.g.phase).toBe("antic");
+  describe("at an east mark", () => {
+    const mark = 300;
+    // the cat has run to the mark, skidded past it and stopped
+    const stopped = () => {
+      const c = cat();
+      let skidding = false;
+      for (let i = 0; i < 60 * 8 && !(skidding && c.g.phase === "still"); i++) {
+        c.drive(1 / 60, { walk: skidding ? 0 : 1, left: mark - c.x });
+        if (c.g.phase === "skid") skidding = true;
+      }
+      expect(c.g.phase).toBe("still");
+      expect(c.x).toBeGreaterThan(mark);
+      return c;
+    };
+    test("walk held toward it keeps the cat still, with no dust", () => {
+      const c = stopped(), at = c.x, from = c.trace.length;
+      for (let i = 0; i < 120; i++) c.drive(1 / 60, { walk: 1, left: (mark - c.x) * 1 });
+      expect(new Set(c.trace.slice(from).map((s) => s.phase))).toEqual(new Set(["still"]));
+      expect(c.trace.slice(from).some((s) => s.dust.length)).toBe(false);
+      expect(c.x).toBe(at);
+    });
+    test("walk held away from it sets off the other way", () => {
+      // the mark is 1.7 px ahead going west, or there is none; a stale left of -1.7 makes no difference
+      for (const left of [1.7, null, -1.7]) {
+        const c = stopped();
+        const r = c.drive(1 / 60, { walk: -1, left });
+        expect([r.name, r.g.phase, r.g.dir]).toEqual(["W2", "antic", -1]);
+        const x = c.x;
+        for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: -1, left: null });
+        expect(c.g.phase).toBe("run");
+        expect(c.x).toBeLessThan(x - 10);
+      }
+    });
   });
   test("letting go in the open skids and stands, wall or not", () => {
     const c = cat();
