@@ -1,0 +1,277 @@
+// The cat's gait (meow-pet/gait.js): the neko's run, from the brain's wish to walk to a ground speed
+// and a frame. Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+// the tree under test: the generated src/ by default, or the one verify just built
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const present = fs.existsSync(`${SRC}/meow-pet/gait.js`);
+const suite = present ? describe : describe.skip;
+const { RUN_PX, WALK_PX, newGait, stepGait } = present ? await import(`${SRC}/meow-pet/gait.js`) : {};
+
+const open = { walk: 0, run: true, left: null, wall: false, grounded: true, vy: 0 };
+
+// A body that does what the gait says: drive() steps the gait and moves x by its ground speed.
+function cat(x = 100) {
+  const c = { g: newGait(), x, trace: [] };
+  c.drive = (dt, input) => {
+    const r = stepGait(c.g, dt, { ...open, ...input, x: c.x });
+    c.g = r.g;
+    if (r.vx !== null) c.x += r.vx * dt;
+    c.trace.push({ ...r, x: c.x, phase: r.g.phase });
+    return r;
+  };
+  return c;
+}
+const collapse = (list) => list.filter((v, i) => i === 0 || v !== list[i - 1]);
+
+suite("newGait", () => {
+  test("starts still, facing east", () => {
+    expect(newGait()).toEqual({ phase: "still", t: 0, step: 0, dir: 1, x0: 0, v: 0, v0: 0, kicked: false });
+    expect([RUN_PX, WALK_PX]).toEqual([70, 35]);
+  });
+  test("returns a new gait and leaves the one it was given alone", () => {
+    const g = newGait();
+    const r = stepGait(g, 1 / 60, { ...open, walk: 1, x: 0 });
+    expect(g).toEqual(newGait());
+    expect(r.g).not.toBe(g);
+  });
+  test("a still cat has nothing to say and does not move", () => {
+    const r = stepGait(newGait(), 1 / 60, { ...open, x: 0 });
+    expect([r.name, r.vx, r.rise, r.dust]).toEqual([null, 0, 0, []]);
+  });
+});
+
+suite("setting off", () => {
+  test("sets off with a held gather", () => {
+    const c = cat();
+    for (let i = 0; i < 8; i++) {
+      const r = c.drive(1 / 60, { walk: 1 });
+      expect([r.name, r.vx, r.g.phase]).toEqual(["E2", 0, "antic"]);
+    }
+    expect(c.drive(1 / 60, { walk: 1 }).g.phase).toBe("run");
+    expect(c.drive(1 / 60, { walk: 1 }).vx).toBeGreaterThan(0);
+  });
+  test("going west gathers on W2", () => {
+    const c = cat();
+    expect(c.drive(1 / 60, { walk: -1 }).name).toBe("W2");
+  });
+  test("letting go during the gather stands still", () => {
+    const c = cat();
+    c.drive(1 / 60, { walk: 1 });
+    expect(c.drive(1 / 60, { walk: 0 }).g.phase).toBe("still");
+  });
+});
+
+suite("the run", () => {
+  // at 240 steps a second a frame switch is placed to within 0.3 px
+  const runFor = (seconds, input) => {
+    const c = cat();
+    for (let i = 0; i < seconds * 240; i++) c.drive(1 / 240, input);
+    return c;
+  };
+  test("the run holds flight 11 px and gather 8", () => {
+    const c = runFor(3, { walk: 1 });
+    const run = c.trace.filter((s) => s.phase === "run");
+    const segments = [];
+    for (const s of run) {
+      const last = segments[segments.length - 1];
+      if (last?.name === s.name) last.to = s.x;
+      else segments.push({ name: s.name, from: s.x, to: s.x });
+    }
+    // the first segment starts part way into a flight and the speed is still easing in
+    const steady = segments.slice(4, -1).map((s) => ({ name: s.name, px: s.to - s.from }));
+    expect(steady.length).toBeGreaterThan(10);
+    expect(collapse(steady.map((s) => s.name)).length).toBe(steady.length);
+    for (const s of steady) expect(Math.abs(s.px - (s.name === "E1" ? 11 : 8))).toBeLessThan(0.6);
+    expect(new Set(steady.map((s) => s.name))).toEqual(new Set(["E1", "E2"]));
+  });
+  test("rise is S on flight, 0 on gather", () => {
+    const c = runFor(1, { walk: 1 });
+    const run = c.trace.filter((s) => s.phase === "run");
+    expect(run.filter((s) => s.name === "E1").every((s) => s.rise === 2)).toBe(true);
+    expect(run.filter((s) => s.name === "E2").every((s) => s.rise === 0)).toBe(true);
+    expect(new Set(run.map((s) => s.rise))).toEqual(new Set([0, 2]));
+  });
+  test("eases in over 0.2 s and tops out at 70 px/s", () => {
+    const c = runFor(1, { walk: 1 });
+    const speeds = c.trace.filter((s) => s.phase === "run").map((s) => s.vx);
+    expect(speeds[0]).toBeLessThan(5);
+    expect(Math.max(...speeds)).toBeCloseTo(70, 5);
+  });
+  test("walk is the same two frames at a slower cadence", () => {
+    const c = runFor(2, { walk: 1, run: false });
+    const moving = c.trace.filter((s) => s.vx > 0);
+    expect(Math.max(...moving.map((s) => s.vx))).toBeCloseTo(35, 5);
+    expect(new Set(moving.map((s) => s.name))).toEqual(new Set(["E1", "E2"]));
+  });
+  test("running west mirrors the frames", () => {
+    const c = runFor(1, { walk: -1 });
+    expect(new Set(c.trace.map((s) => s.name))).toEqual(new Set(["W1", "W2"]));
+    expect(c.x).toBeLessThan(100);
+  });
+});
+
+suite("the mark", () => {
+  // runs at a mark `dist` px ahead of x = 100, letting go of walk once the gait starts to skid
+  function toMark(dist, { wall = false, dt = 1 / 60, seconds = 8 } = {}) {
+    const c = cat();
+    const mark = 100 + dist;
+    let skidding = false;
+    for (let i = 0; i < seconds / dt; i++) {
+      c.drive(dt, { walk: skidding ? 0 : 1, left: mark - c.x, wall });
+      if (c.g.phase === "skid") skidding = true;
+    }
+    return { c, mark };
+  }
+  test("brakes evenly and skids about a sprite pixel", () => {
+    const c = cat();
+    const mark = 300;
+    let atMark = null;
+    for (let i = 0; i < 60 * 8 && !atMark; i++) {
+      c.drive(1 / 60, { walk: 1, left: mark - c.x });
+      if (c.g.phase === "skid") atMark = { v0: c.g.v0, x: c.x };
+    }
+    expect(atMark).not.toBeNull();
+    expect(Math.abs(atMark.x - mark)).toBeLessThan(0.02);
+    expect(Math.abs(atMark.v0 - 37.5)).toBeLessThan(1);
+    let end = atMark.x;
+    while (c.g.phase === "skid") { c.drive(1 / 60, { walk: 0, left: mark - c.x }); end = c.x; }
+    expect(Math.abs(end - atMark.x - 1.7)).toBeLessThan(0.3);
+  });
+  test("the skid is on the gather frame and stops in 0.16 s", () => {
+    const c = cat();
+    let skid = [];
+    for (let i = 0; i < 60 * 8; i++) {
+      const r = c.drive(1 / 60, { walk: 1, left: 300 - c.x });
+      if (c.trace.length > 1 && c.trace[c.trace.length - 2].phase === "skid") skid.push(r);
+      if (skid.length && r.g.phase !== "skid") break;
+    }
+    expect(skid.every((r) => r.name === "E2")).toBe(true);
+    expect(skid[skid.length - 1].vx).toBe(0);
+    expect(skid.length * (1 / 60)).toBeCloseTo(0.16, 1);
+  });
+  test("scratches a wall then stands", () => {
+    const { c } = toMark(200, { wall: true });
+    expect(collapse(c.trace.map((s) => s.phase))).toEqual(["antic", "run", "skid", "scratch", "still"]);
+    const scratch = c.trace.filter((s, i) => s.name?.startsWith("wall") && i > 0);
+    const names = collapse(scratch.map((s) => s.name));
+    expect(names.slice(0, 4)).toEqual(["wallE1", "wallE2", "wallE1", "wallE2"]);
+    expect(scratch.length / 60).toBeCloseTo(0.5, 1);
+    expect(scratch.every((s) => s.vx === 0)).toBe(true);
+  });
+  test("scratches the west wall with the west frames", () => {
+    const c = cat(400);
+    let skidding = false;
+    for (let i = 0; i < 60 * 8; i++) {
+      c.drive(1 / 60, { walk: skidding ? 0 : -1, left: c.x - 200, wall: true });
+      if (c.g.phase === "skid") skidding = true;
+    }
+    expect(c.trace.some((s) => s.name === "wallW1")).toBe(true);
+    expect(c.trace.some((s) => s.name === "wallE1")).toBe(false);
+  });
+  test("without a wall it goes straight to still", () => {
+    const { c } = toMark(200);
+    expect(collapse(c.trace.map((s) => s.phase))).toEqual(["antic", "run", "skid", "still"]);
+  });
+  test("letting go in the open skids and stands, wall or not", () => {
+    const c = cat();
+    for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 1, left: 5000 - c.x, wall: true });
+    for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 0, left: 5000 - c.x, wall: true });
+    expect(collapse(c.trace.slice(60).map((s) => s.phase))).toEqual(["skid", "still"]);
+  });
+});
+
+suite("turning", () => {
+  test("turns through SE1 and SW1", () => {
+    const c = cat();
+    for (let i = 0; i < 90; i++) c.drive(1 / 60, { walk: 1 });
+    expect(c.g.phase).toBe("run");
+    const from = c.trace.length;
+    while (c.trace.length === from || c.g.phase !== "run") c.drive(1 / 60, { walk: -1 });
+    const after = c.trace.slice(from);
+    expect(collapse(after.map((s) => s.name)).slice(0, 4)).toEqual(["E2", "SE1", "SW1", "W2"]);
+    expect(collapse(after.map((s) => s.phase)).slice(0, 4)).toEqual(["skid", "turn", "antic", "run"]);
+    const turn = after.filter((s) => s.name === "SE1" || s.name === "SW1");
+    expect(turn.length / 60).toBeCloseTo(0.24, 1);
+    expect(turn.every((s) => s.vx === 0)).toBe(true);
+    expect(c.g.dir).toBe(-1);
+  });
+  test("turns through SW1 and SE1 the other way", () => {
+    const c = cat();
+    for (let i = 0; i < 90; i++) c.drive(1 / 60, { walk: -1 });
+    const from = c.trace.length;
+    for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 1 });
+    expect(collapse(c.trace.slice(from).map((s) => s.name)).slice(0, 4)).toEqual(["W2", "SW1", "SE1", "E2"]);
+  });
+  test("does not turn for a cat that was standing still", () => {
+    const c = cat();
+    c.g.dir = 1;
+    c.drive(1 / 60, { walk: -1 });
+    expect(c.trace.map((s) => s.name)).toEqual(["W2"]);
+    expect(c.g.dir).toBe(-1);
+  });
+});
+
+suite("in the air", () => {
+  test("airborne picks the diagonal frames", () => {
+    const c = cat();
+    const up = c.drive(1 / 60, { grounded: false, vy: -100 });
+    expect([up.name, up.vx]).toEqual(["NE1", null]);
+    const down = c.drive(1 / 60, { grounded: false, vy: 100 });
+    expect([down.name, down.vx]).toEqual(["SE1", null]);
+    expect(c.drive(1 / 60, { grounded: false, vy: -100, walk: -1 }).name).toBe("NW1");
+    expect(c.drive(1 / 60, { grounded: false, vy: 100, walk: -1 }).name).toBe("SW1");
+  });
+  test("landing goes back to the run while walk is held, else stands", () => {
+    const run = cat();
+    for (let i = 0; i < 60; i++) run.drive(1 / 60, { walk: 1 });
+    for (let i = 0; i < 10; i++) run.drive(1 / 60, { walk: 1, grounded: false, vy: 50 });
+    const landed = run.drive(1 / 60, { walk: 1 });
+    expect(landed.g.phase).toBe("run");
+    expect(landed.vx).toBeGreaterThan(60);
+    const stand = cat();
+    for (let i = 0; i < 60; i++) stand.drive(1 / 60, { walk: 1 });
+    stand.drive(1 / 60, { walk: 1, grounded: false, vy: 50 });
+    expect(stand.drive(1 / 60, { walk: 0 }).g.phase).toBe("still");
+  });
+});
+
+suite("dust", () => {
+  test("dust once off the mark and at the skid", () => {
+    const c = cat();
+    const mark = 300;
+    let skid = false;
+    for (let i = 0; i < 60 * 8 && !(skid && c.g.phase === "still"); i++) {
+      c.drive(1 / 60, { walk: skid ? 0 : 1, left: mark - c.x });
+      if (c.g.phase === "skid") skid = true;
+    }
+    const batches = c.trace.map((s, i) => ({ ...s, i })).filter((s) => s.dust.length);
+    expect(batches).toHaveLength(2);
+    const [kick, brake] = batches;
+    // the first batch comes as soon as the cat is a sprite pixel off its mark, behind its back foot
+    expect(c.trace[kick.i].x - 100).toBeGreaterThanOrEqual(2);
+    expect(c.trace[kick.i - 1].x - 100).toBeLessThan(2);
+    expect(kick.phase).toBe("run");
+    for (const d of kick.dust) expect(d.vx).toBe(-20);
+    expect(kick.dust[1].x).toBeCloseTo(kick.x + 14, 6);
+    // the second is under the skid, thrown forward from the front foot
+    expect(brake.phase).toBe("skid");
+    for (const d of brake.dust) expect(d.vx).toBe(20);
+    expect(brake.dust[1].x).toBeCloseTo(brake.x + 52, 6);
+    expect(Math.abs(brake.x - mark)).toBeLessThan(0.02);
+  });
+  test("running west throws the dust east, from the cat's back", () => {
+    const c = cat();
+    let r;
+    for (let i = 0; i < 60 && !r?.dust.length; i++) r = c.drive(1 / 60, { walk: -1 });
+    expect(r.dust.every((d) => d.vx === 20)).toBe(true);
+    expect(r.dust[1].x).toBeCloseTo(c.x + 50, 6);
+  });
+  test("a batch is three pixels on two heights above the foot line", () => {
+    const c = cat();
+    let batch = [];
+    for (let i = 0; i < 60 && !batch.length; i++) batch = c.drive(1 / 60, { walk: 1 }).dust;
+    expect(batch.map((d) => d.y)).toEqual([0, -2, 0]);
+    expect(batch.map((d) => d.x - batch[1].x)).toEqual([-4, 0, 4]);
+  });
+});
