@@ -240,20 +240,24 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     leave(t, old, null, to);
     place(worldFor(all, to, to.bottom));
     const side = old ? (old.x0 + old.x1 < to.x0 + to.x1 ? "left" : "right") : null;
-    brain = enter(brain, { side });
+    // the dust settles where it was (enter clears it) and the yarn stays behind
+    brain = { ...enter(brain, { side }), yarn: null };
   }
 
   // The body walked out of `room` by `side`: it goes on in the neighbour there, where it is on
-  // the desktop.
+  // the desktop, and so does the dust it kicked up. The yarn comes along if it is over there too
+  // (the brain keeps a yarn inside its room); else it stays behind.
   function cross(t, all, room, side) {
     const { exited, ...body } = brain.body;
     brain = { ...brain, body };
     const to = all.find((r) => r.id === exitIds[side]);
     if (!to) return room;
     leave(t, room, side, to);
-    const p = toLocal(to, toDesktop(room, body));
-    brain = { ...brain, body: { ...body, ...p } };
-    place(worldFor(all, to, p.y + to.top));
+    const moved = (q) => ({ ...q, ...toLocal(to, toDesktop(room, q)) });
+    const yarn = brain.yarn && moved(brain.yarn);
+    const kept = yarn && yarn.x >= 0 && yarn.x <= to.x1 - to.x0 ? yarn : null;
+    brain = { ...brain, body: moved(body), dust: (brain.dust ?? []).map(moved), yarn: kept };
+    place(worldFor(all, to, brain.body.y + to.top));
     return to;
   }
 

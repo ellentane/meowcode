@@ -202,6 +202,61 @@ suite("the keeper", () => {
     expect(b.last("cat").room).toBe("b");
   });
 
+  test("Final review M4: walking across, the dust stays where it is on the desktop and the yarn stays behind", async () => {
+    const clock = fakeTime();
+    // runs right, having rolled the yarn and kicked up dust in A once
+    const player = (state, dt) => {
+      const s = { ...state, body: stepBody(state.body, dt, state.world, { walk: 1, run: true }) };
+      if (!state.played) {
+        s.played = true;
+        s.yarn = { x: 900, y: state.world.height, vx: 0, until: Infinity };
+        s.dust = [{ x: 950, y: state.world.height - 2, vx: 0, ttl: 99 }];
+      }
+      const render = { ...drawn(s), props: s.yarn ? [{ kind: "yarn", x: s.yarn.x, y: s.yarn.y }] : [], dust: s.dust.map(({ x, y }) => ({ x, y })) };
+      return { state: s, behavior: "pace", render };
+    };
+    const k = await keeperOn({ ...clock, step: player, from: { room: "a", x: 1150, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    await windowView(k, "b", winB);
+    clock.advance(500);
+    await until(() => a.last("cat")?.props.length);
+    const before = a.last("cat");
+    expect(before.props).toEqual([{ kind: "yarn", x: gridA.x + 900, y: FLOOR }]);
+    expect(before.dust).toEqual([{ x: gridA.x + 950, y: FLOOR - 2 }]);
+    clock.advance(3000);
+    await until(() => a.last("cat")?.room === "b");
+    clock.advance(100);
+    await sleep(5);
+    const after = a.last("cat");
+    expect(after.room).toBe("b");
+    expect(after.dust).toEqual(before.dust);
+    // not pulled along to B's edge
+    expect(after.props).toEqual([]);
+  });
+
+  test("Final review M4: through the door, the yarn stays behind", async () => {
+    const clock = fakeTime();
+    const player = (state, dt) => {
+      const s = { ...state, body: stepBody(state.body, dt, state.world, { walk: 0 }) };
+      if (!state.played) {
+        s.played = true;
+        s.yarn = { x: 300, y: state.world.height, vx: 0, until: Infinity };
+      }
+      return { state: s, behavior: "sit", render: { ...drawn(s), props: s.yarn ? [{ kind: "yarn", x: s.yarn.x, y: s.yarn.y }] : [] } };
+    };
+    const k = await keeperOn({ ...clock, step: player, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    clock.advance(100);
+    await until(() => a.last("cat")?.props.length);
+    // a window far to the right, out of reach, calls it
+    const f = await windowView(k, "f", { ...winB, address: "0xfar", at: [4000, 51] });
+    f.send({ type: "command", name: "come" });
+    await f.synced();
+    clock.advance(500);
+    await until(() => f.last("cat")?.room === "f");
+    expect(f.last("cat").props).toEqual([]);
+  });
+
   test("the door brings it to a focused room out of reach", async () => {
     const clock = fakeTime();
     const k = await keeperOn({ ...clock, step: faller });
