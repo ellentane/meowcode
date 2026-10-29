@@ -183,6 +183,7 @@ const { logSubagentLaunch, recordSubagentSettled, resetSubagentLog } = logPresen
       recordSubagentSettled("h1", "completed", () => ({})); // settled once only
       expect(snapshot().helpers).toBe(1);
     } finally {
+      emit({ type: "helpers", delta: -99 }); // the hub is shared with later test files
       off();
       if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = before;
     }
