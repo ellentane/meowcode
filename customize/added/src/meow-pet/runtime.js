@@ -12,10 +12,12 @@
 // hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
 //
 // The setting is read every two seconds: off in /config closes the link, on opens it again. A
-// session that may not keep the shared cat (three keeper failures in the last minute, no
-// $XDG_RUNTIME_DIR, no socket) keeps a cat of its own on a private socket. Anything that throws
-// hides the cat for the rest of the session, writes one line to meowcode/cat.log and never reaches
-// the caller; its link closes, so another session takes over the keeper if it ran here.
+// session with nowhere to meet the others (no $XDG_RUNTIME_DIR, no socket) keeps a cat of its own
+// on a private socket. Three keeper failures in a minute stop the cat for the login (keeper.js):
+// every session's link closes at its next beat and none opens one, private or shared, until the cat
+// is turned off and on in /config, which lifts the stop. Anything that throws hides the cat for
+// the rest of the session, writes one line to meowcode/cat.log and never reaches the caller; its
+// link closes, so another session takes over the keeper if it ran here.
 //
 // MEOWCODE_CAT_SCRIPT=<file> (screen captures): JSON lines { at: ms, event } replace the live
 // senses; the cat runs on a private keeper, starts new (seed 1) and saves nothing.
@@ -27,7 +29,7 @@ import { useEffect, useState, useSyncExternalStore } from "../vendor/react/react
 import { defaultHub } from "./senses.js";
 import { newInner, petPath, sanitizeName, sanitizeText } from "./mood.js";
 import { connectCat } from "./view-link.js";
-import { startKeeper as realStartKeeper, keeperAllowed } from "./keeper.js";
+import { startKeeper as realStartKeeper, keeperAllowed, catStopped, clearCatStop } from "./keeper.js";
 import { socketPath } from "./wire.js";
 import { gridOf } from "./world.js";
 import { CAT_W, CAT_H } from "./body.js";
@@ -112,6 +114,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let hidden = false;
   let dead = false;
   let stopped = false;
+  let wasOff = false; // the setting was off at a beat: on again lifts a stop
   let beatCancel = null;
   const startedAt = now();
   const timers = new Set(); // the script's lines
@@ -238,11 +241,13 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
   // ---------------------------------------------------------------- the link
 
+  // a cat of its own: nowhere to meet the others, or a script's capture
+  const alone = Boolean(script) || !shared || !env.XDG_RUNTIME_DIR;
+
   function openLink() {
-    const may = shared && !script && keeperAllowed(env, now);
     let keeperEnv = env;
     let where = shared;
-    if (!may) {
+    if (alone) {
       ownDir ??= fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-cat-"));
       keeperEnv = { ...env, XDG_RUNTIME_DIR: ownDir, ...(script ? { CLAUDE_CONFIG_DIR: ownDir } : {}) };
       where = path.join(ownDir, "cat.sock");
@@ -309,8 +314,17 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   function beat() {
     const t = now();
     mode = readMode();
-    if (mode === "off") closeLink();
-    else if (!link) openLink();
+    if (mode === "off") {
+      closeLink();
+      wasOff = true;
+    } else {
+      if (wasOff) {
+        wasOff = false;
+        if (!alone) clearCatStop(env);
+      }
+      if (!alone && catStopped(env)) closeLink();
+      else if (!link) openLink();
+    }
     if (!away && !focused && t - lastActive >= AWAY_MS) {
       away = true;
       feed({ type: "away", away: true });

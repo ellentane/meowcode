@@ -23,8 +23,11 @@
 // view is focused; a message from a view brings the next tick forward. pet.json is saved every
 // 60 s and on stop(). Anything that throws writes one line to meowcode/cat.log, counts a failure
 // in $XDG_RUNTIME_DIR/meowcode/cat-failures and closes the socket, so another session takes
-// over; keeperAllowed() says no after three failures in a minute, and when failures can't be
-// counted (no $XDG_RUNTIME_DIR: each session keeps its own cat). A view that stops reading (a
+// over. The third failure in a minute also writes $XDG_RUNTIME_DIR/meowcode/cat-stopped: while it
+// is there no session starts or joins a keeper and none shows a cat, until you log out (the
+// runtime dir is a tmpfs) or turn the cat off and on in /config (clearCatStop). keeperAllowed()
+// says no while it is there, after three failures in a minute, and when failures can't be counted
+// (no $XDG_RUNTIME_DIR: each session keeps its own cat). A view that stops reading (a
 // suspended session) is dropped once 256 KiB wait for it; it gets the cat again when it comes back.
 //
 // Keeper to views:
@@ -77,6 +80,18 @@ function realSchedule(fn, ms) {
 }
 
 const failuresFile = (env) => (env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-failures") : null);
+const stopFile = (env) => (env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-stopped") : null);
+
+// Whether three keeper failures stopped the cat for this login.
+export function catStopped(env = process.env) {
+  const file = stopFile(env);
+  return Boolean(file) && fs.existsSync(file);
+}
+
+// Lifts the stop and forgets the failures, so the cat may try again.
+export function clearCatStop(env = process.env) {
+  for (const file of [stopFile(env), failuresFile(env)]) if (file) fs.rmSync(file, { force: true });
+}
 function recentFailures(file, t) {
   try {
     return fs
@@ -89,11 +104,11 @@ function recentFailures(file, t) {
   }
 }
 
-// False after three keeper failures in the last minute, or without a place to count them. `now`
-// is the clock or a time in ms.
+// False while the cat is stopped, after three keeper failures in the last minute, or without a
+// place to count them. `now` is the clock or a time in ms.
 export function keeperAllowed(env = process.env, now = Date.now) {
   const file = failuresFile(env);
-  if (!file) return false;
+  if (!file || catStopped(env)) return false;
   return recentFailures(file, typeof now === "function" ? now() : now).length < FAILS;
 }
 
@@ -509,7 +524,9 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
       if (failures) {
         const t = now();
         privateDir(path.dirname(failures));
-        fs.writeFileSync(failures, [...recentFailures(failures, t), t].map((at) => `${at}\n`).join(""));
+        const recent = [...recentFailures(failures, t), t];
+        fs.writeFileSync(failures, recent.map((at) => `${at}\n`).join(""));
+        if (recent.length >= FAILS) fs.writeFileSync(stopFile(env), `${t}\n`);
       }
     } catch {}
     try {

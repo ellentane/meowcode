@@ -303,6 +303,55 @@ suite("startCat", () => {
     await until(() => a.rt.render());
   });
 
+  test("Final review I5: three keeper failures stop every session's cat, nothing private starts, and /config off and on lifts it", async () => {
+    const env = envFor();
+    const socket = path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-v1.sock");
+    const clock = fakeTime();
+    const cfg = { meowCat: "lively" };
+    let broken = true;
+    let steps = 0;
+    const step = (state, dt, senses, random) => {
+      steps++;
+      if (broken) throw new Error("a broken brain");
+      return faller(state, dt, senses, random);
+    };
+    const common = { env, socket, step, config: () => cfg, now: clock.now, schedule: clock.schedule };
+    const a = session(common);
+    const b = session(common);
+    b.hub.feed({ type: "focus", focused: false });
+    // each keeper fails at its first tick and another session takes over, three times
+    for (let i = 0; i < 60 && steps < 3; i++) await clock.pass(100, 50);
+    await clock.pass(3000);
+    expect(steps).toBe(3);
+    expect(fs.existsSync(path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-stopped"))).toBe(true);
+    // no keeper of any kind runs any more, shared or private, and no window shows a cat
+    await clock.pass(5000);
+    expect(steps).toBe(3);
+    expect(a.rt.render()).toBe(null);
+    expect(b.rt.render()).toBe(null);
+    const answers = await new Promise((r) => {
+      const s = net.createConnection(socket);
+      s.once("connect", () => (s.destroy(), r(true)));
+      s.once("error", () => r(false));
+    });
+    expect(answers).toBe(false);
+    // a new session doesn't start one either
+    const c = session(common);
+    await clock.pass(3000);
+    expect(steps).toBe(3);
+    expect(c.rt.render()).toBe(null);
+    // off and on in /config: the stop is lifted and the cat comes back
+    broken = false;
+    cfg.meowCat = "off";
+    await clock.pass(2100);
+    cfg.meowCat = "lively";
+    await clock.pass(2100);
+    expect(fs.existsSync(path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-stopped"))).toBe(false);
+    for (let i = 0; i < 40 && !a.rt.render(); i++) await clock.pass(100, 50);
+    expect(a.rt.render()).not.toBe(null);
+    expect(steps).toBeGreaterThan(3);
+  }, 30_000);
+
   test("with no runtime dir each session keeps its own cat", async () => {
     const socket = uniqueName();
     const env = { CLAUDE_CONFIG_DIR: tmp("meow-cfg-"), HOME: "/nonexistent" };

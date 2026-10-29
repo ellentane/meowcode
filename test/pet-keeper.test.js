@@ -12,7 +12,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/keeper.js`) && fs.existsSync(`${SRC}/meow-pet/wire.js`);
 const suite = present ? describe : describe.skip;
-const { startKeeper, keeperAllowed } = present ? await import(`${SRC}/meow-pet/keeper.js`) : {};
+const { startKeeper, keeperAllowed, catStopped, clearCatStop } = present ? await import(`${SRC}/meow-pet/keeper.js`) : {};
 const { PROTOCOL, socketPath, encode, lines } = present ? await import(`${SRC}/meow-pet/wire.js`) : {};
 const { gridOf } = present ? await import(`${SRC}/meow-pet/world.js`) : {};
 const { stepBody } = present ? await import(`${SRC}/meow-pet/body.js`) : {};
@@ -485,7 +485,13 @@ suite("the keeper", () => {
     expect(fs.readFileSync(path.join(env.XDG_RUNTIME_DIR, "meowcode", "cat-failures"), "utf8").trim().split("\n")).toHaveLength(3);
     expect(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "cat.log"), "utf8")).toContain("a broken brain");
     expect(fs.existsSync(path.join(env.CLAUDE_CONFIG_DIR, "meowcode", "pet.json"))).toBe(true); // saved on the way down
+    // Final review I5: the third failure stops the cat for the login, a minute later too
+    expect(catStopped(env)).toBe(true);
+    expect(fs.statSync(path.join(env.XDG_RUNTIME_DIR, "meowcode")).mode & 0o777).toBe(0o700);
     clock.advance(60_000);
+    expect(keeperAllowed(env, clock.now)).toBe(false);
+    clearCatStop(env);
+    expect(catStopped(env)).toBe(false);
     expect(keeperAllowed(env, clock.now)).toBe(true);
     // without $XDG_RUNTIME_DIR failures can't be counted: no keeper
     expect(keeperAllowed({ CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR }, clock.now)).toBe(false);
