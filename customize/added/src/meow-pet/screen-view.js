@@ -21,6 +21,8 @@
 // carries it and lets it drop); a click on the yarn knocks it along; a click on blank space is a
 // spot it pounces on. Clicks on text are left to the renderer (selection). The kitty cat is hit
 // where its frame has a pixel under the cell's centre, the text cat anywhere in its cells' box.
+// Only the window whose room holds the cat answers for it: a neighbour drawing its part of a
+// crossing cat leaves the pointer alone.
 
 // The renderer imports this file, so it imports nothing heavy: the view hands it the runtime
 // (setScreenRuntime) and the sprites and colours (setCatLook).
@@ -358,8 +360,12 @@ export function catOverlay() {
   return written.length > 0;
 }
 
+// whether the cat is in this window's room (a runtime without the question: it is)
+const holding = (rt) => rt.holding?.() !== false;
+
 // The kitty cat under cell (col, row): its frame has a pixel under the cell's centre.
 function onKittyCat(col, row) {
+  if (!holding(runtime)) return false;
   const cat = runtime.render();
   const grid = runtime.grid();
   if (!cat || !grid) return false;
@@ -372,6 +378,7 @@ function onKittyCat(col, row) {
 // The kitty yarn under cell (col, row): the cell's centre is in its picture (resting on the line
 // its y names), give or take a cell to each side (as the text yarn).
 function onKittyYarn(col, row) {
+  if (!holding(runtime)) return false;
   const yarn = runtime.render()?.props?.find((p) => p.kind === "yarn");
   const grid = runtime.grid();
   if (!yarn || !grid) return false;
@@ -382,7 +389,7 @@ function onKittyYarn(col, row) {
 }
 
 // the text cat's cells are frame rows
-const onCat = (col, row) => (kitty ? onKittyCat(col, row) : hitTest(written, col, row - top));
+const onCat = (col, row) => (kitty ? onKittyCat(col, row) : holding(runtime) && hitTest(written, col, row - top));
 
 // The pointer, from the renderer's handlers (patch 71), at a cell of the frame. True when the cat
 // took the event.
@@ -419,7 +426,7 @@ export function catClick(col, frameRow, isBlank) {
     const rt = runtime;
     if (off || !rt) return null;
     const row = frameRow + top;
-    const kind = kitty ? (onKittyCat(col, row) ? "cat" : onKittyYarn(col, row) ? "yarn" : isBlank ? "spot" : null) : catClickKind(written, col, frameRow, isBlank);
+    const kind = kitty ? (onKittyCat(col, row) ? "cat" : onKittyYarn(col, row) ? "yarn" : isBlank ? "spot" : null) : holding(rt) ? catClickKind(written, col, frameRow, isBlank) : isBlank ? "spot" : null;
     if (kind === "yarn") rt.interact("bat");
     else if (kind === "spot") rt.interact("spot", { x: col, y: row });
     else if (kind === "cat") rt.interact("pet");

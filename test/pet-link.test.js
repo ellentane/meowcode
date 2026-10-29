@@ -19,6 +19,8 @@ const { PROTOCOL, socketPath } = present ? await import(`${SRC}/meow-pet/wire.js
 const { createSenseHub } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
 const { gridOf } = present ? await import(`${SRC}/meow-pet/world.js`) : {};
 const { stepBody } = present ? await import(`${SRC}/meow-pet/body.js`) : {};
+const { createKittyView } = present ? await import(`${SRC}/meow-pet/kitty-view.js`) : {};
+const { palette, place } = present ? await import(`${SRC}/meow-pet/neko.js`) : {};
 
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/hypr-clients-two-kitty.json", import.meta.url), "utf8"));
 const [winA, winB] = fixture;
@@ -99,6 +101,32 @@ function show(v, client, { focused = false, ledges = [] } = {}) {
   v.l.send("ledges", { ledges, keepOut: [] });
   v.l.send("focus", { focused });
 }
+
+function fakeTime(start = 1_800_000_000_000) {
+  let now = start;
+  const timers = [];
+  const schedule = (fn, ms) => {
+    const t = { at: now + ms, fn, live: true };
+    timers.push(t);
+    return () => {
+      t.live = false;
+    };
+  };
+  const advance = (ms) => {
+    const end = now + ms;
+    for (;;) {
+      const due = timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      due.live = false;
+      now = due.at;
+      due.fn();
+    }
+    now = end;
+  };
+  return { now: () => now, schedule, advance };
+}
+// Hyprland as a session sees it: its own window, and no monitors (scale 1, shown)
+const hyprOf = (client) => ({ window: () => client, monitors: () => [] });
 
 suite("the link", () => {
   test("the first session keeps, the next connects", async () => {
@@ -214,6 +242,56 @@ suite("the link", () => {
     hub.feed({ type: "tool", phase: "start", name: "Bash" });
     await until(() => heard.some((m) => m.type === "tool"));
     expect(heard.filter((m) => m.type === "tool")).toEqual([{ type: "tool", phase: "start", name: "Bash" }]);
+  });
+
+  test("Final review I3: while the cat crosses, both windows draw it, each its own slice, and only its room answers the pointer", async () => {
+    const env = envFor();
+    const name = uniqueName();
+    const clock = fakeTime();
+    const common = { env, interactive: true, config: {}, socket: name, now: clock.now, schedule: clock.schedule, seed: 1, step: runner };
+    const a = startCat({ ...common, hub: createSenseHub(), hypr: hyprOf(winA) });
+    runtimes.push(a);
+    a.setScreen({ columns: 126, rows: 77, renderer: "fullscreen", reducedMotion: false, cell: CELL });
+    a.setLedges({ ledges: [], keepOut: [] });
+    const hubB = createSenseHub();
+    const b = startCat({ ...common, hub: hubB, hypr: hyprOf(winB) });
+    runtimes.push(b);
+    b.setScreen({ columns: 126, rows: 77, renderer: "fullscreen", reducedMotion: false, cell: CELL });
+    b.setLedges({ ledges: [], keepOut: [] });
+    hubB.feed({ type: "focus", focused: false });
+    const right = a.grid().x + a.grid().cols * CELL.w; // A's grid ends here; B's starts 19 px on
+    let both = null;
+    for (let i = 0; i < 400 && !both; i++) {
+      clock.advance(50);
+      await sleep(3);
+      const [ca, cb] = [a.render(), b.render()];
+      if (ca && cb && ca.x < right && ca.x + 64 > b.grid().x) both = ca;
+      // before it reaches B, only A draws it
+      if (ca && ca.x + 64 <= b.grid().x) expect(cb).toBe(null);
+    }
+    expect(both).not.toBe(null);
+    expect(b.render()).toEqual(both);
+    // one of the two holds it; the other only draws its part
+    expect([a.holding(), b.holding()].filter(Boolean)).toHaveLength(1);
+    for (const rt of [a, b]) expect(rt.holding()).toBe(rt.status().holding);
+    // the window that only draws it doesn't pet it
+    expect((b.holding() ? a : b).interact("pet")).toBe(false);
+    const pal = palette({ meow_body: "rgb(226,112,214)", subtle: "rgb(120,106,140)" });
+    const crop = (rt) => {
+      let next = 1;
+      const view = createKittyView({ images: { allocate: () => next++, transmit: () => true, free() {} } });
+      view.setPalette(pal);
+      const out = view.draw({ cat: both, grid: rt.grid(), pos: (c, r) => `\x1b[${r + 1};${c + 1}H` });
+      const keys = /\x1b_Ga=p,i=\d+,p=1,([^\x1b]*)\x1b\\/.exec(out)?.[1];
+      return keys && Object.fromEntries(keys.split(",").map((kv) => kv.split("=")).map(([k, v]) => [k, Number(v)]));
+    };
+    const [inA, inB] = [crop(a), crop(b)];
+    // A keeps the left part of the picture, B the right, and neither more than the cat's width
+    const left = place(both.name, both.x, both.y, both.rise).x;
+    expect(inA).toMatchObject({ x: 0, w: right - left });
+    expect(inB).toMatchObject({ x: b.grid().x - left });
+    expect(inB.x + inB.w).toBe(64);
+    expect(inA.w + inB.w).toBeLessThan(64); // the gap between the windows shows neither
   });
 
   test("a view that throws hides only its own cat", async () => {

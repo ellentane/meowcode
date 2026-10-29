@@ -80,8 +80,14 @@ function fakeRuntime(grid = GRID) {
   const subs = new Set();
   let cat = null;
   let trace = null;
+  let holds = true;
   return {
     told,
+    // false: the cat is drawn here while it crosses from a neighbour, whose room holds it
+    holdIt(v) {
+      holds = v;
+    },
+    holding: () => holds,
     show(next) {
       cat = next;
       for (const fn of subs) fn();
@@ -646,6 +652,39 @@ suite("the mouse", () => {
     expect(catPointer("down", ...on[0])).toBe(true);
     expect(catPointer("up", ...on[0])).toBe(true);
     expect(rt.told.interact.at(-1)).toEqual(["pet", { x: on[0][0], y: on[0][1] }]);
+    setScreenRuntime(null);
+  });
+});
+
+suite("a crossing cat in the neighbour's window", () => {
+  test("Final review I3: the window that only draws the cat doesn't pick it up, pet it or bat its yarn", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const cat = catAt(10, 8, { props: [{ kind: "yarn", x: GRID.x + 200, y: GRID.y + 180 }] });
+    rt.show(cat);
+    rt.holdIt(false);
+    catOutput({ alt: true, pos, images: fakeImages(), kitty: true });
+    const at = place(cat.name, cat.x, cat.y, cat.rise);
+    const on = [Math.floor((at.x + 32 - GRID.x) / 10), Math.floor((at.y + 40 - GRID.y) / 20)];
+    expect(catPointer("down", ...on)).toBe(false);
+    expect(catClick(...on, true)).toBe("spot");
+    expect(catClick(20, 8, true)).toBe("spot");
+    expect(rt.told.interact.map((x) => x[0])).toEqual(["spot", "spot"]);
+    // the text cat too
+    catOutput({ alt: true, pos, images: fakeImages(), kitty: false });
+    const f = frameFrom(["", "", "", "", "", "", "", "", "", "", "", ""]);
+    draw(f, stylePool());
+    const drawn = f.text().findIndex((r) => r.trim());
+    expect(drawn).toBeGreaterThanOrEqual(0);
+    const col = [...f.text()[drawn]].findIndex((ch) => ch.trim());
+    expect(catPointer("down", col, drawn)).toBe(false);
+    expect(catClick(col, drawn, false)).toBe(null);
+    rt.holdIt(true);
+    expect(catPointer("down", col, drawn)).toBe(true);
+    catPointer("up", col, drawn);
+    rt.show(null);
+    draw(f, stylePool());
     setScreenRuntime(null);
   });
 });

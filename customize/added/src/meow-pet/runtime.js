@@ -1,7 +1,9 @@
 // The session's side of the cat: a view of the one cat every Meowcode window shares. It links to
 // the keeper over the socket (view-link.js; the first session to bind runs the keeper in-process),
 // tells it about this window and what the session senses, and keeps what the keeper sends that
-// concerns this window, for the views to draw. Created lazily by the first view that mounts (never
+// concerns this window, for the views to draw: the cat whenever its box is over this window's grid
+// (while it crosses into a neighbour, each window draws its own part), but the pointer and /cat's
+// pet, play, treat, nap and wake only where it is. Created lazily by the first view that mounts (never
 // at import), only in interactive sessions with the cat on.
 //
 // What it tells the keeper: who it is (hello), where its window is on the desktop (window: from
@@ -28,6 +30,7 @@ import { connectCat } from "./view-link.js";
 import { startKeeper as realStartKeeper, keeperAllowed } from "./keeper.js";
 import { socketPath } from "./wire.js";
 import { gridOf } from "./world.js";
+import { CAT_W, CAT_H } from "./body.js";
 import { hyprAvailable, liveHypr, cellSize } from "./hypr.js";
 import { catMode, readCatMode } from "./settings.js";
 
@@ -165,7 +168,9 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     };
 
   const here = () => (cat?.room ?? lastStatus?.room?.id) === id;
-  const mine = () => (dead || hidden || stopped || !cat || cat.room !== id ? null : cat);
+  // the cat's box (x the left, y the foot line) over this window's grid, in desktop px
+  const over = (c, g) => Boolean(g) && c.x < g.x + g.cols * g.cell.w && c.x + CAT_W > g.x && c.y - CAT_H < g.y + g.rows * g.cell.h && c.y > g.y;
+  const mine = () => (dead || hidden || stopped || !cat || (cat.room !== id && !over(cat, win?.grid)) ? null : cat);
 
   // ---------------------------------------------------------------- what the keeper hears
 
@@ -367,8 +372,10 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     // prompt: { col } where the prompt's cursor is; floor: the first row under the frame, in the
     // default renderer
     setLedges: guard(setLedges),
-    // the keeper's cat message (desktop px) while the cat is in this window, else null
+    // the keeper's cat message (desktop px) while its box is over this window, else null
     render: () => mine(),
+    // whether the cat is in this window's room: what the pointer may touch
+    holding: () => Boolean(mine()) && cat.room === id,
     // paw prints in the window the cat left: { room, side, at, title, name } for a minute, else null
     traces: () => {
       if (trace && (now() - trace.at >= TRACE_MS || here())) trace = null;
