@@ -6,11 +6,14 @@
 // side by side the cat can hop across when the other side is within reach (neighbors). A brain
 // works in one room at a time, in that room's own pixels (localWorld).
 //
-// Desktop pixels are physical pixels: Hyprland's layout pixels times the monitor's scale.
+// Desktop pixels are physical pixels: Hyprland's layout pixels times the monitor's scale. At a
+// fractional scale gridOf and the platforms' y values can be fractional; drawing snaps to whole
+// pixels.
 
 const GAP = 3; // blank cells that split one run of text from the next
 const CAT = 64; // the cat's height in pixels: how far up it can hop
 const NEAR = 40; // the most two windows' sides may be apart and still be one open side
+const MATCHES = 3; // unique rows that must agree for a scroll
 const STRIP = 32; // the width past a side where the cat lands
 
 // ---------------------------------------------------------------- the frame
@@ -51,13 +54,18 @@ export function scanLedges(screen, { keepOut = [], minCols } = {}) {
 }
 
 // How far the frame's rows moved up between two frames, from their per-row fingerprints: the
-// smallest n (up to half the height) for which most rows of `next` are rows of `prev` n lower, or 0.
+// smallest n (up to half the height) for which at least MATCHES rows of `next` are rows of `prev`
+// n lower, or 0. Only rows whose fingerprint is unique in `prev` count: blank and repeated rows
+// match at any shift, so they say nothing, and a frame that did not move has no shift.
 export function scrollShift(prev, next) {
   const h = next.length;
+  if (prev.length === h && next.every((v, i) => v === prev[i])) return 0;
+  const seen = new Map();
+  for (const v of prev) seen.set(v, (seen.get(v) ?? 0) + 1);
   for (let n = 1; n <= Math.floor(h / 2); n++) {
     let same = 0;
-    for (let i = 0; i < h - n; i++) if (next[i] === prev[i + n]) same++;
-    if (same * 10 >= (h - n) * 6) return n;
+    for (let i = 0; i < h - n; i++) if (next[i] === prev[i + n] && seen.get(prev[i + n]) === 1) same++;
+    if (same >= MATCHES) return n;
   }
   return 0;
 }
@@ -92,19 +100,21 @@ export function surfaceBelow(room, x, y) {
 }
 
 // The rooms the cat can hop to from `room` with its feet at footY: { left, right }, each
-// { id, land } or null. A room is reachable when its near side is within NEAR of this room's,
-// it spans the cat's height, and it has a surface under the first STRIP pixels past the side that
-// is a drop or no more than one cat height up. land is the highest such surface.
+// { id, land } or null. A room is reachable when its near side is no more than NEAR past this
+// room's (a window overlapping the side is not a neighbour), it reaches above the feet and its
+// floor is no more than one cat height above them, and it has a surface under the first STRIP
+// pixels past the side that is a drop or no more than one cat height up. land is the highest
+// such surface.
 export function neighbors(rooms, room, footY) {
   const out = { left: null, right: null };
   const best = { left: Infinity, right: Infinity };
   for (const other of rooms) {
     if (other.id === room.id) continue;
-    if (!(other.top <= footY - 1 && footY - 1 < other.bottom)) continue;
+    if (!(other.top <= footY - 1 && other.bottom >= footY - CAT)) continue;
     for (const side of ["left", "right"]) {
       const right = side === "right";
-      const gap = Math.abs(right ? other.x0 - (room.x1 + 1) : room.x0 - (other.x1 + 1));
-      if (gap > NEAR || gap >= best[side]) continue;
+      const gap = right ? other.x0 - (room.x1 + 1) : room.x0 - (other.x1 + 1);
+      if (gap < 0 || gap > NEAR || gap >= best[side]) continue;
       let land = null;
       for (let i = 0; i < STRIP; i++) {
         const s = surfaceBelow(other, right ? other.x0 + i : other.x1 - i, footY - CAT);

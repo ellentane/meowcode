@@ -68,6 +68,29 @@ suite("scrollShift", () => {
   test("a frame that did not move is no shift", () => {
     expect(scrollShift(frameA, frameA)).toBe(0);
   });
+  // a mostly blank frame: every blank row has the same fingerprint, so it matches at any shift
+  const sparse = (text, at) => Int32Array.from({ length: 20 }, (_, i) => (i >= at && i < at + text.length ? text[i - at] : 0));
+  const words = [11, 22, 33, 44, 55];
+  test("an all-blank frame against itself is no shift", () => {
+    expect(scrollShift(new Int32Array(20), new Int32Array(20))).toBe(0);
+  });
+  test("a mostly blank frame that did not move is no shift", () => {
+    expect(scrollShift(sparse(words, 8), sparse(words, 8))).toBe(0);
+  });
+  test("five text rows in a mostly blank frame moved up 2", () => {
+    expect(scrollShift(sparse(words, 8), sparse(words, 6))).toBe(2);
+  });
+  test("one changed row in a static, mostly blank frame is no shift", () => {
+    const next = sparse(words, 8);
+    next[3] = 77; // a spinner on a blank row
+    expect(scrollShift(sparse(words, 8), next)).toBe(0);
+    next[3] = 0;
+    next[10] = 78; // a spinner on a text row
+    expect(scrollShift(sparse(words, 8), next)).toBe(0);
+  });
+  test("fewer than three text rows in common is too little to call a scroll", () => {
+    expect(scrollShift(sparse([11, 22], 8), sparse([11, 22], 6))).toBe(0);
+  });
 });
 
 suite("gridOf", () => {
@@ -124,11 +147,18 @@ suite("neighbors", () => {
     expect(neighbors([a, b], a, footY)).toEqual({ left: null, right: { id: "b", land: b.bottom } });
     expect(neighbors([a, b], b, footY)).toEqual({ left: { id: "a", land: a.bottom }, right: null });
   });
-  test("a window 64+ px higher is out of reach", () => {
+  test("a window whose floor is up to 64 px higher is reached, 65 px higher is out of reach", () => {
     const { a, b, footY } = pair();
-    const shifted = (dy) => ({ ...b, top: b.top - dy, bottom: b.bottom - dy, platforms: b.platforms.map((p) => ({ ...p, y: p.y - dy })) });
-    expect(neighbors([a, shifted(64)], a, footY).right).toBe(null);
-    expect(neighbors([a, shifted(200)], a, footY).right).toBe(null);
+    const higher = (dy) => ({ ...b, top: b.top - dy, bottom: b.bottom - dy, platforms: b.platforms.map((p) => ({ ...p, y: p.y - dy })) });
+    expect(neighbors([a, higher(30)], a, footY).right).toEqual({ id: "b", land: footY - 30 });
+    expect(neighbors([a, higher(64)], a, footY).right).toEqual({ id: "b", land: footY - 64 });
+    expect(neighbors([a, higher(65)], a, footY).right).toBe(null);
+    expect(neighbors([a, higher(200)], a, footY).right).toBe(null);
+  });
+  test("a window that starts below the cat's feet is not reached", () => {
+    const { a, b, footY } = pair();
+    const lower = { ...b, top: footY, bottom: footY + 500, platforms: [{ x0: b.x0, x1: b.x1, y: footY + 500 }] };
+    expect(neighbors([a, lower], a, footY).right).toBe(null);
   });
   test("a window lower than the cat is reached by dropping, as long as it spans the cat's height", () => {
     const { a, b } = pair();
@@ -142,6 +172,13 @@ suite("neighbors", () => {
     const gap = b.x0 - (a.x1 + 1);
     expect(neighbors([a, far(40 - gap)], a, footY).right).not.toBe(null);
     expect(neighbors([a, far(41 - gap)], a, footY).right).toBe(null);
+  });
+  test("a window overlapping the side is not a neighbour on it", () => {
+    const { a, b, footY } = pair();
+    const gap = b.x0 - (a.x1 + 1);
+    const over = (dx) => ({ ...b, x0: b.x0 + dx, x1: b.x1 + dx, platforms: b.platforms.map((p) => ({ ...p, x0: p.x0 + dx, x1: p.x1 + dx })) });
+    expect(neighbors([a, over(-gap)], a, footY).right).not.toBe(null);
+    expect(neighbors([a, over(-gap - 1)], a, footY).right).toBe(null);
   });
   test("it lands on the highest surface up to a cat's height above the feet", () => {
     const left = { id: "l", x0: 0, x1: 999, top: 0, bottom: 500, platforms: [{ x0: 0, x1: 999, y: 500 }] };
