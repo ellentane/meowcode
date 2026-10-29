@@ -13,7 +13,9 @@
 // The runtime's grid is the whole terminal. In fullscreen the frame is the terminal, row for row;
 // in the default renderer it is the live area, whose first row is `top` on the terminal (negative
 // once it is taller than the terminal). Everything told to the runtime or read from its grid is in
-// terminal rows; the frame's cells and the renderer's positions are in frame rows.
+// terminal rows; the frame's cells and the renderer's positions are in frame rows. The default
+// renderer's frame is often shorter than the terminal, and the renderer can't place anything below
+// it, so the runtime is told the first row under it (`floor`) and the cat's floor is there.
 //
 // The mouse: a press on the cat picks it up (a press and release without moving pets it; a drag
 // carries it and lets it drop); a click on the yarn knocks it along; a click on blank space is a
@@ -155,7 +157,7 @@ let kittyView = null;
 let kittyImages = null; // the allocator kittyView was made with
 let placed = false; // kittyView has placements on screen
 let top = 0; // the terminal row of the last frame's first row
-let bottom = null; // the terminal row of its last row
+let frameRows = null; // the last frame's height
 let told = null; // the cell size last told to the runtime, as "<w>x<h>"
 
 // The session's cat runtime, from the view that started it (null: no cat). A new runtime gets
@@ -167,7 +169,7 @@ export function setScreenRuntime(rt) {
   runtime = rt;
   rowHashes = null;
   top = 0;
-  bottom = null;
+  frameRows = null;
   told = null;
 }
 
@@ -246,7 +248,7 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     }
     const wasTop = top;
     top = Number.isInteger(ctx.top) ? ctx.top : 0;
-    bottom = screen.height - 1 + top;
+    frameRows = screen.height;
     const hashes = hashRows(screen);
     if (!sameRows(hashes, rowHashes) || top !== wasTop) {
       // rows the content moved up the terminal: up the frame, and the frame up the terminal
@@ -260,7 +262,8 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
         .map((l) => ({ ...l, row: l.row + top }))
         .filter((l) => l.row >= 1);
       const keepOut = kept.map((k) => ({ y0: k.y0 + top, y1: k.y1 + top }));
-      rt.setLedges({ ledges, keepOut, scrolled, ...(Number.isInteger(cursor?.x) ? { prompt: { col: cursor.x } } : {}) });
+      const floor = ctx.alt ? {} : { floor: top + screen.height };
+      rt.setLedges({ ledges, keepOut, scrolled, ...(Number.isInteger(cursor?.x) ? { prompt: { col: cursor.x } } : {}), ...floor });
     }
     if (kitty || !look) return;
     const cat = cellCat(rt.render(), rt.grid());
@@ -300,8 +303,9 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow } = {}) 
     const rowOne = Number.isInteger(firstRow) ? firstRow : top;
     const cat = kitty ? runtime.render() : null;
     const grid = kitty ? runtime.grid() : null;
-    // the paws' 8 px stand on the line under the frame's last row
-    const floor = grid && grid.y + ((bottom ?? grid.rows - 1) + 1) * grid.cell.h;
+    // the paws' 8 px stand on the line under the frame's last row (this frame's, on the terminal),
+    // the floor the runtime was told
+    const floor = grid && grid.y + Math.min(grid.rows, rowOne + (frameRows ?? grid.rows)) * grid.cell.h;
     const prints = grid ? printsNow(runtime, grid.cols).map((col) => ({ x: grid.x + col * grid.cell.w, y: floor - PAW_H })) : [];
     if (cat || prints.length) {
       placed = true;

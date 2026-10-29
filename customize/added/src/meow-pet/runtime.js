@@ -349,8 +349,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + 1) * g.cell.h };
   }
 
-  function setLedges({ ledges: list, keepOut = [], scrolled, prompt }) {
-    ledges = { ledges: list, keepOut, ...(prompt ? { prompt } : {}) };
+  function setLedges({ ledges: list, keepOut = [], scrolled, prompt, floor }) {
+    ledges = { ledges: list, keepOut, ...(prompt ? { prompt } : {}), ...(num(floor) && floor > 0 ? { floor } : {}) };
     // a scroll happens once: the ledges go again without it, so a reconnect doesn't repeat it
     if (!hidden && num(scrolled) && scrolled > 0) link?.send("ledges", { ...ledges, scrolled });
     sendLedges();
@@ -364,7 +364,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       sendHello();
     }),
     // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up;
-    // prompt: { col } where the prompt's cursor is
+    // prompt: { col } where the prompt's cursor is; floor: the first row under the frame, in the
+    // default renderer
     setLedges: guard(setLedges),
     // the keeper's cat message (desktop px) while the cat is in this window, else null
     render: () => mine(),

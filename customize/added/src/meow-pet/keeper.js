@@ -158,7 +158,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     }
     const out = [];
     for (const [key, v] of owners)
-      if (v.window.shown && v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [] }), key, view: v });
+      if (v.window.shown && v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [], floor: v.floor }), key, view: v });
     return out;
   }
   const latest = (list) => list.reduce((a, r) => (!a || newer(r.view, a.view) ? r : a), null);
@@ -427,6 +427,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
       case "ledges":
         v.ledges = cleanLedges(m.ledges);
         v.prompt = num(m.prompt?.col) ? { col: m.prompt.col } : null;
+        v.floor = pos(m.floor) ? m.floor : null;
         if (pos(m.scrolled) && validGrid(v.window?.grid) && owns(v)) lift += m.scrolled * v.window.grid.cell.h;
         break;
       case "focus": {
@@ -509,7 +510,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   const guardedTick = guard(tick);
 
   const onConnection = guard((sock) => {
-    const v = { sock, id: null, title: null, renderer: null, reducedMotion: false, window: null, ledges: undefined, prompt: null, focused: false, focusAt: -Infinity, seenAt: -Infinity, waiting: false, snapshot: null, heard: 0, order: order++ };
+    const v = { sock, id: null, title: null, renderer: null, reducedMotion: false, window: null, ledges: undefined, prompt: null, floor: null, focused: false, focusAt: -Infinity, seenAt: -Infinity, waiting: false, snapshot: null, heard: 0, order: order++ };
     views.add(v);
     sock.on("error", () => {});
     sock.on("data", guard(lines(guard((m) => hear(v, m)))));

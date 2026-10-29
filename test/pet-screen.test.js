@@ -13,6 +13,8 @@ const { cellCat, catCells, paintCat, eraseCat, hitTest, catClickKind } = present
 const { rng } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { petSprite } = present ? await import(`${SRC}/meow-pet/sprites.js`) : {};
 const { palette, place, frame, hitMask, SCALE } = present ? await import(`${SRC}/meow-pet/neko.js`) : {};
+const { startCat } = present ? await import(`${SRC}/meow-pet/runtime.js`) : {};
+const { createSenseHub } = present ? await import(`${SRC}/meow-pet/senses.js`) : {};
 const quadrant = (pose, facing) => petSprite(pose, facing, "quadrant");
 const sextant = (pose, facing) => petSprite(pose, facing, "sextant");
 
@@ -119,7 +121,7 @@ suite("ledges from the frame", () => {
     setScreenRuntime(rt);
     const f = frameFrom(["", TEXT, TEXT, TEXT, TEXT, "", TEXT, "❯ x"]);
     draw(f, stylePool(), { cursor: { x: 3, y: 7 } });
-    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }, { c0: 2, c1: 26, row: 6 }], keepOut: [{ y0: 7, y1: 7 }], scrolled: 0, prompt: { col: 3 } }]);
+    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }, { c0: 2, c1: 26, row: 6 }], keepOut: [{ y0: 7, y1: 7 }], scrolled: 0, prompt: { col: 3 }, floor: 8 }]);
     setScreenRuntime(null);
   });
   test("a ledge is at least the cat's width, 64 px in the terminal's cells", () => {
@@ -190,7 +192,36 @@ suite("the default renderer's rows", () => {
     setScreenRuntime(rt);
     // frame row 2 is the terminal's first: the ledge on frame row 1 is above it
     draw(frameFrom(["", TEXT, "", TEXT, "", "", "", "❯ x"]), stylePool(), { cursor: { x: 3, y: 7 }, top: -2 });
-    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }], keepOut: [{ y0: 5, y1: 5 }], scrolled: 0, prompt: { col: 3 } }]);
+    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }], keepOut: [{ y0: 5, y1: 5 }], scrolled: 0, prompt: { col: 3 }, floor: 6 }]);
+    setScreenRuntime(null);
+  });
+  test("Final review C1: the default renderer tells the first row under its frame, fullscreen doesn't", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    draw(frameFrom(["", TEXT, "", "❯ x"]), stylePool(), { cursor: { x: 3, y: 3 }, alt: false, top: 0 });
+    expect(rt.told.ledges.at(-1).floor).toBe(4);
+    // taller than the terminal: rows 0-1 are above it, so the frame ends at terminal row 2
+    draw(frameFrom(["", TEXT, "", "", "❯ x"]), stylePool(), { cursor: { x: 3, y: 4 }, alt: false, top: -2 });
+    expect(rt.told.ledges.at(-1).floor).toBe(3);
+    draw(frameFrom(["", TEXT, "", "", "", "❯ x"]), stylePool(), { cursor: { x: 3, y: 5 }, alt: true, top: 0 });
+    expect(rt.told.ledges.at(-1)).not.toHaveProperty("floor");
+    setScreenRuntime(null);
+  });
+  test("Final review C1: the kitty paw prints stand on this frame's last row, by the top catOutput is given", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const images = fakeImages();
+    draw(frameFrom(["", "", "", ""]), stylePool(), { top: 0 });
+    rt.leave({ room: "a", side: "left", at: Date.now(), title: "other", name: null });
+    const rows = [];
+    // this frame starts a row above the terminal: its last row is terminal row 2
+    const out = catOutput({ alt: false, pos: (c, r) => (rows.push(r), pos(c, r)), top: -1, images, kitty: true });
+    expect(commands(out).filter((c) => c.a === "p")).toHaveLength(6);
+    expect(new Set(rows)).toEqual(new Set([3]));
+    rt.leave(null);
+    catOutput({ alt: false, pos, top: -1, images, kitty: true });
+    catOutput({ alt: false, pos, images, kitty: false });
     setScreenRuntime(null);
   });
   test("the frame moving up the terminal is a scroll, as is its content moving up the frame", () => {
@@ -556,6 +587,75 @@ suite("the kitty yarn", () => {
     expect(catClick(20, 9, true)).toBe("spot");
     setScreenRuntime(null);
   });
+});
+
+// The real runtime, keeper and brain behind the real catFrame and catOutput, on fake time.
+suite("the cat over time", () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function fakeTime(start = 1_800_000_000_000) {
+    let now = start;
+    const timers = [];
+    const schedule = (fn, ms) => {
+      const t = { at: now + ms, fn, live: true };
+      timers.push(t);
+      return () => {
+        t.live = false;
+      };
+    };
+    const advance = (ms) => {
+      const end = now + ms;
+      for (;;) {
+        const due = timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        due.live = false;
+        now = due.at;
+        due.fn();
+      }
+      now = end;
+    };
+    return { now: () => now, schedule, advance };
+  }
+  const dirs = [];
+  afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+  test("Final review C1: in the default renderer, with a frame shorter than the terminal, the cat stays on screen", async () => {
+    const run = fs.mkdtempSync(`${os.tmpdir()}/screen-run-`);
+    const cfg = fs.mkdtempSync(`${os.tmpdir()}/screen-cfg-`);
+    dirs.push(run, cfg);
+    const env = { XDG_RUNTIME_DIR: run, CLAUDE_CONFIG_DIR: cfg, HOME: "/nonexistent" };
+    const clock = fakeTime();
+    const rt = startCat({ env, interactive: true, config: { meowCat: "lively" }, hub: createSenseHub(), hypr: null, socket: `${run}/meowcode/cat-v1.sock`, seed: 1, now: clock.now, schedule: clock.schedule });
+    try {
+      // a 40-row terminal; the live area is the banner, the prompt box and the footer, 12 rows
+      rt.setScreen({ columns: 80, rows: 40, renderer: "default", reducedMotion: false, cell: { w: 10, h: 20 } });
+      setScreenRuntime(rt);
+      setCatLook({ ...textLook, palette: palette(theme) });
+      const rule = "─".repeat(80);
+      const lines = ["", "  Meowcode v2.1.312 with a banner line", "  ~/projects/somewhere", "", "", "", "", "", rule, "❯ ", rule, "  ? for shortcuts"];
+      const images = fakeImages();
+      const pool = stylePool();
+      // upstream's positions: nothing at or past the frame's height
+      const upstream = (c, r) => (r >= 0 && r < lines.length ? pos(c, r) : undefined);
+      const shown = [];
+      for (let ms = 0; ms <= 32_000; ms += 50) {
+        clock.advance(50);
+        await sleep(2);
+        const f = frameFrom(lines, 80);
+        catFrame(f.screen, pool, f.cellAt, f.setCell, { alt: false, cursor: { x: 2, y: 9 }, cell: { width: 10, height: 20 }, top: 0 });
+        const out = catOutput({ alt: false, pos: upstream, top: 0, images, kitty: true });
+        if (ms % 1000 === 0) shown.push({ ms, cat: Boolean(rt.render()), placed: commands(out).some((c) => c.a === "p" && c.p === "1") });
+      }
+      const from = shown.findIndex((s) => s.placed);
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(from).toBeLessThan(5);
+      expect(shown.slice(from).filter((s) => !s.placed)).toEqual([]);
+      expect(shown.at(-1)).toEqual({ ms: 32_000, cat: true, placed: true });
+    } finally {
+      rt.stop();
+      catOutput({ alt: false, pos, images: fakeImages(), kitty: false });
+      setScreenRuntime(null);
+    }
+  }, 30_000);
 });
 
 // last: a throw turns the cat off for the rest of the module's life

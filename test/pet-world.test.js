@@ -126,6 +126,16 @@ suite("roomOf", () => {
   test("a room without ledges is its floor", () => {
     expect(roomOf({ id: "a", grid, ledges: [] }).platforms).toEqual([{ x0: 100, x1: 899, y: 530 }]);
   });
+  test("Final review C1: a frame shorter than the terminal puts the floor under its last row", () => {
+    // the default renderer draws rows 0-9: the floor is the top of row 10
+    const room = roomOf({ id: "a", grid, ledges: [{ c0: 2, c1: 11, row: 5 }], floor: 10 });
+    expect(room.bottom).toBe(250);
+    expect(room.platforms[0]).toEqual({ x0: 100, x1: 899, y: 250 });
+    expect(localWorld(room, { left: null, right: null }).height).toBe(200);
+    // a floor past the grid, or none, is the grid's bottom
+    expect(roomOf({ id: "a", grid, ledges: [], floor: 40 }).bottom).toBe(530);
+    expect(roomOf({ id: "a", grid, ledges: [], floor: null }).bottom).toBe(530);
+  });
 });
 
 suite("surfaceBelow", () => {

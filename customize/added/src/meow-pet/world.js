@@ -88,12 +88,15 @@ export function gridOf(rect, scale, { columns, rows, cell }) {
   return { x: rect.at[0] * scale + padX, y: rect.at[1] * scale + padY, cols: columns, rows, cell };
 }
 
-// view: { id, grid, ledges: [{ c0, c1, row }] } -> the window as a room: the grid's span and its
-// platforms, the floor first. A platform's y is the line the cat's feet are on.
-export function roomOf({ id, grid, ledges }) {
+// view: { id, grid, ledges: [{ c0, c1, row }], floor } -> the window as a room: the grid's span and
+// its platforms, the floor first. A platform's y is the line the cat's feet are on. floor: the
+// first row under what the window draws (the default renderer's frame is often shorter than the
+// terminal, and nothing below it can be drawn); the floor is the top of that row, or the grid's
+// bottom when that is higher.
+export function roomOf({ id, grid, ledges, floor }) {
   const { x, y, cols, rows, cell } = grid;
   const x1 = x + cols * cell.w - 1;
-  const bottom = y + rows * cell.h;
+  const bottom = y + (floor > 0 ? Math.min(rows, floor) : rows) * cell.h;
   const platforms = [{ x0: x, x1, y: bottom }];
   for (const l of ledges) platforms.push({ x0: x + l.c0 * cell.w, x1: x + (l.c1 + 1) * cell.w - 1, y: y + l.row * cell.h });
   return { id, x0: x, x1, top: y, bottom, platforms };

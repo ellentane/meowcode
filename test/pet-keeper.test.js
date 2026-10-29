@@ -350,6 +350,24 @@ suite("the keeper", () => {
     expect(a.last("cat").y).toBe(y - 40);
   });
 
+  test("Final review C1: a default-renderer frame shorter than the terminal is the room's floor", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: gridA.x + 100, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    a.send({ type: "ledges", ledges: [], keepOut: [], floor: 30 });
+    await a.synced();
+    clock.advance(500);
+    await until(() => a.last("cat")?.y === gridA.y + 30 * CELL.h);
+    // the frame grows past the terminal: the grid's bottom again, and the cat drops to it
+    a.send({ type: "ledges", ledges: [], keepOut: [], floor: 90 });
+    await a.synced();
+    for (let i = 0; i < 40 && a.last("cat").y !== FLOOR; i++) {
+      clock.advance(100);
+      await sleep(1);
+    }
+    expect(a.last("cat").y).toBe(FLOOR);
+  });
+
   test("starts from the last cat message", async () => {
     const clock = fakeTime();
     const k = await keeperOn({ ...clock, step: faller, from: { type: "cat", seq: 9, room: "b", x: 1500, y: FLOOR } });
