@@ -8,7 +8,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/screen-view.js`) && fs.existsSync(`${SRC}/meow-pet/cell-view.js`);
 const suite = present ? describe : describe.skip;
-const { promptKeepOut, promptBox, frameTop, tracePrints, catFrame, catOutput, catOverlay, catPointer, catClick, setScreenRuntime, setCatLook } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
+const { promptKeepOut, promptBox, frameTop, tracePrints, catFrame, catOutput, catOverlay, catPointer, catClick, catSuspend, setScreenRuntime, setCatLook } = present ? await import(`${SRC}/meow-pet/screen-view.js`) : {};
 const { cellCat, catCells, paintCat, eraseCat, hitTest, catClickKind } = present ? await import(`${SRC}/meow-pet/cell-view.js`) : {};
 const { rng } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { petSprite } = present ? await import(`${SRC}/meow-pet/sprites.js`) : {};
@@ -495,6 +495,66 @@ suite("the kitty cat", () => {
   });
 });
 
+suite("exit and suspend", () => {
+  // an allocator that remembers what is live
+  function liveImages() {
+    let next = 1000;
+    const live = new Set();
+    return { live, allocate: () => (live.add(next), next++), transmit: (id, fn) => (fn(id), true), free: (id) => live.delete(id) };
+  }
+  const withEverything = () => catAt(4, 2, { effects: [{ glyph: "♥", x: GRID.x + 100, y: GRID.y + 20 }], props: [{ kind: "yarn", x: GRID.x + 200, y: GRID.y + 60 }], dust: [{ x: GRID.x + 30, y: GRID.y + 58 }] });
+  test("Final review I2: on exit every placement and picture is deleted, once", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const images = liveImages();
+    rt.show(withEverything());
+    const placed = commands(catOutput({ alt: true, pos, images, kitty: true })).filter((c) => c.a === "p");
+    expect(placed.map((c) => c.p)).toEqual(["1", "2", "10", "11"]);
+    expect(images.live.size).toBe(4);
+    // the frame upstream draws while it unmounts: the cat is still there, but goes
+    const out = catOutput({ alt: true, pos, images, kitty: true, exiting: true });
+    expect(commands(out).filter((c) => c.a === "p")).toEqual([]);
+    expect(commands(out).filter((c) => c.a === "d").map((c) => c.p).sort()).toEqual(["1", "10", "11", "2"]);
+    expect(images.live.size).toBe(0);
+    expect(catOutput({ alt: true, pos, images, kitty: true, exiting: true })).toBe("");
+    rt.show(null);
+    catOutput({ alt: true, pos, images, kitty: false });
+    setScreenRuntime(null);
+  });
+  test("Final review I2: before a suspend every placement and picture is deleted; the next frame places the cat again", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const images = liveImages();
+    rt.show(withEverything());
+    catOutput({ alt: true, pos, images, kitty: true });
+    const out = catSuspend();
+    expect(commands(out).filter((c) => c.a === "d").map((c) => c.p).sort()).toEqual(["1", "10", "11", "2"]);
+    expect(images.live.size).toBe(0);
+    expect(catSuspend()).toBe("");
+    // resumed: uploaded (through the allocator) and placed again
+    const back = catOutput({ alt: true, pos, images, kitty: true });
+    expect(images.live.size).toBe(4);
+    expect(commands(back).filter((c) => c.a === "p").map((c) => c.p)).toEqual(["1", "2", "10", "11"]);
+    rt.show(null);
+    catOutput({ alt: true, pos, images, kitty: true });
+    catOutput({ alt: true, pos, images, kitty: false });
+    setScreenRuntime(null);
+  });
+  test("with the text cat, exit and suspend have nothing to delete", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook(textLook);
+    rt.show(catAt(4, 2));
+    expect(catOutput({ alt: true, pos, images: fakeImages(), kitty: false })).toBe("");
+    expect(catSuspend()).toBe("");
+    expect(catOutput({ alt: true, pos, images: fakeImages(), kitty: false, exiting: true })).toBe("");
+    rt.show(null);
+    setScreenRuntime(null);
+  });
+});
+
 suite("switching views", () => {
   test("a switch between the text cat and the kitty cat asks for a frame at once", () => {
     const rt = fakeRuntime();
@@ -723,7 +783,26 @@ function setScreenCell(screen, x2, y2, cell) {
   let charId = internChar(screen, cell.char);
   let damage = screenCellWriter.setCell(screen.cells, screen.width, x2, y2, charId, packCellWord(cell.styleId, 0, cell.width));
 }
+class App {
+  handleSuspend = () => {
+    if (!this.isRawModeSupported()) {
+      return;
+    }
+    let rawModeEnabledCount = this.rawModeEnabledCount;
+    if (this.props.stdout.isTTY) {
+      this.props.stdout.write(ENABLE_CURSOR_VISIBLE + DISABLE_MOUSE_TRACKING + this.props.modes.suspend());
+    }
+    let onContinue = () => {
+      if (this.props.stdout.isTTY) {
+        this.props.stdout.write(this.props.modes.resume());
+      }
+    };
+    process.on("SIGCONT", onContinue);
+    process.kill(0, "SIGTSTP");
+  };
+}
 class Ink {
+  isExiting = false;
   onRender() {
     let {
       columns,
@@ -803,7 +882,7 @@ const POS = "this.altScreenActive ? uM2(columns, rows) : cM(renderedFrame, this.
 // this frame's own top row: frameTop with the count the frame itself has by now
 const TOP = "this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(renderedFrame) ?? 0)";
 const OUTPUT = (pos, caps = "getTerminalCapabilities", env = "env") =>
-  `    { const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${TOP}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX }); if (catOut) operations.push({ type: "stdout", content: catOut }); } // meowcode: the cat\n`;
+  `    { const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${TOP}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX, exiting: this.isExiting }); if (catOut) operations.push({ type: "stdout", content: catOut }); } // meowcode: the cat\n`;
 
 describe("patch 71: cat screen", () => {
   test("the frame loop draws the cat right before the scrim, with the renderer's own cell writer, the cell size and the frame's top row", async () => {
@@ -811,7 +890,7 @@ describe("patch 71: cat screen", () => {
     await patch71.apply(t);
     const s = t.read("vendor/ink/screen-renderer.js");
     expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender, cell: getTerminalInfo().cellPixels, top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0) }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
-    expect(s).toContain('import { catFrame, catOutput, catPointer, catClick, catOverlay, frameTop } from "../../meow-pet/screen-view.js";');
+    expect(s).toContain('import { catFrame, catOutput, catPointer, catClick, catOverlay, catSuspend, frameTop } from "../../meow-pet/screen-view.js";');
   });
   test("the kitty cat's output goes in right before the frame's image uploads are drained, with placeIterm's own positions", async () => {
     const t = rtree();
@@ -828,6 +907,28 @@ describe("patch 71: cat screen", () => {
     const s = t.read("vendor/ink/screen-renderer.js");
     expect(s).toContain("top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(renderedFrame) ?? 0), images: this.terminalImages");
     expect(s.split("frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0)").length - 1).toBe(1);
+  });
+  test("Final review I2: the last frame tells catOutput the renderer is exiting", async () => {
+    const t = rtree();
+    await patch71.apply(t);
+    expect(t.read("vendor/ink/screen-renderer.js")).toContain('!env.TMUX, exiting: this.isExiting }); if (catOut)');
+  });
+  test("Final review I2: the kitty cat is deleted before upstream writes its suspend sequence", async () => {
+    const t = rtree();
+    await patch71.apply(t);
+    expect(t.read("vendor/ink/screen-renderer.js")).toContain(
+      "    let rawModeEnabledCount = this.rawModeEnabledCount;\n    { const catOut = catSuspend(); if (catOut && this.props.stdout.isTTY) this.props.stdout.write(catOut); } // meowcode: the cat\n    if (this.props.stdout.isTTY) {\n      this.props.stdout.write(ENABLE_CURSOR_VISIBLE",
+    );
+    // the resume's write is left alone
+    expect(t.read("vendor/ink/screen-renderer.js").split("catSuspend()").length - 1).toBe(1);
+  });
+  test("Final review I2: a renderer without the exiting flag or the suspend handler's write is an AnchorMissing", async () => {
+    for (const text of [
+      RENDERER.replace("  isExiting = false;\n", ""),
+      RENDERER.replace("handleSuspend = () => {", "handlePause = () => {"),
+      RENDERER.replace("    if (this.props.stdout.isTTY) {\n      this.props.stdout.write(ENABLE", "    if (this.props.stdout.isTTY) {\n      this.props.stdout.emit(ENABLE"),
+    ])
+      await expect(patch71.apply(rtree(text))).rejects.toBeInstanceOf(AnchorMissing);
   });
   test("the output site refuses positions that are not for the frame the cat was drawn into", async () => {
     const t = rtree(RENDERER.replaceAll("renderedFrame", "frameX").replace("scrimFrame(frameX.screen", "scrimFrame(otherFrame.screen"));

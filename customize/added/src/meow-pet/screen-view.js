@@ -294,9 +294,11 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 // the last one). After the cat leaves this window its paw prints are placed for a minute; when
 // there is nothing left to show (or the text cat takes over) the placements are cleared once.
 // A switch between the two cats asks for a frame at once, so neither lingers a frame. When the
-// cat is turned off (a throw) with placements on screen, they are cleared once.
-export function catOutput({ pos, images, kitty: graphics, top: firstRow } = {}) {
-  if (off) return giveUp();
+// cat is turned off (a throw) with placements on screen, they are cleared once. exiting: this is
+// the last frame (upstream draws one while it unmounts): the placements and pictures are deleted,
+// as nothing would delete them later.
+export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting } = {}) {
+  if (off || exiting) return clearPlaced();
   try {
     const was = kitty;
     kitty = Boolean(graphics && look?.palette && runtime);
@@ -328,12 +330,12 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow } = {}) 
   } catch {
     off = true;
     kitty = false;
-    return giveUp();
+    return clearPlaced();
   }
 }
 
-// once the cat is off: its placements and images deleted, once
-function giveUp() {
+// the kitty cat's placements and images deleted, once
+function clearPlaced() {
   if (!placed) return "";
   placed = false;
   try {
@@ -341,6 +343,13 @@ function giveUp() {
   } catch {
     return "";
   }
+}
+
+// Called by the renderer right before the session suspends (patch 71, ctrl+z): the escape
+// sequences deleting the kitty cat, written ahead of upstream's own, so a stopped session leaves no
+// cat on the terminal. The next frame after it resumes places the cat again.
+export function catSuspend() {
+  return clearPlaced();
 }
 
 // Whether the last frame has the text cat in it: the renderer must not scroll-copy those cells

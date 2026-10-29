@@ -13,7 +13,9 @@
 //     go before the cat's placements. They are placed with placeIterm's own positions: its third
 //     argument, copied as text (its helpers are minified), and the frame's top row from this
 //     frame's own scrolled-out count (frameTop, as for catFrame but with the count that exists by
-//     now). kitty graphics: what the terminal answered, and never inside tmux;
+//     now). kitty graphics: what the terminal answered, and never inside tmux. While the renderer
+//     is exiting (`this.isExiting`, set before the last frame unmount draws) catOutput deletes the
+//     kitty cat instead, as no frame follows to do it;
 //   - the frame's overlay flag (`overlayActive` in the renderer call) is also set while the cat is
 //     on screen, so a scrolling frame isn't made by copying the last one, cat and all;
 //   - the pointer: handlePointerPress (after its `altScreenActive` check), handlePointerDrag and
@@ -22,22 +24,30 @@
 //   - clicks: in dispatchMouseClick, right after the click's blank-cell flag is computed (the
 //     binding the click event takes third, `new <Event>(col, row, <blank>, ...)`),
 //     a click on the cat is handled there; a click on the yarn or on blank space is told to the cat
-//     and goes on as before.
+//     and goes on as before;
+//   - suspend (ctrl+z): in handleSuspend, before upstream writes its own suspend sequence to the
+//     terminal (`if (<stdout>.isTTY) { <stdout>.write(`), catSuspend()'s deletes of the kitty cat
+//     are written, so a stopped session leaves no cat on screen.
 // Everything the cat does in the renderer is guarded inside screen-view.js: a throw turns the cat
 // off for the session and leaves the frame as the renderer drew it.
 import { ensureImport, fileWith, specifier, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: the cat";
-const SITES = 6;
+const SITES = 7;
 const SCRIM_RE = /^( *)scrimFrame\(([\w$]+)\.screen, this\.stylePool, ([\w$]+), [\w$]+\); \/\/ meowcode: dialog scrim\n/m;
 const WRITER_RE = /^function ([\w$]+)\(([\w$]+), [\w$]+, [\w$]+, [\w$]+\) \{\n(?:(?!\n\})[\s\S])*?\.setCell\(\2\.cells, /m;
-const importOf = (file) => `import { catFrame, catOutput, catPointer, catClick, catOverlay, frameTop } from "${specifier(file, "meow-pet/screen-view.js")}";`;
+const importOf = (file) => `import { catFrame, catOutput, catPointer, catClick, catOverlay, catSuspend, frameTop } from "${specifier(file, "meow-pet/screen-view.js")}";`;
 const PLACE = "this.terminalImages.placeIterm(";
 // the frame's uploads, put ahead of its operations: `let <x> = this.terminalImages.drain();
 // if (<x> !== "") { <operations>.unshift(`
 const DRAIN_RE = /^( *)let ([\w$]+) = this\.terminalImages\.drain\(\);\n *if \(\2 !== ""\) \{\n *([\w$]+)\.unshift\(/m;
 // the frame's overlay flag in the renderer call: `this.renderer({ ..., overlayActive: <x>\n })`
 const OVERLAY_RE = /(this\.renderer\(\{\n(?:[ \t]+[^\n]*\n)*?[ \t]+overlayActive: )([\w$]+)\n/;
+// the renderer's exiting flag, a field of the class: `isExiting = false;`
+const EXITING_RE = /^ +isExiting = false;$/m;
+// the suspend handler, and upstream's write to the terminal in it
+const SUSPEND_RE = /^( *)handleSuspend = \(\) => \{\n/m;
+const SUSPEND_TTY_RE = /^( *)if \(([\w$.]+)\.isTTY\) \{\n/m;
 
 const target = (tree) => fileWith(tree, "// meowcode: dialog scrim", "vendor/ink/screen-renderer.js");
 
@@ -88,7 +98,8 @@ function outputSite(text, file, frame) {
   if (!scrolledOut) throw new AnchorMissing(`${file}: the rows scrolled out (this.log.scrolledOutRowsOf(frame)) in placeIterm's positions`);
   if (!new RegExp(`(?<![\\w$])${escapeRe(frame)}(?![\\w$])`).test(pos)) throw new AnchorMissing(`${file}: placeIterm's positions are not for the frame ${frame} the cat was drawn into`);
   const top = `this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(${frame}) ?? 0)`;
-  const out = `${indent}{ const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${top}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX }); if (catOut) ${ops}.push({ type: "stdout", content: catOut }); } ${MARK}\n`;
+  if (!EXITING_RE.test(text)) throw new AnchorMissing(`${file}: the renderer's exiting flag (isExiting = false;)`);
+  const out = `${indent}{ const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${top}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX, exiting: this.isExiting }); if (catOut) ${ops}.push({ type: "stdout", content: catOut }); } ${MARK}\n`;
   return { at: at + drain.index, text: out, scrolledOut };
 }
 
@@ -136,6 +147,19 @@ function sites(text, file) {
   const blank = flag && new RegExp(`^( *)let ${escapeRe(flag)} = [^\\n]*;\\n`, "m").exec(body);
   if (!blank) throw new AnchorMissing(`${file}: dispatchMouseClick's blank-cell flag (let blank = ...; new Event(col, row, blank, ...))`);
   out.push({ at: click.at + blank.index + blank[0].length, text: `${blank[1]}if (catClick(${click.col}, ${click.row}, ${flag}) === "cat") return "handled"; ${MARK}\n` });
+
+  // the kitty cat goes before upstream's suspend sequence: after it, the process is stopped
+  const suspend = SUSPEND_RE.exec(text);
+  if (!suspend) throw new AnchorMissing(`${file}: the suspend handler (handleSuspend = () => {)`);
+  const start = suspend.index + suspend[0].length;
+  const end = text.indexOf(`\n${suspend[1]}};\n`, start);
+  // its first terminal check, which must open with the write (a later one is the resume's)
+  const handler = end < 0 ? "" : text.slice(start, end);
+  const write = SUSPEND_TTY_RE.exec(handler);
+  if (!write || !handler.slice(write.index + write[0].length).trimStart().startsWith(`${write[2]}.write(`))
+    throw new AnchorMissing(`${file}: handleSuspend's write to the terminal (if (stdout.isTTY) { stdout.write(...)`);
+  const stdout = write[2];
+  out.push({ at: start + write.index, text: `${write[1]}{ const catOut = catSuspend(); if (catOut && ${stdout}.isTTY) ${stdout}.write(catOut); } ${MARK}\n` });
   return out;
 }
 
