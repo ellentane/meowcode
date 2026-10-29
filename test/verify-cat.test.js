@@ -66,6 +66,17 @@ describe("catOnScreen", () => {
     for (const face of [" ● ω ● ", "  ● ω ●", " ‿ ω ‿ ", " ‿ ω ● ", " ° ω ° ", " O ω O "])
       expect(catOnScreen(screen({ catRows: [" ▗▄▖ ▗▄▖ ", `▐${face}▌`, "▝▀▀▀▀▀▀▀▜"] }))[0]).toBe(true);
   });
+  test("Final review: cells holding more than one UTF-16 unit before the face don't shift the box", () => {
+    const s = screen();
+    // in front of the cat on its face's row: a wide emoji (its cell, then a spacer) and a letter
+    // under a pile of combining marks, as pyte stores them, one cell each
+    s[4][0] = ["😺", "default", "default"];
+    s[4][1] = ["", "default", "default"];
+    s[4][3] = [`e${"\u0301".repeat(16)}`, "default", "default"];
+    const [ok, detail] = catOnScreen(s);
+    expect(detail).toBe("");
+    expect(ok).toBe(true);
+  });
   test("the banner's mascot alone is not the living cat", () => {
     const s = screen({ catRows: [] });
     s.unshift(blank(), blank(), blank());

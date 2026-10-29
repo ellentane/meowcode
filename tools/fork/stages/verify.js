@@ -64,8 +64,12 @@ const FACE = /[●‿°O] ω [●‿°O]/g;
 // gradient. -> [ok, detail]
 export function catOnScreen(cells) {
   const faces = cells.flatMap((row, y) => {
-    const text = row.map((c) => c[0] || " ").join("");
-    return [...text.matchAll(FACE)].map((m) => ({ x: m.index + 2, y })).filter(({ x }) => !(y < 4 && x < 10));
+    // a cell may hold more than one UTF-16 unit (an emoji, a combining mark): the match's index
+    // in the row's text is mapped back to the cell it is in
+    const chars = row.map((c) => c[0] || " ");
+    const cellAt = chars.flatMap((ch, x) => Array(ch.length).fill(x));
+    const text = chars.join("");
+    return [...text.matchAll(FACE)].map((m) => ({ x: cellAt[m.index + m[0].indexOf("ω")], y })).filter(({ x }) => !(y < 4 && x < 10));
   });
   if (!faces.length) return [false, "no cat face on the first screen"];
   const { x, y } = faces[0];
