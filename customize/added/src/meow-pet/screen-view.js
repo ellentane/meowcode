@@ -276,11 +276,12 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 // Called by the renderer after catFrame (patch 71): the kitty cat's escape sequences, written after
 // the frame, or "" (the text cat, or no cat). kitty: whether the terminal shows kitty graphics;
 // images: upstream's image id allocator; pos(col, row): the sequence moving the cursor to a cell
-// of the frame. After the cat leaves this window its paw prints are placed for a minute; when
+// of the frame; top: the frame's first row on the terminal for this frame (default: catFrame's, from
+// the last one). After the cat leaves this window its paw prints are placed for a minute; when
 // there is nothing left to show (or the text cat takes over) the placements are cleared once.
 // A switch between the two cats asks for a frame at once, so neither lingers a frame. When the
 // cat is turned off (a throw) with placements on screen, they are cleared once.
-export function catOutput({ pos, images, kitty: graphics } = {}) {
+export function catOutput({ pos, images, kitty: graphics, top: firstRow } = {}) {
   if (off) return giveUp();
   try {
     const was = kitty;
@@ -295,6 +296,8 @@ export function catOutput({ pos, images, kitty: graphics } = {}) {
       kittyView.setPalette(look.palette);
       placed = false;
     }
+    // this frame's first row, now that its scrolled-out rows are known (catFrame only had the last frame's)
+    const rowOne = Number.isInteger(firstRow) ? firstRow : top;
     const cat = kitty ? runtime.render() : null;
     const grid = kitty ? runtime.grid() : null;
     // the paws' 8 px stand on the line under the frame's last row
@@ -302,7 +305,7 @@ export function catOutput({ pos, images, kitty: graphics } = {}) {
     const prints = grid ? printsNow(runtime, grid.cols).map((col) => ({ x: grid.x + col * grid.cell.w, y: floor - PAW_H })) : [];
     if (cat || prints.length) {
       placed = true;
-      return out + kittyView.draw({ cat, grid, pos: (col, row) => pos(col, row - top), prints });
+      return out + kittyView.draw({ cat, grid, pos: (col, row) => pos(col, row - rowOne), prints });
     }
     if (!placed) return out;
     placed = false;

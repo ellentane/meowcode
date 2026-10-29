@@ -220,6 +220,21 @@ suite("the default renderer's rows", () => {
     draw(fr, stylePool(), { top: -2 });
     setScreenRuntime(null);
   });
+  test("catOutput places by the top it is given for this frame, not the one catFrame saw", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    rt.show(catAt(4, 2));
+    draw(frameFrom(["", "", "", "", "", ""]), stylePool(), { top: -2 });
+    const rows = [];
+    catOutput({ alt: false, pos: (c, r) => (rows.push(r), pos(c, r)), top: -1, images: fakeImages(), kitty: true });
+    // the picture's top is on terminal row 0; with the frame now starting at row -1 that is frame row 1
+    // (the last frame's top, -2, would say 2)
+    expect(rows).toEqual([1]);
+    rt.show(null);
+    catOutput({ alt: false, pos, images: fakeImages(), kitty: false });
+    setScreenRuntime(null);
+  });
   test("the kitty cat is placed by frame row; a click is told to the cat in terminal rows", () => {
     const rt = fakeRuntime();
     setScreenRuntime(rt);
@@ -670,8 +685,10 @@ const rtree = (text = RENDERER) => {
 
 // the third argument of the fixture's placeIterm call: where an image goes on the terminal
 const POS = "this.altScreenActive ? uM2(columns, rows) : cM(renderedFrame, this.displayCursor ?? renderedFrame.cursor, rows, this.log.scrolledOutRowsOf(renderedFrame) ?? 0)";
+// this frame's own top row: frameTop with the count the frame itself has by now
+const TOP = "this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(renderedFrame) ?? 0)";
 const OUTPUT = (pos, caps = "getTerminalCapabilities", env = "env") =>
-  `    { const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX }); if (catOut) operations.push({ type: "stdout", content: catOut }); } // meowcode: the cat\n`;
+  `    { const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${TOP}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX }); if (catOut) operations.push({ type: "stdout", content: catOut }); } // meowcode: the cat\n`;
 
 describe("patch 71: cat screen", () => {
   test("the frame loop draws the cat right before the scrim, with the renderer's own cell writer, the cell size and the frame's top row", async () => {
@@ -689,6 +706,17 @@ describe("patch 71: cat screen", () => {
     // the frame sink's drain, earlier, is left alone
     expect(s).toContain('    if (this.frameSink) {\n      let imageOutput = this.altScreenActive ? "" : this.terminalImages.drain();\n');
     expect(s.split("catOutput({").length - 1).toBe(1);
+  });
+  test("catOutput gets its own top row, from this frame's scrolled-out count, while catFrame keeps the last frame's", async () => {
+    const t = rtree();
+    await patch71.apply(t);
+    const s = t.read("vendor/ink/screen-renderer.js");
+    expect(s).toContain("top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(renderedFrame) ?? 0), images: this.terminalImages");
+    expect(s.split("frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0)").length - 1).toBe(1);
+  });
+  test("the output site refuses positions that are not for the frame the cat was drawn into", async () => {
+    const t = rtree(RENDERER.replaceAll("renderedFrame", "frameX").replace("scrimFrame(frameX.screen", "scrimFrame(otherFrame.screen"));
+    await expect(patch71.apply(t)).rejects.toThrow(/not for the frame otherFrame/);
   });
   test("the patched renderer is still valid JavaScript", async () => {
     const t = rtree();
