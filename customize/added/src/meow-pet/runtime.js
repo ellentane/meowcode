@@ -265,6 +265,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     link.stop();
     link = null;
     cat = null;
+    lastStatus = null;
     trace = null;
     notify();
   }
@@ -381,7 +382,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
           return true;
         case "on":
           hidden = false;
-          link?.send("ledges", ledges ?? { ledges: [], keepOut: [] });
+          // a view that never sent ledges has none to give back: an empty list would make it a room
+          if (ledges) link?.send("ledges", ledges);
           notify();
           return true;
         case "come":

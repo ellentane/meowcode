@@ -198,6 +198,36 @@ suite("startCat", () => {
     await until(() => a.rt.render());
   });
 
+  test("on in a view that never sent ledges sends none, rather than an empty window", async () => {
+    const socket = uniqueName();
+    const heard = [];
+    const server = net.createServer((c) => {
+      let buf = "";
+      c.on("data", (d) => {
+        buf += d;
+        for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) heard.push(JSON.parse(buf.slice(0, i)));
+      });
+    });
+    await new Promise((r) => server.listen(socket, r));
+    try {
+      const rt = startCat({ env: envFor(), socket, interactive: true, config: {}, hypr: null, seed: 1, step: faller, hub: createSenseHub() });
+      running.push(rt);
+      rt.setScreen(SCREEN);
+      await until(() => heard.some((m) => m.type === "hello"));
+      rt.interact("off");
+      await until(() => heard.some((m) => m.type === "ledges" && m.ledges === null));
+      rt.interact("on");
+      await sleep(50);
+      expect(heard.filter((m) => m.type === "ledges")).toHaveLength(1);
+      // the first scan after that brings the window back as the view found it
+      rt.setLedges(LEDGES);
+      await until(() => heard.filter((m) => m.type === "ledges").length === 2);
+      expect(heard.filter((m) => m.type === "ledges").at(-1).ledges).toEqual([]);
+    } finally {
+      server.close();
+    }
+  });
+
   test("turning the cat off in /config stops the link within 2 s, and on brings it back", async () => {
     const env = envFor();
     const socket = uniqueName();
@@ -205,12 +235,14 @@ suite("startCat", () => {
     const clock = fakeTime();
     const cfg = { meowCat: "adaptive" };
     const a = session({ env, socket, config: () => cfg, now: clock.now, schedule: clock.schedule });
-    await until(() => a.rt.render());
+    await until(() => a.rt.render() && a.rt.status().room);
     cfg.meowCat = "off";
     clock.advance(2000);
     expect(a.rt.render()).toBe(null);
     expect(a.rt.status().mode).toBe("off");
     await until(() => keeper.views().every((v) => v.id === "keeper"));
+    // the keeper's last word about where the cat is must not outlive the link
+    expect(a.rt.status()).toMatchObject({ holding: false, room: null, behavior: null });
     cfg.meowCat = "lively";
     clock.advance(2000);
     expect(a.rt.status().mode).toBe("lively");
