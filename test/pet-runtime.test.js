@@ -228,6 +228,37 @@ suite("startCat", () => {
     }
   });
 
+  test("a window without Hyprland waits for the terminal's cell before it is placed, and guesses after a moment", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const view = () => keeper.views().find((v) => v.id !== "keeper");
+    const start = () => {
+      const rt = startCat({ env, socket, interactive: true, config: {}, hypr: null, seed: 1, step: faller, hub: createSenseHub(), now: clock.now, schedule: clock.schedule });
+      running.push(rt);
+      return rt;
+    };
+    const slow = start();
+    slow.setScreen({ columns: 126, rows: 77, renderer: "default", reducedMotion: false });
+    slow.setLedges(LEDGES);
+    await until(() => view());
+    await clock.pass(1000);
+    expect(view().shown).toBe(false);
+    expect(slow.grid()).toBe(null);
+    await clock.pass(700);
+    await until(() => view().shown);
+    expect(slow.grid().cell).toEqual({ w: 10, h: 20 });
+    slow.stop();
+    await until(() => !view());
+    // the terminal's own cell is placed at once
+    const quick = start();
+    quick.setScreen(SCREEN);
+    quick.setLedges(LEDGES);
+    await until(() => view()?.shown);
+    expect(quick.grid().cell).toEqual(CELL);
+  });
+
   test("turning the cat off in /config stops the link within 2 s, and on brings it back", async () => {
     const env = envFor();
     const socket = uniqueName();

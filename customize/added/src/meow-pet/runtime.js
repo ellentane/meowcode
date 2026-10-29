@@ -35,7 +35,11 @@ const BEAT_MS = 2000; // how often the setting is read again
 const AWAY_MS = 10 * 60 * 1000;
 const TRACE_MS = 60_000; // paw prints in the window it left
 const PRINTS = 6; // they fade one at a time (screen-view.js), a redraw for each
-const DEFAULT_CELL = { w: 10, h: 20 }; // until the view knows the terminal's cell
+const DEFAULT_CELL = { w: 10, h: 20 }; // when the terminal never tells its cell
+// How long a window without Hyprland waits for the terminal's cell before it guesses one: the cat
+// is placed in the window as soon as it is sent, and a guess that turns out wrong moves every
+// surface under it.
+const CELL_WAIT_MS = 1500;
 const FAR = 100_000; // px between windows placed without Hyprland
 const POINTER = new Set(["pet", "hold", "drop", "bat", "spot"]);
 const COMMANDS = new Set(["play", "treat", "nap", "wake"]);
@@ -106,6 +110,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let dead = false;
   let stopped = false;
   let beatCancel = null;
+  const startedAt = now();
   const timers = new Set(); // the script's lines
   const fades = new Set(); // the paw prints' redraws
   const subs = new Set();
@@ -180,7 +185,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   };
 
   // The window message: the client's rectangle on the desktop, its grid in desktop px, and
-  // whether its workspace is shown on a monitor. Null until the view says the terminal's size.
+  // whether its workspace is shown on a monitor. Null until the view says the terminal's size and,
+  // without Hyprland, its cell (or CELL_WAIT_MS has passed).
   function windowNow() {
     const { columns, rows } = screen;
     if (!(columns > 0 && rows > 0)) return null;
@@ -195,6 +201,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const rect = { at: client.at, size: client.size };
       return { rect, grid: gridOf(rect, s, { columns, rows, cell }), address: client.address, workspace: client.workspace?.id ?? null, shown };
     }
+    if (!screen.cell && now() - startedAt < CELL_WAIT_MS) return null;
     const cell = screen.cell ?? DEFAULT_CELL;
     const rect = { at: [farX(id), 0], size: [columns * cell.w, rows * cell.h] };
     return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: true };
@@ -204,6 +211,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     if (win) link?.send("window", win);
   }
   const guardedWindow = guard(sendWindow);
+  timers.add(schedule(guardedWindow, CELL_WAIT_MS + 10)); // the wait for the cell is over
 
   const sendHello = () =>
     link?.send("hello", { id, title, renderer: screen.renderer, cell: screen.cell ?? win?.grid.cell ?? null, reducedMotion: Boolean(screen.reducedMotion) });
