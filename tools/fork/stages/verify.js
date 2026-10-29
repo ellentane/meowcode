@@ -12,9 +12,10 @@
 //                 screen settles)
 //   tests         bun test, against the tree this binary was built from
 //
-// The TUI runs against a throwaway config (onboarding done, its directory trusted, nobody logged
-// in): what it shows can't depend on your settings, hooks, MCP servers or which folders you
-// trust, and verifying never touches your real config.
+// The TUI runs against a throwaway config (onboarding done, the first-run auto mode notice seen so
+// the screen settles, its directory trusted, nobody logged in): what it shows can't depend on your
+// settings, hooks, MCP servers or which folders you trust, and verifying never touches your real
+// config.
 import fs from "node:fs";
 import path from "node:path";
 import { REPO, sh, log } from "../lib/run.js";
@@ -34,10 +35,12 @@ function screen(bin, dir, version) {
   const cwd = path.join(dir, "cwd"), config = path.join(dir, "config");
   fs.mkdirSync(cwd, { recursive: true });
   fs.mkdirSync(config, { recursive: true });
-  fs.writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, theme: "dark", projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
-  // the cat naps (its closed eyes are what the screen waits for), so the screen settles
+  fs.writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, hasSeenAutoDefaultNotice: true, theme: "dark", projects: { [cwd]: { hasTrustDialogAccepted: true } } }));
+  // the cat naps (its closed eyes are what the screen waits for), so the screen settles. The nap
+  // comes once the cat is in the window: the keeper only hears the moments of the window that
+  // holds it, and a window waits a moment for the terminal's cell before it shows the cat.
   const script = path.join(dir, "cat-nap.jsonl");
-  fs.writeFileSync(script, `${JSON.stringify({ at: 0, event: { type: "interact", action: "nap" } })}\n`);
+  fs.writeFileSync(script, `${JSON.stringify({ at: 3000, event: { type: "interact", action: "nap" } })}\n`);
   const r = sh(python(), [path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
     "--until", `Meowcode v${version}`, "--until", "❯", "--until", "‿ ω ‿", "--", bin],
   { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "", MEOWCODE_CAT_SCRIPT: script } });
