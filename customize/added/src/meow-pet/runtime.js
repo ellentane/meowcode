@@ -25,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { useEffect, useState, useSyncExternalStore } from "../vendor/react/react.js";
 import { defaultHub } from "./senses.js";
-import { newInner, petPath, sanitizeName } from "./mood.js";
+import { newInner, petPath, sanitizeName, sanitizeText } from "./mood.js";
 import { connectCat } from "./view-link.js";
 import { startKeeper as realStartKeeper, keeperAllowed } from "./keeper.js";
 import { socketPath } from "./wire.js";
@@ -258,12 +258,15 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
         if (was || mine()) notify();
       }),
     );
-    link.on("trace", guard(heardTrace));
+    link.on("trace", guard((m) => heardTrace({ ...m, title: sanitizeText(m.title, 40), name: sanitizeName(m.name) })));
     link.on(
       "status",
       guard((m) => {
-        lastStatus = m;
-        if (m.inner && "name" in m.inner) setNameForSenses(m.inner.name);
+        // what /cat prints comes from another process: never an escape sequence
+        const inner = m.inner && typeof m.inner === "object" ? { ...m.inner, name: sanitizeName(m.inner.name) } : null;
+        const room = m.room && typeof m.room === "object" ? { id: m.room.id, title: sanitizeText(m.room.title, 40) } : null;
+        lastStatus = { ...m, inner, room };
+        if (inner && "name" in m.inner) setNameForSenses(inner.name);
       }),
     );
     win = windowNow();

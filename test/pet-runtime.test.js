@@ -228,6 +228,29 @@ suite("startCat", () => {
     }
   });
 
+  test("Final review I6: what /cat prints of the keeper's status is stripped of escape sequences", async () => {
+    const socket = uniqueName();
+    const server = net.createServer((c) => {
+      c.on("data", () => {});
+      const inner = { mood: 0.5, energy: 0.5, bond: 0.5, name: "\x1b]0;pwned\x07Mo\x1b[31mchi" };
+      c.write(`${JSON.stringify({ type: "status", holding: true, behavior: "sit", inner, mode: "adaptive", room: { id: "x", title: "\x1b[2Jproj\x1b[0m\u0007" } })}\n`);
+      c.write(`${JSON.stringify({ type: "trace", room: "nobody", side: null, at: 0, title: "\x1b[2J", name: "\x1b[1m" })}\n`);
+    });
+    await new Promise((r) => server.listen(socket, r));
+    try {
+      const rt = startCat({ env: envFor(), socket, interactive: true, config: {}, hypr: null, seed: 1, step: faller, hub: createSenseHub() });
+      running.push(rt);
+      rt.setScreen(SCREEN);
+      await until(() => rt.status().room);
+      const st = rt.status();
+      expect(st.inner.name).toBe("Mochi");
+      expect(st.room).toEqual({ id: "x", title: "proj" });
+      expect(JSON.stringify(st)).not.toMatch(/\\u001b|\\u0007/);
+    } finally {
+      server.close();
+    }
+  });
+
   test("a window without Hyprland waits for the terminal's cell before it is placed, and guesses after a moment", async () => {
     const env = envFor();
     const socket = uniqueName();
