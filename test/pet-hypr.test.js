@@ -10,7 +10,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/hypr.js`);
 const suite = present ? describe : describe.skip;
-const { findWindow, handshake, neighbors, watchHypr, toRow, cellSize } = present ? await import(`${SRC}/meow-pet/hypr.js`) : {};
+const { findWindow, handshake, neighbors, watchHypr, toRow, cellSize, readMonitors } = present ? await import(`${SRC}/meow-pet/hypr.js`) : {};
 
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/hypr-clients-two-kitty.json", import.meta.url), "utf8"));
 const withTitle = (clients, i, title) => clients.map((c, j) => (j === i ? { ...c, title } : c));
@@ -82,6 +82,20 @@ suite("cells and pixels", () => {
   test("cell size is the window's size over the session's columns and rows", () => {
     expect(cellSize(fixture[0], { columns: 127, rows: 73 })).toEqual({ w: 1269 / 127, h: 1543 / 73 });
     expect(cellSize(fixture[0], { columns: 0, rows: 73 })).toBe(null);
+  });
+});
+
+suite("monitors", () => {
+  test("hyprctl's monitors come back as a list, and nothing without Hyprland", async () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "hyprctl-"));
+    try {
+      fs.writeFileSync(path.join(bin, "hyprctl"), `#!/bin/sh\n[ "$*" = "-j monitors" ] && echo '[{"id":0,"scale":1.5,"activeWorkspace":{"id":1,"name":"1"}}]'\n`, { mode: 0o755 });
+      const env = { PATH: `${bin}:${process.env.PATH}`, HYPRLAND_INSTANCE_SIGNATURE: "sig1" };
+      expect(await readMonitors(env)).toEqual([{ id: 0, scale: 1.5, activeWorkspace: { id: 1, name: "1" } }]);
+      expect(await readMonitors({ PATH: env.PATH })).toBe(null);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1,0 +1,195 @@
+// The cat's surfaces in desktop pixels (meow-pet/world.js): ledges found in a frame of cells, a
+// window's text grid placed on the desktop, a room per window and the neighbours the cat can hop
+// to. Uses the recording of two kitty windows side by side (127x73 cells of 10x21.1 px).
+// Imports the generated tree (MEOWCODE_SRC=...).
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+
+const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+const present = fs.existsSync(`${SRC}/meow-pet/world.js`);
+const suite = present ? describe : describe.skip;
+const { scanLedges, scrollShift, gridOf, roomOf, neighbors, surfaceBelow, localWorld, toLocal, toDesktop } = present ? await import(`${SRC}/meow-pet/world.js`) : {};
+
+const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/hypr-clients-two-kitty.json", import.meta.url), "utf8"));
+const [winA, winB] = fixture;
+const layout = { columns: 127, rows: 73, cell: { w: 10, h: 21.1 } };
+
+// a frame from rows of text: a space is blank
+const frame = (rows) => ({ width: rows[0].length, height: rows.length, blank: (x, y) => rows[y][x] === " " });
+
+suite("scanLedges", () => {
+  test("a text block's top row is a ledge, the rows under it aren't", () => {
+    const screen = frame(["                    ", "                    ", "  ##############    ", "  ##############    ", "  ##############    "]);
+    expect(scanLedges(screen, { minCols: 4 })).toEqual([{ c0: 2, c1: 15, row: 2 }]);
+  });
+  test("a ledge needs the blank row above across its whole width", () => {
+    const screen = frame(["                    ", "      #             ", "####################", "                    "]);
+    // the mark on row 1 splits the block under it into two parts, and the mark has no room itself
+    expect(scanLedges(screen, { minCols: 5 })).toEqual([
+      { c0: 0, c1: 5, row: 2 },
+      { c0: 7, c1: 19, row: 2 },
+    ]);
+    expect(scanLedges(screen, { minCols: 8 })).toEqual([{ c0: 7, c1: 19, row: 2 }]);
+    expect(scanLedges(screen, { minCols: 14 })).toEqual([]);
+  });
+  test("narrower than minCols is no ledge", () => {
+    const screen = frame(["            ", "            ", "  #####     "]);
+    expect(scanLedges(screen, { minCols: 5 })).toEqual([{ c0: 2, c1: 6, row: 2 }]);
+    expect(scanLedges(screen, { minCols: 6 })).toEqual([]);
+  });
+  test("three blank cells split a run of text in two, two do not", () => {
+    const screen = frame(["                    ", "                    ", "####   ####  #######"]);
+    expect(scanLedges(screen, { minCols: 3 })).toEqual([
+      { c0: 0, c1: 3, row: 2 },
+      { c0: 7, c1: 19, row: 2 },
+    ]);
+  });
+  test("keep-out rows hold no ledge", () => {
+    const screen = frame(["            ", "            ", "  ########  ", "            ", "            ", "  ########  "]);
+    expect(scanLedges(screen, { minCols: 4 }).map((l) => l.row)).toEqual([2, 5]);
+    expect(scanLedges(screen, { minCols: 4, keepOut: [{ y0: 5, y1: 5 }] }).map((l) => l.row)).toEqual([2]);
+    expect(scanLedges(screen, { minCols: 4, keepOut: [{ y0: 2, y1: 5 }] })).toEqual([]);
+  });
+  test("a block on the first row has no blank row above it", () => {
+    expect(scanLedges(frame(["########", "        "]), { minCols: 2 })).toEqual([]);
+  });
+});
+
+suite("scrollShift", () => {
+  const frameA = Int32Array.from({ length: 20 }, (_, i) => 1000 + i * 7);
+  test("finds content moved up 3 rows", () => {
+    const next = Int32Array.from({ length: 20 }, (_, i) => (i + 3 < 20 ? frameA[i + 3] : 5000 + i));
+    expect(scrollShift(frameA, next)).toBe(3);
+  });
+  test("returns 0 for unrelated frames", () => {
+    const next = Int32Array.from({ length: 20 }, (_, i) => 9000 + i * 13);
+    expect(scrollShift(frameA, next)).toBe(0);
+  });
+  test("a frame that did not move is no shift", () => {
+    expect(scrollShift(frameA, frameA)).toBe(0);
+  });
+});
+
+suite("gridOf", () => {
+  test("centres kitty's padding and applies the monitor scale", () => {
+    // 1269 px over 127 cells of 10 is 1270: the padding is floor(-1 / 2), and the height's is floor(2.7 / 2)
+    expect(gridOf(winA, 1, layout)).toEqual({ x: 5, y: 52, cols: 127, rows: 73, cell: { w: 10, h: 21.1 } });
+    // at 1.5 the window is 1903.5 x 2314.5 physical px from (9, 76.5); kitty's cells are 14 x 31 there
+    expect(gridOf(winA, 1.5, { columns: 127, rows: 73, cell: { w: 14, h: 31 } })).toEqual({ x: 71, y: 101.5, cols: 127, rows: 73, cell: { w: 14, h: 31 } });
+  });
+});
+
+suite("roomOf", () => {
+  const grid = { x: 100, y: 50, cols: 80, rows: 24, cell: { w: 10, h: 20 } };
+  test("turns cell ledges into desktop pixels", () => {
+    const room = roomOf({ id: "a", grid, ledges: [{ c0: 2, c1: 11, row: 5 }] });
+    expect(room).toEqual({
+      id: "a",
+      x0: 100,
+      x1: 899,
+      top: 50,
+      bottom: 530,
+      platforms: [
+        { x0: 100, x1: 899, y: 530 },
+        { x0: 120, x1: 219, y: 150 },
+      ],
+    });
+  });
+  test("a room without ledges is its floor", () => {
+    expect(roomOf({ id: "a", grid, ledges: [] }).platforms).toEqual([{ x0: 100, x1: 899, y: 530 }]);
+  });
+});
+
+suite("surfaceBelow", () => {
+  const room = { x0: 0, x1: 199, top: 0, bottom: 300, platforms: [{ x0: 0, x1: 199, y: 300 }, { x0: 50, x1: 99, y: 200 }, { x0: 60, x1: 80, y: 120 }] };
+  test("is the highest platform at or under y in that column", () => {
+    expect(surfaceBelow(room, 70, 0)).toBe(120);
+    expect(surfaceBelow(room, 70, 121)).toBe(200);
+    expect(surfaceBelow(room, 70, 200)).toBe(200);
+    expect(surfaceBelow(room, 10, 0)).toBe(300);
+    expect(surfaceBelow(room, 10, 301)).toBe(null);
+    expect(surfaceBelow(room, 250, 0)).toBe(null);
+  });
+});
+
+suite("neighbors", () => {
+  const room = (client, id, ledges = []) => roomOf({ id, grid: gridOf(client, 1, layout), ledges });
+  const pair = () => {
+    const [a, b] = [room(winA, "a"), room(winB, "b")];
+    return { a, b, footY: a.bottom };
+  };
+
+  test("the fixture's two windows are neighbours both ways", () => {
+    const { a, b, footY } = pair();
+    expect(neighbors([a, b], a, footY)).toEqual({ left: null, right: { id: "b", land: b.bottom } });
+    expect(neighbors([a, b], b, footY)).toEqual({ left: { id: "a", land: a.bottom }, right: null });
+  });
+  test("a window 64+ px higher is out of reach", () => {
+    const { a, b, footY } = pair();
+    const shifted = (dy) => ({ ...b, top: b.top - dy, bottom: b.bottom - dy, platforms: b.platforms.map((p) => ({ ...p, y: p.y - dy })) });
+    expect(neighbors([a, shifted(64)], a, footY).right).toBe(null);
+    expect(neighbors([a, shifted(200)], a, footY).right).toBe(null);
+  });
+  test("a window lower than the cat is reached by dropping, as long as it spans the cat's height", () => {
+    const { a, b } = pair();
+    const lower = { ...b, top: b.top + 400, bottom: b.bottom + 400, platforms: b.platforms.map((p) => ({ ...p, y: p.y + 400 })) };
+    expect(neighbors([a, lower], a, lower.top + 1).right).toEqual({ id: "b", land: lower.bottom });
+    expect(neighbors([a, lower], a, lower.top).right).toBe(null);
+  });
+  test("a gap over 40 px is a wall", () => {
+    const { a, b, footY } = pair();
+    const far = (dx) => ({ ...b, x0: b.x0 + dx, x1: b.x1 + dx, platforms: b.platforms.map((p) => ({ ...p, x0: p.x0 + dx, x1: p.x1 + dx })) });
+    const gap = b.x0 - (a.x1 + 1);
+    expect(neighbors([a, far(40 - gap)], a, footY).right).not.toBe(null);
+    expect(neighbors([a, far(41 - gap)], a, footY).right).toBe(null);
+  });
+  test("it lands on the highest surface up to a cat's height above the feet", () => {
+    const left = { id: "l", x0: 0, x1: 999, top: 0, bottom: 500, platforms: [{ x0: 0, x1: 999, y: 500 }] };
+    const right = (...ys) => ({ id: "r", x0: 1005, x1: 1999, top: 0, bottom: 500, platforms: [{ x0: 1005, x1: 1999, y: 500 }, ...ys.map((y) => ({ x0: 1005, x1: 1100, y }))] });
+    expect(neighbors([left, right(436)], left, 500).right.land).toBe(436);
+    expect(neighbors([left, right(435)], left, 500).right.land).toBe(500);
+    expect(neighbors([left, right(436, 470)], left, 500).right.land).toBe(436);
+    // a ledge only past the first 32 px doesn't count
+    const past = right();
+    past.platforms.push({ x0: 1037, x1: 1100, y: 450 });
+    expect(neighbors([left, past], left, 500).right.land).toBe(500);
+    past.platforms[1].x0 = 1036;
+    expect(neighbors([left, past], left, 500).right.land).toBe(450);
+    // and to the left, the strip is the 32 px nearest the side
+    const ledged = { ...left, platforms: [...left.platforms, { x0: 900, x1: 967, y: 450 }] };
+    expect(neighbors([ledged, right()], right(), 500).left.land).toBe(500);
+    ledged.platforms[1].x1 = 968;
+    expect(neighbors([ledged, right()], right(), 500).left.land).toBe(450);
+  });
+  test("a room is not its own neighbour", () => {
+    const { a, footY } = pair();
+    expect(neighbors([a], a, footY)).toEqual({ left: null, right: null });
+  });
+});
+
+suite("localWorld", () => {
+  const build = () => roomOf({ id: "a", grid: { x: 100, y: 50, cols: 80, rows: 24, cell: { w: 10, h: 20 } }, ledges: [{ c0: 2, c1: 11, row: 5 }] });
+  test("is the room in its own pixels", () => {
+    const room = build();
+    const world = localWorld(room, { left: null, right: { land: 480 } });
+    expect(world).toEqual({
+      width: 800,
+      height: 480,
+      platforms: [
+        { x0: 0, x1: 799, y: 480 },
+        { x0: 20, x1: 119, y: 100 },
+      ],
+      exits: { left: null, right: { land: 480 } },
+      props: [],
+    });
+  });
+  test("round-trips with toDesktop", () => {
+    const room = build();
+    const world = localWorld(room, { left: null, right: null });
+    const back = world.platforms.map((p) => ({ x0: toDesktop(room, { x: p.x0, y: p.y }).x, x1: toDesktop(room, { x: p.x1, y: p.y }).x, y: toDesktop(room, { x: p.x0, y: p.y }).y }));
+    expect(back).toEqual(room.platforms);
+    const p = { x: 345, y: 211 };
+    expect(toDesktop(room, toLocal(room, p))).toEqual(p);
+    expect(toLocal(room, { x: 100, y: 50 })).toEqual({ x: 0, y: 0 });
+  });
+});

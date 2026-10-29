@@ -22,11 +22,11 @@ const EVENTS = new Set(["movewindow", "openwindow", "closewindow", "workspace", 
 
 export const hyprAvailable = (env = process.env) => Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
 
-// hyprctl's clients, or null
-export function readClients(env = process.env) {
+// what `hyprctl -j <what>` prints as a list, or null
+function readList(what, env) {
   if (!hyprAvailable(env)) return Promise.resolve(null);
   return new Promise((resolve) => {
-    execFile("hyprctl", ["-j", "clients"], { timeout: 2000, env }, (err, out) => {
+    execFile("hyprctl", ["-j", what], { timeout: 2000, env }, (err, out) => {
       if (err) return resolve(null);
       try {
         const v = JSON.parse(out);
@@ -37,6 +37,12 @@ export function readClients(env = process.env) {
     });
   });
 }
+
+// hyprctl's clients, or null
+export const readClients = (env = process.env) => readList("clients", env);
+
+// hyprctl's monitors ({ id, scale, activeWorkspace: { id }, ... }), or null
+export const readMonitors = (env = process.env) => readList("monitors", env);
 
 export function findWindow({ clients, token }) {
   return (clients ?? []).find((c) => typeof c?.title === "string" && c.title.includes(token)) ?? null;
