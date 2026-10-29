@@ -111,6 +111,47 @@ suite("the run", () => {
   });
 });
 
+suite("zero dt", () => {
+  const finite = (v) => v === null || Number.isFinite(v);
+  test("never makes a NaN, in any phase", () => {
+    const stepsTo = (phase, input) => {
+      const c = cat();
+      for (let i = 0; i < 600 && c.g.phase !== phase; i++) c.drive(1 / 60, input(c));
+      expect(c.g.phase).toBe(phase);
+      return c;
+    };
+    const run = (c) => ({ walk: 1, left: 400 - c.x, wall: true });
+    const cats = {
+      still: cat(),
+      antic: stepsTo("antic", run),
+      run: stepsTo("run", run),
+      skid: stepsTo("skid", run),
+      scratch: stepsTo("scratch", (c) => ({ ...run(c), walk: c.g.phase === "skid" ? 0 : 1 })),
+      turn: (() => {
+        const c = stepsTo("run", run);
+        for (let i = 0; i < 600 && c.g.phase !== "turn"; i++) c.drive(1 / 60, { walk: -1 });
+        return c;
+      })(),
+    };
+    expect(Object.keys(cats)).toHaveLength(6);
+    for (const [phase, c] of Object.entries(cats)) {
+      for (const input of [{ walk: 1 }, { walk: 0 }, { walk: -1, left: 0 }, { walk: 1, left: 400 - c.x, wall: true }]) {
+        const r = stepGait(c.g, 0, { ...open, ...input, x: c.x });
+        expect([phase, finite(r.vx)]).toEqual([phase, true]);
+        for (const v of Object.values(r.g)) expect(typeof v === "number" ? Number.isFinite(v) : true).toBe(true);
+      }
+    }
+    const air = stepGait(newGait(), 0, { ...open, grounded: false, vy: -1, x: 0 });
+    expect(air.vx).toBeNull();
+  });
+  test("a run step of zero length goes nowhere", () => {
+    const c = cat();
+    for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 1 });
+    const r = stepGait(c.g, 0, { ...open, walk: 1, x: c.x });
+    expect(r.vx).toBe(0);
+  });
+});
+
 suite("the mark", () => {
   // runs at a mark `dist` px ahead of x = 100, letting go of walk once the gait starts to skid
   function toMark(dist, { wall = false, dt = 1 / 60, seconds = 8 } = {}) {
@@ -135,7 +176,8 @@ suite("the mark", () => {
     expect(Math.abs(atMark.x - mark)).toBeLessThan(0.02);
     expect(Math.abs(atMark.v0 - 37.5)).toBeLessThan(1);
     let end = atMark.x;
-    while (c.g.phase === "skid") { c.drive(1 / 60, { walk: 0, left: mark - c.x }); end = c.x; }
+    for (let i = 0; i < 60 && c.g.phase === "skid"; i++) { c.drive(1 / 60, { walk: 0, left: mark - c.x }); end = c.x; }
+    expect(c.g.phase).not.toBe("skid");
     expect(Math.abs(end - atMark.x - 1.7)).toBeLessThan(0.3);
   });
   test("the skid is on the gather frame and stops in 0.16 s", () => {
@@ -173,6 +215,22 @@ suite("the mark", () => {
     const { c } = toMark(200);
     expect(collapse(c.trace.map((s) => s.phase))).toEqual(["antic", "run", "skid", "still"]);
   });
+  test("holding walk into the mark stays still instead of setting off again", () => {
+    for (const wall of [true, false]) {
+      const c = cat();
+      for (let i = 0; i < 60 * 12; i++) c.drive(1 / 60, { walk: 1, left: 300 - c.x, wall });
+      const phases = collapse(c.trace.map((s) => s.phase));
+      expect(phases).toEqual(wall ? ["antic", "run", "skid", "scratch", "still"] : ["antic", "run", "skid", "still"]);
+      expect(c.trace.filter((s) => s.dust.length)).toHaveLength(2);
+    }
+  });
+  test("walking away from the mark sets off again", () => {
+    const c = cat();
+    for (let i = 0; i < 60 * 6; i++) c.drive(1 / 60, { walk: 1, left: 300 - c.x });
+    expect(c.g.phase).toBe("still");
+    c.drive(1 / 60, { walk: -1, left: 200 });
+    expect(c.g.phase).toBe("antic");
+  });
   test("letting go in the open skids and stands, wall or not", () => {
     const c = cat();
     for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 1, left: 5000 - c.x, wall: true });
@@ -187,7 +245,8 @@ suite("turning", () => {
     for (let i = 0; i < 90; i++) c.drive(1 / 60, { walk: 1 });
     expect(c.g.phase).toBe("run");
     const from = c.trace.length;
-    while (c.trace.length === from || c.g.phase !== "run") c.drive(1 / 60, { walk: -1 });
+    for (let i = 0; i < 120 && (c.trace.length === from || c.g.phase !== "run"); i++) c.drive(1 / 60, { walk: -1 });
+    expect(c.g.phase).toBe("run");
     const after = c.trace.slice(from);
     expect(collapse(after.map((s) => s.name)).slice(0, 4)).toEqual(["E2", "SE1", "SW1", "W2"]);
     expect(collapse(after.map((s) => s.phase)).slice(0, 4)).toEqual(["skid", "turn", "antic", "run"]);
