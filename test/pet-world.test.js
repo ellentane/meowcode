@@ -88,6 +88,11 @@ suite("scrollShift", () => {
     next[10] = 78; // a spinner on a text row
     expect(scrollShift(sparse(words, 8), next)).toBe(0);
   });
+  test("a heavily changed frame with three rows surviving is no scroll", () => {
+    const prev = Int32Array.from({ length: 20 }, (_, i) => 100 + i);
+    const next = Int32Array.from({ length: 20 }, (_, i) => (i === 0 || i === 1 || i === 2 ? prev[i + 3] : 900 + i));
+    expect(scrollShift(prev, next)).toBe(0);
+  });
   test("fewer than three text rows in common is too little to call a scroll", () => {
     expect(scrollShift(sparse([11, 22], 8), sparse([11, 22], 6))).toBe(0);
   });
@@ -173,12 +178,19 @@ suite("neighbors", () => {
     expect(neighbors([a, far(40 - gap)], a, footY).right).not.toBe(null);
     expect(neighbors([a, far(41 - gap)], a, footY).right).toBe(null);
   });
-  test("a window overlapping the side is not a neighbour on it", () => {
+  test("touching windows are neighbours both ways though their grids overlap by a pixel", () => {
+    const touching = { ...winB, at: [winA.at[0] + winA.size[0], winB.at[1]] };
+    const [a, b] = [roomOf({ id: "a", grid: gridOf(winA, 1, layout), ledges: [] }), roomOf({ id: "b", grid: gridOf(touching, 1, layout), ledges: [] })];
+    expect(b.x0 - (a.x1 + 1)).toBe(-1);
+    expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom });
+    expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom });
+  });
+  test("a window overlapping the side by more than 4 px is not a neighbour on it", () => {
     const { a, b, footY } = pair();
     const gap = b.x0 - (a.x1 + 1);
     const over = (dx) => ({ ...b, x0: b.x0 + dx, x1: b.x1 + dx, platforms: b.platforms.map((p) => ({ ...p, x0: p.x0 + dx, x1: p.x1 + dx })) });
-    expect(neighbors([a, over(-gap)], a, footY).right).not.toBe(null);
-    expect(neighbors([a, over(-gap - 1)], a, footY).right).toBe(null);
+    expect(neighbors([a, over(-gap - 4)], a, footY).right).not.toBe(null);
+    expect(neighbors([a, over(-gap - 5)], a, footY).right).toBe(null);
   });
   test("it lands on the highest surface up to a cat's height above the feet", () => {
     const left = { id: "l", x0: 0, x1: 999, top: 0, bottom: 500, platforms: [{ x0: 0, x1: 999, y: 500 }] };

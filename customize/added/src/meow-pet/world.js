@@ -13,6 +13,7 @@
 const GAP = 3; // blank cells that split one run of text from the next
 const CAT = 64; // the cat's height in pixels: how far up it can hop
 const NEAR = 40; // the most two windows' sides may be apart and still be one open side
+const OVERLAP = 4; // the most two grids may overlap: touching windows with negative padding do by a pixel
 const MATCHES = 3; // unique rows that must agree for a scroll
 const STRIP = 32; // the width past a side where the cat lands
 
@@ -55,8 +56,9 @@ export function scanLedges(screen, { keepOut = [], minCols } = {}) {
 
 // How far the frame's rows moved up between two frames, from their per-row fingerprints: the
 // smallest n (up to half the height) for which at least MATCHES rows of `next` are rows of `prev`
-// n lower, or 0. Only rows whose fingerprint is unique in `prev` count: blank and repeated rows
-// match at any shift, so they say nothing, and a frame that did not move has no shift.
+// n lower, and they are at least half of the rows of `prev` that could have moved up n, or 0. Only
+// rows whose fingerprint is unique in `prev` count: blank and repeated rows match at any shift, so
+// they say nothing, and a frame that did not move has no shift.
 export function scrollShift(prev, next) {
   const h = next.length;
   if (prev.length === h && next.every((v, i) => v === prev[i])) return 0;
@@ -64,8 +66,13 @@ export function scrollShift(prev, next) {
   for (const v of prev) seen.set(v, (seen.get(v) ?? 0) + 1);
   for (let n = 1; n <= Math.floor(h / 2); n++) {
     let same = 0;
-    for (let i = 0; i < h - n; i++) if (next[i] === prev[i + n] && seen.get(prev[i + n]) === 1) same++;
-    if (same >= MATCHES) return n;
+    let candidates = 0;
+    for (let i = 0; i < h - n; i++) {
+      if (seen.get(prev[i + n]) !== 1) continue;
+      candidates++;
+      if (next[i] === prev[i + n]) same++;
+    }
+    if (same >= MATCHES && same * 2 >= candidates) return n;
   }
   return 0;
 }
@@ -101,7 +108,7 @@ export function surfaceBelow(room, x, y) {
 
 // The rooms the cat can hop to from `room` with its feet at footY: { left, right }, each
 // { id, land } or null. A room is reachable when its near side is no more than NEAR past this
-// room's (a window overlapping the side is not a neighbour), it reaches above the feet and its
+// room's (or overlapping it by up to OVERLAP), it reaches above the feet and its
 // floor is no more than one cat height above them, and it has a surface under the first STRIP
 // pixels past the side that is a drop or no more than one cat height up. land is the highest
 // such surface.
@@ -114,7 +121,7 @@ export function neighbors(rooms, room, footY) {
     for (const side of ["left", "right"]) {
       const right = side === "right";
       const gap = right ? other.x0 - (room.x1 + 1) : room.x0 - (other.x1 + 1);
-      if (gap < 0 || gap > NEAR || gap >= best[side]) continue;
+      if (gap < -OVERLAP || gap > NEAR || gap >= best[side]) continue;
       let land = null;
       for (let i = 0; i < STRIP; i++) {
         const s = surfaceBelow(other, right ? other.x0 + i : other.x1 - i, footY - CAT);
