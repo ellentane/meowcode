@@ -42,11 +42,14 @@ function screen(bin, dir, version) {
   // holds it, and a window waits a moment for the terminal's cell before it shows the cat.
   const script = path.join(dir, "cat-nap.jsonl");
   fs.writeFileSync(script, `${JSON.stringify({ at: 3000, event: { type: "interact", action: "nap" } })}\n`);
-  const r = sh("env", [...unsetMarkers(), python(), path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
-    "--until", `Meowcode v${version}`, "--until", "❯", "--until", "‿ ω ‿", "--", bin],
-  { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "", MEOWCODE_CAT_SCRIPT: script } });
-  fs.rmSync(cwd, { recursive: true, force: true });
-  try { return JSON.parse(r.stdout); } catch { return null; }
+  try {
+    const r = sh("env", [...unsetMarkers(), python(), path.join(REPO, "scripts/pty-harness.py"), "--cells", "--cols", "120", "--rows", "36", "--seconds", "30",
+      "--until", `Meowcode v${version}`, "--until", "❯", "--until", "‿ ω ‿", "--", bin],
+    { allowFail: true, timeout: 90_000, cwd, env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: config, ANTHROPIC_API_KEY: "", MEOWCODE_CAT_SCRIPT: script } });
+    try { return JSON.parse(r.stdout); } catch { return null; }
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 const pinkish = (hex) => {
