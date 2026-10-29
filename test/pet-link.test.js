@@ -174,6 +174,35 @@ suite("the link", () => {
     expect(after.y).toBe(before.y);
   });
 
+  test("Final review I4: the keeper's own window holding the cat closes, and the cat goes on where it was", async () => {
+    const keep = keeperStarter({ step: runner });
+    const gridA = gridOf(winA, 1, LAYOUT);
+    const wall = gridA.x + 126 * CELL.w - 64; // it runs to A's right side and stays there
+    // the first keeper starts the cat near that side; the next one starts from what it was told
+    const start = keep.start;
+    keep.start = (o) => start(keep.all.length ? o : { ...o, from: { room: "k", x: wall - 100, y: gridA.y + 77 * CELL.h } });
+    const env = envFor();
+    const name = uniqueName();
+    // two tabs of window A: the keeper's, looked at and holding the cat, and another
+    const k = link(name, keep, env, "k");
+    show(k, winA, { focused: true });
+    await until(() => keep.live.size === 1);
+    const first = keep.all[0];
+    const t = link(name, keep, env, "t");
+    show(t, winA);
+    await until(() => t.last("cat")?.x === wall, 5000);
+    expect(t.last("cat").room).toBe("k");
+    const seen = t.all("cat").length;
+    k.l.stop();
+    t.l.send("focus", { focused: true }); // the tab left is the one looked at now
+    await until(() => keep.live.size === 1 && !keep.live.has(first), 500);
+    // the new keeper's cats: where it was, not the middle of the window
+    await until(() => t.all("cat").length > seen && t.last("cat").room === "t", 3000);
+    const after = t.all("cat").slice(seen);
+    expect(after.every((m) => m.x === wall)).toBe(true);
+    expect(t.last("cat")).toMatchObject({ room: "t", x: wall });
+  }, 15_000);
+
   test("re-sends its state after reconnecting", async () => {
     const env = envFor();
     const name = uniqueName();

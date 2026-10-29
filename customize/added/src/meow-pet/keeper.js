@@ -14,6 +14,11 @@
 // left, the window was hidden or its workspace is no longer shown). Through the door it comes in by the new room's side nearest
 // the old one. The room it left gets the paw prints.
 //
+// A keeper taking over starts the cat from the last cat message a view got: in the window it was
+// in once that window is back (it waits FROM_WAIT_MS for it); when that window is gone (it was the
+// old keeper's own, now closed), where it was in the room there or within a cat's width of it, else
+// through the door of the most recently focused room, by the side nearest where it was.
+//
 // Ticks: every 33 ms while the cat moves or what it shows changes, 333 ms at rest, none while no
 // view is focused; a message from a view brings the next tick forward. pet.json is saved every
 // 60 s and on stop(). Anything that throws writes one line to meowcode/cat.log, counts a failure
@@ -33,7 +38,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createBrain, step as brainStep, setWorld, enter, rng } from "./brain.js";
-import { CAT_H } from "./body.js";
+import { CAT_W, CAT_H } from "./body.js";
 import { roomOf, neighbors, localWorld, toDesktop, toLocal } from "./world.js";
 import { loadPet, savePet, petPath, elapse, sanitizeName, sanitizeText } from "./mood.js";
 import { readCatMode } from "./settings.js";
@@ -47,6 +52,7 @@ const DOOR_MS = 3000;
 const WALK_GRACE_MS = 12_000; // a room the cat could walk to gets it through the door after this
 const MAX_QUEUE = 256 * 1024; // bytes waiting for a view that stopped reading
 const FROM_WAIT_MS = 1000; // how long a keeper taking over waits for the window the cat was in
+const NEAR_ROOM = CAT_W; // px from the cat's middle to a room that takes it where it was
 const FAIL_MS = 60_000;
 const FAILS = 3;
 const MAX_MOMENTS = 64;
@@ -236,19 +242,33 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     return to;
   }
 
+  // The room the cat goes on in when the window it was in is gone (the old keeper's own, closed):
+  // the room its middle is over, else the nearest within NEAR_ROOM of it, else null.
+  function roomUnder(all, p) {
+    const mid = { x: p.x + CAT_W / 2, y: p.y - CAT_H / 2 };
+    const away = (r) => Math.hypot(Math.max(r.x0 - mid.x, mid.x - r.x1, 0), Math.max(r.top - mid.y, mid.y - r.bottom, 0));
+    let best = null;
+    for (const r of all) if (away(r) <= NEAR_ROOM && (!best || away(r) < away(best))) best = r;
+    return best;
+  }
+
   function begin(t, all) {
     const at = from && all.find((r) => r.id === from.room);
     if (from && !at && t - started < FROM_WAIT_MS) return false;
-    const room = at || latest(all);
+    const where = from && num(from.x) && num(from.y);
+    // its window didn't come back: where it was, if a room is there, else through the door
+    const under = !at && where ? roomUnder(all, from) : null;
+    const room = at || under || latest(all);
     if (!room) return false;
     const w = worldFor(all, room, room.bottom);
     brain = createBrain({ inner, world: w.world, seed: random() * 2 ** 32, now: t });
     home = room.key;
     lastSave = t;
-    if (at && num(from.x) && num(from.y)) {
+    if ((at || under) && where) {
+      // clamped into the room by place() below
       const p = toLocal(room, from);
       brain = { ...brain, body: { ...brain.body, ...p, facing: from.facing === "left" ? "left" : "right", grounded: true } };
-    }
+    } else if (where) brain = enter(brain, { side: from.x + CAT_W / 2 < (room.x0 + room.x1) / 2 ? "left" : "right" });
     place(w);
     statusDue = true;
     return true;

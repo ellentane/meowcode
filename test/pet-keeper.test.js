@@ -381,6 +381,42 @@ suite("the keeper", () => {
     expect(b.last("cat")).toMatchObject({ room: "b", x: 1500, y: FLOOR });
   });
 
+  test("Final review I4: the old keeper's window gone, the cat goes on where it was", async () => {
+    // "k" was the old keeper's own window, closed with it: the cat was over B
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { type: "cat", seq: 9, room: "k", x: gridB.x + 300, y: FLOOR, facing: "left" } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    const b = await windowView(k, "b", winB);
+    clock.advance(500); // it waits a moment for "k"
+    await a.flushed();
+    expect(a.last("cat")).toBe(null);
+    clock.advance(1000);
+    await until(() => b.last("cat"));
+    expect(b.last("cat")).toMatchObject({ room: "b", x: gridB.x + 300, y: FLOOR, facing: "left" });
+    expect(b.last("trace")).toBe(null);
+  });
+
+  test("Final review I4: just past a room's side, the cat is put back inside it", async () => {
+    const clock = fakeTime();
+    const right = gridB.x + 126 * CELL.w; // B's grid ends here
+    const k = await keeperOn({ ...clock, step: faller, from: { type: "cat", seq: 9, room: "k", x: right - 20, y: FLOOR } });
+    await windowView(k, "a", winA, { focused: true });
+    const b = await windowView(k, "b", winB);
+    clock.advance(1500);
+    await until(() => b.last("cat"));
+    expect(b.last("cat")).toMatchObject({ room: "b", x: right - 64, y: FLOOR });
+  });
+
+  test("Final review I4: far from every room, the cat comes through the door by the side nearest where it was", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { type: "cat", seq: 9, room: "k", x: 9000, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    clock.advance(1500);
+    await until(() => a.last("cat"));
+    // in by A's right side, facing in
+    expect(a.last("cat")).toMatchObject({ room: "a", x: gridA.x + 126 * CELL.w - 64, y: FLOOR, facing: "left" });
+  });
+
   test("commands reach the brain", async () => {
     const clock = fakeTime();
     const k = await keeperOn({ ...clock });
