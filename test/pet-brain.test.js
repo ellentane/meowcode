@@ -9,8 +9,9 @@ const present = fs.existsSync(`${SRC}/meow-pet/brain.js`);
 const suite = present ? describe : describe.skip;
 const { rng, createBrain, step, setWorld, enter, BEHAVIORS } = present ? await import(`${SRC}/meow-pet/brain.js`) : {};
 const { newInner } = present ? await import(`${SRC}/meow-pet/mood.js`) : {};
+const { FRAMES } = present ? await import(`${SRC}/meow-pet/neko.js`) : {};
 
-const floor = { width: 80, height: 4, platforms: [{ x0: 0, x1: 79, y: 3 }], props: [] };
+const floor = { width: 560, height: 84, platforms: [{ x0: 0, x1: 559, y: 84 }], props: [] };
 const SNAP = { status: "idle", blockedOn: null, streaming: false, typing: null, focused: true, away: false, helpers: 0 };
 
 // Runs the brain for `seconds` at 10 Hz. `moments` is [{ at: seconds, moment }]. Returns one entry per frame.
@@ -54,12 +55,12 @@ suite("the brain", () => {
     expect(frames.at(-1).inner.mood).toBeLessThan(0.2);
   });
   test("waiting for permission: it goes to the prompt and shows ?", () => {
-    const world = { ...floor, prompt: { x: 60 } };
+    const world = { ...floor, prompt: { x: 420 } };
     const frames = run({ status: "waiting", blockedOn: "permission" }, 10, { world });
     const last = frames.at(-1);
     expect(last.behavior).toBe("attend");
     expect(last.render.effects.some((e) => e.glyph === "?")).toBe(true);
-    expect(Math.abs(last.render.x + 4 - 60)).toBeLessThanOrEqual(6);
+    expect(Math.abs(last.render.x + 32 - 420)).toBeLessThanOrEqual(42);
   });
   test("a Bash command starting makes it pounce", () => {
     const frames = run({ status: "working" }, 8, { moments: [{ at: 4, moment: { type: "tool", phase: "start", name: "Bash" } }] });
@@ -99,16 +100,16 @@ suite("the brain", () => {
     expect(stops).toBeGreaterThan(0);
   });
   test("picked up it follows the pointer; dropped it falls and lands", () => {
-    const world = { width: 80, height: 20, platforms: [{ x0: 0, x1: 79, y: 19 }, { x0: 30, x1: 60, y: 8 }], props: [] };
+    const world = { width: 560, height: 420, platforms: [{ x0: 0, x1: 559, y: 420 }, { x0: 210, x1: 420, y: 168 }], props: [] };
     const frames = run({}, 4, { world, moments: [
-      { at: 1, moment: { type: "interact", action: "hold", x: 44, y: 3 } },
-      { at: 1.5, moment: { type: "interact", action: "hold", x: 46, y: 4 } },
-      { at: 2, moment: { type: "interact", action: "drop", x: 46, y: 4 } },
+      { at: 1, moment: { type: "interact", action: "hold", x: 308, y: 63 } },
+      { at: 1.5, moment: { type: "interact", action: "hold", x: 322, y: 84 } },
+      { at: 2, moment: { type: "interact", action: "drop", x: 322, y: 84 } },
     ] });
     const held = frames.find((f) => f.t >= 1.6 && f.t < 2);
-    expect(held.render.x + 4).toBe(46);
-    expect(held.render.y).toBe(5);
-    expect(frames.at(-1).render).toMatchObject({ y: 8 });
+    expect(held.render.x + 32).toBe(322);
+    expect(held.render.y).toBe(105);
+    expect(frames.at(-1).render).toMatchObject({ y: 168 });
   });
   test("a click on the yarn sends it rolling", () => {
     const frames = run({}, 3, { moments: [
@@ -116,38 +117,80 @@ suite("the brain", () => {
       { at: 2, moment: { type: "interact", action: "bat" } },
     ] });
     const x = (t) => frames.find((f) => Math.abs(f.t - t) < 0.05).render.props[0].x;
-    expect(Math.abs(x(2.5) - x(2))).toBeGreaterThan(1);
+    expect(Math.abs(x(2.5) - x(2))).toBeGreaterThan(7);
   });
   test("a window waiting next door pulls it to that edge", () => {
-    const world = { ...floor, exits: { left: false, right: true } };
+    const world = { ...floor, exits: { left: null, right: { land: 84 } } };
     const frames = run({}, 15, { world, moments: [{ at: 1, moment: { type: "house", waitingElsewhere: { id: "b", side: "right" }, focusedElsewhere: null } }] });
     expect(behaviorsDuring(frames).has("visit")).toBe(true);
-    expect(frames.some((f) => f.render.x > 80 - 9)).toBe(true);
+    expect(frames.some((f) => f.render.x > 560 - 64)).toBe(true);
   });
   test("entering from the left it walks in from the edge", () => {
-    let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: true, right: false } }, seed: 1, now: 0 });
-    s = enter(s, { side: "left", y: 3 });
+    let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: { land: 84 }, right: null } }, seed: 1, now: 0 });
+    s = enter(s, { side: "left", y: 84 });
     expect(s.body.x).toBeLessThan(0);
     const random = rng(1);
     for (let i = 0; i < 30; i++) s = step(s, 0.1, { snapshot: SNAP, moments: [], mode: "adaptive", reducedMotion: false }, random).state;
-    expect(s.body.x).toBeGreaterThanOrEqual(4);
+    expect(s.body.x).toBeGreaterThanOrEqual(28);
   });
   test("a nap lasts while nothing happens", () => {
     const frames = run({}, 60, { moments: [{ at: 1, moment: { type: "interact", action: "nap" } }] });
     expect(frames.filter((f) => f.t > 5).every((f) => f.behavior === "sleep")).toBe(true);
   });
   test("a greeting walks all the way to the prompt", () => {
-    const world = { ...floor, prompt: { x: 8 } };
+    const world = { ...floor, prompt: { x: 56 } };
     const frames = run({}, 12, { world, moments: [{ at: 1, moment: { type: "returned" } }] });
     const greeting = frames.filter((f) => f.behavior === "greet");
     expect(greeting.length).toBeGreaterThan(0);
-    expect(Math.min(...greeting.map((f) => Math.abs(f.render.x + 4 - 8)))).toBeLessThanOrEqual(1);
+    expect(Math.min(...greeting.map((f) => Math.abs(f.render.x + 32 - 56)))).toBeLessThanOrEqual(2);
+  });
+  test("render names a neko frame", () => {
+    const frames = run({}, 6, { world: { ...floor, prompt: { x: 480 } }, inner: { ...newInner(0), bond: 0.9 }, moments: [{ at: 1, moment: { type: "returned" } }] });
+    for (const { render } of frames) {
+      expect(FRAMES).toContain(render.name);
+      expect(typeof render.edits).toBe("object");
+      expect(Number.isFinite(render.rise)).toBe(true);
+      expect(Array.isArray(render.dust)).toBe(true);
+    }
+    const names = new Set(frames.map((f) => f.render.name));
+    // it sits, sets off and runs on the neko's two frames, up a sprite pixel in flight
+    expect(frames[0].render.name).toBe("idle");
+    for (const n of ["E1", "E2"]) expect(names.has(n)).toBe(true);
+    expect(frames.filter((f) => f.render.name === "E1").every((f) => f.render.rise === 2)).toBe(true);
+    expect(frames.some((f) => f.render.dust.length > 0)).toBe(true);
+  });
+  test("a walk to a mark brakes and stops on it ±2 px", () => {
+    const random = rng(1);
+    let s = createBrain({ inner: { ...newInner(0), bond: 0.9 }, world: { ...floor, prompt: { x: 480 } }, seed: 1, now: 0 });
+    const mids = [];
+    for (let i = 0; i < 50; i++) {
+      const out = step(s, 0.1, { snapshot: SNAP, moments: i === 0 ? [{ type: "returned" }] : [], mode: "adaptive", reducedMotion: false }, random);
+      s = out.state;
+      if (out.behavior !== "greet") break;
+      mids.push(s.body.x + 32);
+    }
+    const moves = mids.slice(1).map((m, i) => ({ from: mids[i], dx: m - mids[i] }));
+    // full pace is 70 px/s; within the last 12 px it is braking towards 37.5 px/s
+    expect(Math.max(...moves.map((m) => m.dx))).toBeCloseTo(7, 5);
+    const near = moves.filter((m) => m.dx > 0 && 480 - m.from <= 12);
+    expect(near.length).toBeGreaterThan(0);
+    for (const m of near) expect(m.dx).toBeLessThan(5.7);
+    const at = mids.findIndex((m) => Math.abs(m - 480) <= 2);
+    expect(at).toBeGreaterThan(0);
+    const after = mids.slice(at, at + 9);
+    expect(after.length).toBe(9);
+    for (const m of after) expect(Math.abs(m - 480)).toBeLessThanOrEqual(2);
+  });
+  test("a walk to a mark against a closed side ends scratching the wall", () => {
+    const frames = run({}, 8, { world: { ...floor, prompt: { x: 559 } }, inner: { ...newInner(0), bond: 0.9 }, moments: [{ at: 1, moment: { type: "returned" } }] });
+    expect(frames.some((f) => /^wallE[12]$/.test(f.render.name))).toBe(true);
+    expect(Math.max(...xs(frames))).toBe(560 - 64);
   });
   test("calm mode never walks; lively mode walks while you type", () => {
     const calm = xs(run({ status: "working" }, 60, { mode: "calm" }));
-    expect(Math.max(...calm) - Math.min(...calm)).toBeLessThanOrEqual(1);
+    expect(Math.max(...calm) - Math.min(...calm)).toBeLessThanOrEqual(7);
     const lively = xs(run({ status: "idle", typing: { length: 3, cursor: 3 } }, 60, { mode: "lively" }));
-    expect(Math.max(...lively) - Math.min(...lively)).toBeGreaterThan(2);
+    expect(Math.max(...lively) - Math.min(...lively)).toBeGreaterThan(14);
   });
   test("reduced motion: pose changes only, x never moves", () => {
     const frames = run({ status: "working" }, 60, { reducedMotion: true, moments: [{ at: 5, moment: { type: "interact", action: "play" } }] });
@@ -163,15 +206,15 @@ suite("the brain", () => {
   test("the render stays inside the world", () => {
     for (const f of run({ status: "working" }, 60, { mode: "lively", seed: 3 })) {
       expect(f.render.x).toBeGreaterThanOrEqual(0);
-      expect(f.render.x).toBeLessThanOrEqual(80 - 9);
+      expect(f.render.x).toBeLessThanOrEqual(560 - 64);
       expect(Number.isInteger(f.render.x) && Number.isInteger(f.render.y)).toBe(true);
     }
   });
   test("setWorld clamps the cat into a smaller world", () => {
     let s = createBrain({ inner: newInner(0), world: floor, seed: 1, now: 0 });
-    s = { ...s, body: { ...s.body, x: 70 } };
-    s = setWorld(s, { ...floor, width: 40, platforms: [{ x0: 0, x1: 39, y: 3 }] });
-    expect(s.body.x).toBeLessThanOrEqual(31);
+    s = { ...s, body: { ...s.body, x: 490 } };
+    s = setWorld(s, { ...floor, width: 280, platforms: [{ x0: 0, x1: 279, y: 84 }] });
+    expect(s.body.x).toBeLessThanOrEqual(280 - 64);
   });
   test("Review Focus 2: a 10-minute dt applies time away and the next frame is sane", () => {
     const random = rng(1);
@@ -183,9 +226,9 @@ suite("the brain", () => {
   });
   test("a 2 s stall is stepped in quarter seconds, not one jump", () => {
     const random = rng(1);
-    let s = createBrain({ inner: newInner(0), world: { ...floor, width: 200, platforms: [{ x0: 0, x1: 199, y: 3 }] }, seed: 1, now: 0 });
+    let s = createBrain({ inner: newInner(0), world: { ...floor, width: 1400, platforms: [{ x0: 0, x1: 1399, y: 84 }] }, seed: 1, now: 0 });
     const out = step(s, 2, { snapshot: SNAP, moments: [], mode: "adaptive", reducedMotion: false }, random);
     expect(Number.isFinite(out.render.x)).toBe(true);
-    expect(out.render.y).toBe(3);
+    expect(out.render.y).toBe(84);
   });
 });

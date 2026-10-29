@@ -17,6 +17,7 @@ import path from "node:path";
 import { useEffect, useState, useSyncExternalStore } from "../vendor/react/react.js";
 import { defaultHub } from "./senses.js";
 import { createBrain, step as brainStep, setWorld as brainSetWorld, enter as brainEnter, rng } from "./brain.js";
+import { UX, UY } from "./body.js";
 import { loadPet, savePet, petPath, newInner, elapse, sanitizeName, sanitizeText } from "./mood.js";
 import { houseDir, createHouse, HEARTBEAT_MS } from "./house.js";
 import { hyprAvailable, liveHypr, neighbors, cellSize, toRow } from "./hypr.js";
@@ -35,6 +36,27 @@ const WALK_GRACE_MS = 12_000; // a window the cat could walk to asks through the
 const TRACE_MS = 60_000; // paw prints in the window it left
 const CALL_MS = 15_000; // /cat come in a neighbor: how long the call pulls
 const FLOOR_FROM_BOTTOM = 7; // the floor band's feet row, counted from the terminal's last row
+
+// The brain works in pixels and this runtime's views in cells: a cell is UX px wide and UY px tall,
+// a row's feet stand on the line under it and a column's x is its middle.
+const footPx = (row) => (row + 1) * UY;
+const colPx = (col) => col * UX + UX / 2;
+const pxWorld = (w) => ({
+  ...w,
+  width: w.width * UX,
+  height: w.height * UY,
+  platforms: (w.platforms ?? []).map((p) => ({ x0: p.x0 * UX, x1: (p.x1 + 1) * UX - 1, y: footPx(p.y) })),
+  ...(Number.isFinite(w.prompt?.x) ? { prompt: { ...w.prompt, x: colPx(w.prompt.x) } } : {}),
+});
+const pxMoment = (m) =>
+  m?.type === "interact" && Number.isFinite(m.x) ? { ...m, x: colPx(m.x), ...(Number.isFinite(m.y) ? { y: footPx(m.y) } : {}) } : m;
+const cellRender = (r) => ({
+  ...r,
+  x: Math.round(r.x / UX),
+  y: Math.round(r.y / UY) - 1,
+  effects: r.effects.map((e) => ({ ...e, dx: Math.floor(e.dx / UX), dy: Math.round(e.dy / UY) })),
+  props: r.props.map((p) => ({ ...p, x: Math.round(p.x / UX), y: Math.round(p.y / UY) - 1 })),
+});
 
 function realSchedule(fn, ms) {
   const h = setTimeout(fn, ms);
@@ -181,7 +203,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   function hold(t) {
     const inner = loadInner(t);
     setNameForSenses(inner.name);
-    brain = createBrain({ inner, world, seed: script ? 1 : random() * 2 ** 32, now: script ? 1 : t });
+    brain = createBrain({ inner, world: pxWorld(world), seed: script ? 1 : random() * 2 ** 32, now: script ? 1 : t });
     lastTick = t;
     lastSave = t;
   }
@@ -207,7 +229,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
     const dt = lastTick === null ? MOVING_MS / 1000 : (t - lastTick) / 1000;
     lastTick = t;
-    const out = step(brain, dt, { snapshot: snapshot(), moments: drain(), mode, reducedMotion: screen.reducedMotion }, random);
+    const out = step(brain, dt, { snapshot: snapshot(), moments: drain().map(pxMoment), mode, reducedMotion: screen.reducedMotion }, random);
     brain = out.state;
     behavior = out.behavior;
     if (brain.body.exited) {
@@ -215,12 +237,12 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       return;
     }
     // what the views draw: an effect's remaining time is not a reason to redraw
-    const r = out.render;
+    const r = cellRender(out.render);
     const key = JSON.stringify([r.x, r.y, r.pose, r.facing, r.effects.map((e) => [e.glyph, e.dx, e.dy]), r.props]);
     // a change waits for the next tick when the last redraw was under FRAME_MS ago
     if (key !== renderKey && t - shownAt >= FRAME_MS) {
       renderKey = key;
-      render = out.render;
+      render = r;
       shownAt = t;
       notify();
     }
@@ -289,7 +311,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     if (next.left === exits.left && next.right === exits.right) return;
     exits = next;
     world = { ...baseWorld, exits };
-    if (brain) brain = brainSetWorld(brain, world);
+    if (brain) brain = brainSetWorld(brain, pxWorld(world));
   }
 
   // The holder's view of the house: exits where a session's window touches, and what pulls the cat.
@@ -320,7 +342,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     const others = house ? house.sessions(t).filter((o) => o.id !== id) : [];
     const to = sides(t, others)[side];
     if (!to) {
-      brain = brainSetWorld(brain, { ...world, exits: { left: false, right: false } });
+      brain = brainSetWorld(brain, pxWorld({ ...world, exits: { left: false, right: false } }));
       scheduleTick(MOVING_MS);
       return;
     }
@@ -359,7 +381,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const old = before?.window, mine = w;
       if (old?.at && mine?.at) side = old.at[0] + old.size[0] / 2 < mine.at[0] + mine.size[0] / 2 ? "left" : "right";
     }
-    brain = brainEnter(brain, { side, y });
+    brain = brainEnter(brain, { side, y: y === null ? null : footPx(y) });
   }
 
   function beat() {
@@ -479,7 +501,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     setWorld: guard((w) => {
       baseWorld = w;
       world = { ...w, exits };
-      if (brain) brain = brainSetWorld(brain, world);
+      if (brain) brain = brainSetWorld(brain, pxWorld(world));
       wake();
     }),
     // what the view knows about the terminal: { columns, rows, renderer, reducedMotion }

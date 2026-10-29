@@ -18,7 +18,8 @@
 
 // The renderer imports this file, so it imports nothing heavy: the view hands it the runtime
 // (setScreenRuntime) and the sprites and colours (setCatLook).
-import { CAT_W as MASCOT_WIDTH, CAT_H as MASCOT_HEIGHT } from "./body.js";
+const MASCOT_WIDTH = 9; // the text cat, in cells
+const MASCOT_HEIGHT = 3;
 
 const ROOM = 3; // blank rows a ledge needs above it: the cat's height
 const GAP = 3; // blank cells that split one run of text from the next

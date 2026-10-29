@@ -1,4 +1,4 @@
-// The cat's body (meow-pet/body.js): walking, hopping and landing on platforms in a world of cells.
+// The cat's body (meow-pet/body.js): walking, hopping and landing on platforms in a world of pixels.
 // Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -8,114 +8,164 @@ const present = fs.existsSync(`${SRC}/meow-pet/body.js`);
 const suite = present ? describe : describe.skip;
 const { stepBody, platformBelow, clampIntoWorld } = present ? await import(`${SRC}/meow-pet/body.js`) : {};
 
-const floor = { width: 80, height: 4, platforms: [{ x0: 0, x1: 79, y: 3 }], props: [] };
+const floor = { width: 560, height: 84, platforms: [{ x0: 0, x1: 559, y: 84 }], props: [] };
 const still = { walk: 0, run: false, jump: 0 };
 
 suite("stepBody", () => {
-  test("walks 5 cells a second", () => {
-    let b = { x: 10, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
+  test("walks 35 px a second", () => {
+    let b = { x: 70, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
     for (let i = 0; i < 10; i++) b = stepBody(b, 0.1, floor, { walk: 1, run: false, jump: 0 });
-    expect(b.x).toBeCloseTo(15, 0);
+    expect(b.x).toBeCloseTo(105, 5);
   });
-  test("runs 9 cells a second and turns to face the way it goes", () => {
-    let b = { x: 40, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
+  test("runs 70 px a second and turns to face the way it goes", () => {
+    let b = { x: 280, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
     for (let i = 0; i < 10; i++) b = stepBody(b, 0.1, floor, { walk: -1, run: true, jump: 0 });
-    expect(b.x).toBeCloseTo(31, 0);
+    expect(b.x).toBeCloseTo(210, 5);
     expect(b.facing).toBe("left");
   });
-  test("a hop on the floor rises one row and lands on the floor", () => {
-    let b = { x: 10, y: 3, vx: 0, vy: 0, facing: "right", grounded: true }, top = 3;
-    b = stepBody(b, 0.05, floor, { walk: 0, run: false, jump: 1 });
-    for (let i = 0; i < 40; i++) { b = stepBody(b, 0.05, floor, still); top = Math.min(top, b.y); }
-    // positions are floats and drawing rounds: the drawn top row is one above the floor
-    expect(Math.round(top)).toBe(2);
-    expect(top).toBeGreaterThan(1.5);
-    expect(b).toMatchObject({ y: 3, grounded: true });
+  test("a numeric intent.vx replaces the walking speed on the ground", () => {
+    let b = { x: 70, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
+    for (let i = 0; i < 10; i++) b = stepBody(b, 0.1, floor, { walk: 1, run: true, jump: 0, vx: 12 });
+    expect(b.x).toBeCloseTo(82, 5);
+    b = stepBody(b, 0.1, floor, { walk: 0, run: false, jump: 0, vx: -10 });
+    expect(b.x).toBeCloseTo(81, 5);
+    expect(b.facing).toBe("right");
   });
-  test("a jump of 4 rows reaches a ledge 4 rows up", () => {
-    const world = { width: 80, height: 20, platforms: [{ x0: 0, x1: 79, y: 19 }, { x0: 10, x1: 30, y: 15 }], props: [] };
-    let b = { x: 14, y: 19, vx: 0, vy: 0, facing: "right", grounded: true };
-    b = stepBody(b, 0.05, world, { walk: 0, run: false, jump: 4.5 });
+  test("a hop on the floor rises 21 px and lands on the floor", () => {
+    const room = { width: 560, height: 210, platforms: [{ x0: 0, x1: 559, y: 210 }], props: [] };
+    let b = { x: 70, y: 210, vx: 0, vy: 0, facing: "right", grounded: true }, top = 210;
+    b = stepBody(b, 0.05, room, { walk: 0, run: false, jump: 21 });
+    for (let i = 0; i < 40; i++) { b = stepBody(b, 0.05, room, still); top = Math.min(top, b.y); }
+    expect(top).toBeGreaterThanOrEqual(210 - 21);
+    expect(top).toBeLessThan(210 - 20);
+    expect(b).toMatchObject({ y: 210, grounded: true });
+  });
+  test("a jump of 84 px reaches a ledge 84 px up", () => {
+    const world = { width: 560, height: 420, platforms: [{ x0: 0, x1: 559, y: 420 }, { x0: 70, x1: 210, y: 336 }], props: [] };
+    let b = { x: 98, y: 420, vx: 0, vy: 0, facing: "right", grounded: true };
+    b = stepBody(b, 0.05, world, { walk: 0, run: false, jump: 84 });
     for (let i = 0; i < 40; i++) b = stepBody(b, 0.05, world, still);
-    expect(b).toMatchObject({ y: 15, grounded: true });
+    expect(b).toMatchObject({ y: 336, grounded: true });
+  });
+  test("a jump short of a ledge falls back to the floor", () => {
+    const world = { width: 560, height: 420, platforms: [{ x0: 0, x1: 559, y: 420 }, { x0: 70, x1: 210, y: 336 }], props: [] };
+    let b = { x: 98, y: 420, vx: 0, vy: 0, facing: "right", grounded: true };
+    b = stepBody(b, 0.05, world, { walk: 0, run: false, jump: 80 });
+    for (let i = 0; i < 40; i++) b = stepBody(b, 0.05, world, still);
+    expect(b).toMatchObject({ y: 420, grounded: true });
   });
   test("never leaves the world", () => {
-    let b = { x: 70, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
+    let b = { x: 490, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
     for (let i = 0; i < 50; i++) b = stepBody(b, 0.1, floor, { walk: 1, run: true, jump: 0 });
-    expect(b.x).toBeLessThanOrEqual(80 - 9);
+    expect(b.x).toBe(560 - 64);
     for (let i = 0; i < 100; i++) b = stepBody(b, 0.1, floor, { walk: -1, run: true, jump: 0 });
     expect(b.x).toBe(0);
   });
   test("a long step moves no more than a quarter second's worth", () => {
-    const b = stepBody({ x: 10, y: 3, vx: 0, vy: 0, facing: "right", grounded: true }, 5, floor, { walk: 1, run: false, jump: 0 });
-    expect(b.x).toBeCloseTo(11.25, 5);
+    const b = stepBody({ x: 70, y: 84, vx: 0, vy: 0, facing: "right", grounded: true }, 5, floor, { walk: 1, run: false, jump: 0 });
+    expect(b.x).toBeCloseTo(78.75, 5);
   });
   test("Review Focus 1: a shrunk world clamps a cat mid-jump and it lands", () => {
-    let b = { x: 75, y: 1.5, vx: 3, vy: -2, facing: "right", grounded: false };
-    const small = { ...floor, width: 40, platforms: [{ x0: 0, x1: 39, y: 3 }] };
+    let b = { x: 525, y: 74, vx: 21, vy: -42, facing: "right", grounded: false };
+    const small = { ...floor, width: 280, platforms: [{ x0: 0, x1: 279, y: 84 }] };
     b = clampIntoWorld(b, small);
     for (let i = 0; i < 40; i++) b = stepBody(b, 0.05, small, still);
-    expect(b.x).toBeLessThanOrEqual(31);
-    expect(b).toMatchObject({ y: 3, grounded: true });
+    expect(b.x).toBeLessThanOrEqual(280 - 64);
+    expect(b).toMatchObject({ y: 84, grounded: true });
   });
   test("a world narrower than the cat keeps it at 0", () => {
-    const tiny = { width: 5, height: 4, platforms: [{ x0: 0, x1: 4, y: 3 }], props: [] };
-    const b = clampIntoWorld({ x: 30, y: 3, vx: 0, vy: 0, facing: "right", grounded: true }, tiny);
+    const tiny = { width: 35, height: 84, platforms: [{ x0: 0, x1: 34, y: 84 }], props: [] };
+    const b = clampIntoWorld({ x: 210, y: 84, vx: 0, vy: 0, facing: "right", grounded: true }, tiny);
     expect(b.x).toBe(0);
   });
-  test("falls to the next platform below when its ledge goes away", () => {
-    const two = { width: 80, height: 20, platforms: [{ x0: 0, x1: 79, y: 19 }], props: [] };
-    let b = { x: 10, y: 8, vx: 0, vy: 0, facing: "left", grounded: true };
-    for (let i = 0; i < 40; i++) b = stepBody(b, 0.05, two, still);
-    expect(b).toMatchObject({ y: 19, grounded: true });
+  test("its head stays inside the top of the world", () => {
+    const b = clampIntoWorld({ x: 70, y: 20, vx: 0, vy: -50, facing: "right", grounded: false }, { ...floor, height: 420 });
+    expect(b).toMatchObject({ y: 64, vy: 0 });
   });
-  test("a world with no platforms has a floor at its bottom row", () => {
-    const bare = { width: 80, height: 10, platforms: [], props: [] };
-    let b = { x: 10, y: 3, vx: 0, vy: 0, facing: "left", grounded: false };
+  test("falls to the next platform below when its ledge goes away", () => {
+    const two = { width: 560, height: 420, platforms: [{ x0: 0, x1: 559, y: 420 }], props: [] };
+    let b = { x: 70, y: 168, vx: 0, vy: 0, facing: "left", grounded: true };
+    for (let i = 0; i < 40; i++) b = stepBody(b, 0.05, two, still);
+    expect(b).toMatchObject({ y: 420, grounded: true });
+  });
+  test("a world with no platforms has a floor at its height", () => {
+    const bare = { width: 560, height: 210, platforms: [], props: [] };
+    let b = { x: 70, y: 84, vx: 0, vy: 0, facing: "left", grounded: false };
     for (let i = 0; i < 40; i++) b = stepBody(b, 0.05, bare, still);
-    expect(b).toMatchObject({ y: 9, grounded: true });
+    expect(b).toMatchObject({ y: 210, grounded: true });
   });
   test("does not change the body it is given", () => {
-    const b = { x: 10, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
-    stepBody(b, 0.1, floor, { walk: 1, run: false, jump: 1 });
-    expect(b).toEqual({ x: 10, y: 3, vx: 0, vy: 0, facing: "right", grounded: true });
+    const b = { x: 70, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
+    stepBody(b, 0.1, floor, { walk: 1, run: false, jump: 21 });
+    expect(b).toEqual({ x: 70, y: 84, vx: 0, vy: 0, facing: "right", grounded: true });
   });
 });
 
 suite("platformBelow", () => {
-  const world = { width: 80, height: 20, platforms: [{ x0: 0, x1: 79, y: 19 }, { x0: 10, x1: 30, y: 12 }], props: [] };
+  const world = { width: 560, height: 420, platforms: [{ x0: 0, x1: 559, y: 420 }, { x0: 70, x1: 210, y: 252 }], props: [] };
   test("the highest platform at or below the feet, under the cat's middle", () => {
-    expect(platformBelow(world, 12, 5)).toEqual({ x0: 10, x1: 30, y: 12 });
-    expect(platformBelow(world, 12, 13)).toEqual({ x0: 0, x1: 79, y: 19 });
-    expect(platformBelow(world, 40, 5)).toEqual({ x0: 0, x1: 79, y: 19 });
+    expect(platformBelow(world, 84, 105)).toEqual({ x0: 70, x1: 210, y: 252 });
+    expect(platformBelow(world, 84, 273)).toEqual({ x0: 0, x1: 559, y: 420 });
+    expect(platformBelow(world, 280, 105)).toEqual({ x0: 0, x1: 559, y: 420 });
+    // the middle is x + 32: 38 + 32 is the ledge's first pixel, 37 + 32 is past it
+    expect(platformBelow(world, 38, 105).y).toBe(252);
+    expect(platformBelow(world, 37, 105).y).toBe(420);
   });
   test("nothing below means null", () => {
-    expect(platformBelow({ ...world, platforms: [] }, 12, 5)).toBe(null);
+    expect(platformBelow({ ...world, platforms: [] }, 84, 105)).toBe(null);
   });
 });
 
 suite("exits", () => {
-  const open = { ...floor, exits: { left: false, right: true } };
-  test("walking off an open side leaves the world, and says which side", () => {
-    let b = { x: 66, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
-    for (let i = 0; i < 40 && !b.exited; i++) b = stepBody(b, 0.1, open, { walk: 1, run: false, jump: 0 });
+  const open = { ...floor, exits: { left: null, right: { land: 84 } } };
+  test("walks out through an open exit when its middle passes the interface_delta", () => {
+    let b = { x: 462, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
+    let before = b;
+    for (let i = 0; i < 40 && !b.exited; i++) {
+      before = b;
+      b = stepBody(b, 0.1, open, { walk: 1, run: false, jump: 0 });
+    }
     expect(b.exited).toBe("right");
-    expect(b.x).toBeGreaterThanOrEqual(80);
+    expect(before.x + 32).toBeLessThan(560);
+    expect(b.x + 32).toBeGreaterThanOrEqual(560);
   });
-  test("half way out it is still walking on the floor", () => {
-    let b = { x: 66, y: 3, vx: 0, vy: 0, facing: "right", grounded: true };
-    for (let i = 0; i < 20; i++) b = stepBody(b, 0.1, open, { walk: 1, run: false, jump: 0 });
-    expect(b.x).toBeGreaterThan(71);
+  test("part way out it is still walking on the floor", () => {
+    let b = { x: 462, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
+    for (let i = 0; i < 15; i++) b = stepBody(b, 0.1, open, { walk: 1, run: false, jump: 0 });
+    expect(b.x + 64).toBeGreaterThan(560);
     expect(b.exited).toBeUndefined();
-    expect(b).toMatchObject({ y: 3, grounded: true });
+    expect(b).toMatchObject({ y: 84, grounded: true });
+  });
+  test("hops up to a neighbour's higher land", () => {
+    const step = { width: 560, height: 210, platforms: [{ x0: 0, x1: 559, y: 210 }], props: [], exits: { left: null, right: { land: 150 } } };
+    for (const run of [false, true]) {
+      let b = { x: 400, y: 210, vx: 0, vy: 0, facing: "right", grounded: true }, top = 210;
+      for (let i = 0; i < 300 && !b.exited; i++) {
+        b = stepBody(b, 0.02, step, { walk: 1, run, jump: 0 });
+        top = Math.min(top, b.y);
+      }
+      expect(b.exited).toBe("right");
+      // the apex is 12 px over the land, and the cat is still above the land as it goes
+      expect(top).toBeCloseTo(150 - 12, 0);
+      expect(b.y).toBeLessThan(150);
+    }
+  });
+  test("does not hop for a neighbour's land at or below its feet", () => {
+    const down = { ...floor, exits: { left: null, right: { land: 120 } } };
+    let b = { x: 462, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
+    for (let i = 0; i < 40 && !b.exited; i++) {
+      b = stepBody(b, 0.1, down, { walk: 1, run: false, jump: 0 });
+      expect(b).toMatchObject({ y: 84, grounded: true });
+    }
+    expect(b.exited).toBe("right");
   });
   test("Review I3: a world change doesn't pull a cat back from an open side", () => {
-    const b = clampIntoWorld({ x: 75, y: 3, vx: 5, vy: 0, facing: "right", grounded: true }, open);
-    expect(b.x).toBe(75);
-    expect(clampIntoWorld({ x: 75, y: 3, vx: 5, vy: 0, facing: "right", grounded: true }, floor).x).toBe(71);
+    const b = clampIntoWorld({ x: 520, y: 84, vx: 35, vy: 0, facing: "right", grounded: true }, open);
+    expect(b.x).toBe(520);
+    expect(clampIntoWorld({ x: 520, y: 84, vx: 35, vy: 0, facing: "right", grounded: true }, floor).x).toBe(496);
   });
-  test("an edge with no neighbor is a wall", () => {
-    let b = { x: 10, y: 3, vx: 0, vy: 0, facing: "left", grounded: true };
+  test("an interface_delta with no neighbor is a wall", () => {
+    let b = { x: 70, y: 84, vx: 0, vy: 0, facing: "left", grounded: true };
     for (let i = 0; i < 40; i++) b = stepBody(b, 0.1, open, { walk: -1, run: false, jump: 0 });
     expect(b.x).toBe(0);
     expect(b.exited).toBeUndefined();

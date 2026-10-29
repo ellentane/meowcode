@@ -1,6 +1,9 @@
 // What the cat can do. Each behavior scores itself from the context the brain builds every step
 // (senses, inner state, recent cues) and, while it runs, turns into an intent for the body:
-// { walk: -1|0|1, run, jump, pose, face }. "done" hands the choice back to the brain.
+// { walk: -1|0|1, run, jump, left, wall, pose, face }. "done" hands the choice back to the brain.
+// Distances are room pixels: jump is px of apex, `left` the px to the mark the cat walks to (along
+// the way it goes) and `wall` that the mark is against a closed side, so the gait brakes on it and
+// scratches the wall. An effect's dx/dy are px from the cat's top-left.
 //
 // calm: allowed while you type or a reply streams (adaptive), and at all times in the calm
 // setting. priority: a reaction that may cut short the minimum hold of whatever runs (startle,
@@ -10,22 +13,33 @@
 //        cued(name, seconds) -> boolean, effect(glyph, dx, dy, ttl) }
 // `data` belongs to the running behavior; `s` is the brain's working state (yarn, tool, spot).
 
-import { CAT_W } from "./body.js";
+import { CAT_W, UX, UY } from "./body.js";
 
-const MID = Math.floor(CAT_W / 2);
+const MID = CAT_W / 2;
 const READS = new Set(["Read", "Grep", "Glob", "WebFetch", "WebSearch"]);
 const WRITES = new Set(["Edit", "Write", "NotebookEdit", "MultiEdit"]);
 
 const between = (ctx, a, b) => a + ctx.random() * (b - a);
 const midOf = (ctx) => ctx.body.x + MID;
-const clampMid = (ctx, m) => Math.min(Math.max(m, MID), Math.max(MID, ctx.world.width - 1 - MID));
+const clampMid = (ctx, m) => Math.min(Math.max(m, MID), Math.max(MID, ctx.world.width - MID));
 
-// An intent that walks the cat's middle column to `target`; `arrived` once within a cell.
-function walkTo(ctx, target, run = false) {
-  const d = clampMid(ctx, target) - midOf(ctx);
-  if (Math.abs(d) <= 1 || ctx.noWalk) return { walk: 0, arrived: true };
-  return { walk: Math.sign(d), run };
+// The mark at middle `m` as the gait reads it: `left`, the px to it along walk (along the way the
+// gait is going while walk is 0), and `wall`, whether it is within 2 px of a side with no exit.
+function toMark(ctx, m, walk) {
+  const exits = ctx.world.exits ?? {};
+  const wall = (!exits.left && m - MID <= 2) || (!exits.right && m + MID >= ctx.world.width - 2);
+  return { left: (m - midOf(ctx)) * (walk || ctx.s.gait?.dir || 1), wall };
 }
+
+// An intent that walks the cat's middle to `target`; `arrived` once within 2 px. It keeps saying
+// where the mark is after it arrives, so the gait can finish its stop there.
+function walkTo(ctx, target, run = false) {
+  const m = clampMid(ctx, target);
+  const d = m - midOf(ctx);
+  if (Math.abs(d) <= 2 || ctx.noWalk) return { walk: 0, arrived: true, ...toMark(ctx, m, 0) };
+  return { walk: Math.sign(d), run, ...toMark(ctx, m, Math.sign(d)) };
+}
+const atMark = ({ left, wall }) => ({ left, wall });
 
 const timed = (min, max) => (ctx) => {
   ctx.data.until = ctx.t + between(ctx, min, max);
@@ -59,7 +73,7 @@ export const BEHAVIORS = [
       const typing = ctx.snap.typing;
       if (!typing) return { pose: "look-up" };
       // faces the prompt, eyes on the cursor
-      return { pose: "sit", face: typing.cursor + 2 > midOf(ctx) ? "right" : "left" };
+      return { pose: "sit", face: (typing.cursor + 2) * UX > midOf(ctx) ? "right" : "left" };
     },
   },
   {
@@ -108,7 +122,7 @@ export const BEHAVIORS = [
       const rested = ctx.inner.energy >= 0.98;
       const busy = typingOrWorking(ctx) && ctx.inner.energy >= 0.25 && !ctx.data.napped;
       if ((rested && !ctx.data.napped) || busy) return "done";
-      if (every(ctx, "z", 4)) ctx.effect("z", MID + 3, -1, 3.5); // slow: each change is a frame
+      if (every(ctx, "z", 4)) ctx.effect("z", MID + 3 * UX, -UY, 3.5); // slow: each change is a frame
       return { pose: "sleep" };
     },
   },
@@ -129,7 +143,7 @@ export const BEHAVIORS = [
     score: (ctx) => (ctx.snap.status === "working" ? 0.65 : 0),
     start: (ctx) => {
       const m = midOf(ctx);
-      const reach = between(ctx, 6, 14);
+      const reach = between(ctx, 6 * UX, 14 * UX);
       ctx.data.ends = [clampMid(ctx, m - reach), clampMid(ctx, m + reach)];
       ctx.data.leg = ctx.random() < 0.5 ? 0 : 1;
       timed(8, 15)(ctx);
@@ -137,7 +151,10 @@ export const BEHAVIORS = [
     update: (ctx) => {
       if (over(ctx)) return "done";
       // at each end it stops and looks back before the next leg
-      if (ctx.t < (ctx.data.restUntil ?? 0)) return { pose: "stand", face: ctx.data.leg ? "right" : "left" };
+      if (ctx.t < (ctx.data.restUntil ?? 0)) {
+        const end = walkTo(ctx, ctx.data.ends[1 - ctx.data.leg]);
+        return { ...atMark(end), pose: "stand", face: ctx.data.leg ? "right" : "left" };
+      }
       const go = walkTo(ctx, ctx.data.ends[ctx.data.leg]);
       if (go.arrived) {
         ctx.data.leg = 1 - ctx.data.leg;
@@ -161,11 +178,11 @@ export const BEHAVIORS = [
       const yarn = ctx.s.yarn;
       if (!yarn) return "done";
       const d = yarn.x - midOf(ctx);
-      if (Math.abs(d) <= 2 && Math.abs(yarn.vx) < 1) {
+      if (Math.abs(d) <= 2 * UX && Math.abs(yarn.vx) < UX) {
         if (ctx.data.batAt === undefined) ctx.data.batAt = ctx.t + 0.4; // crouch, then bat it along
         if (ctx.t >= ctx.data.batAt) {
           const dir = ctx.random() < 0.7 ? Math.sign(d || 1) : -Math.sign(d || 1);
-          yarn.vx = dir * between(ctx, 5, 10);
+          yarn.vx = dir * between(ctx, 5 * UX, 10 * UX);
           ctx.data.batAt = undefined;
         }
         return { pose: "crouch", face: d >= 0 ? "right" : "left" };
@@ -184,7 +201,7 @@ export const BEHAVIORS = [
       if (ctx.t < ctx.data.leap) return { pose: "crouch" };
       if (!ctx.data.jumped) {
         ctx.data.jumped = true;
-        return { walk: ctx.body.facing === "left" ? -1 : 1, jump: 1, pose: "walk2" };
+        return { walk: ctx.body.facing === "left" ? -1 : 1, jump: UY, pose: "walk2" };
       }
       if (ctx.body.grounded || over(ctx)) return "done";
       return { walk: ctx.body.facing === "left" ? -1 : 1, pose: "walk2" };
@@ -224,8 +241,8 @@ export const BEHAVIORS = [
     update: (ctx) => {
       if (ctx.cued("error", 0.15)) ctx.data.until = Math.max(ctx.data.until, ctx.t + 1);
       if (over(ctx)) return "done";
-      if (every(ctx, "bang", 1)) ctx.effect("!", MID, -1, 1);
-      const jump = ctx.data.hop ? 1 : 0;
+      if (every(ctx, "bang", 1)) ctx.effect("!", MID, -UY, 1);
+      const jump = ctx.data.hop ? UY : 0;
       ctx.data.hop = false;
       return { pose: "startled", jump };
     },
@@ -237,9 +254,9 @@ export const BEHAVIORS = [
     start: () => {},
     update: (ctx) => {
       if (ctx.snap.status !== "waiting") return "done";
-      if (every(ctx, "ask", 1)) ctx.effect("?", MID, -1, 1.2);
+      if (every(ctx, "ask", 1)) ctx.effect("?", MID, -UY, 1.2);
       const go = walkTo(ctx, ctx.promptX, ctx.inner.bond > 0.5);
-      return go.arrived ? { pose: "look-up", face: ctx.promptX >= midOf(ctx) ? "right" : "left" } : go;
+      return go.arrived ? { ...atMark(go), pose: "look-up", face: ctx.promptX >= midOf(ctx) ? "right" : "left" } : go;
     },
   },
   {
@@ -250,7 +267,7 @@ export const BEHAVIORS = [
     update: (ctx) => {
       const last = Math.max(ctx.s.cues.pet ?? -Infinity, ctx.s.cues.treat ?? -Infinity);
       if (ctx.t - last > 3) return "done";
-      if (every(ctx, "heart", 0.9)) ctx.effect("♥", Math.floor(between(ctx, 1, CAT_W - 1)), -1, 1.5);
+      if (every(ctx, "heart", 0.9)) ctx.effect("♥", Math.floor(between(ctx, UX, CAT_W - UX)), -UY, 1.5);
       if (every(ctx, "note", 1.2)) ctx.effect("♪", CAT_W, 0, 1);
       // several pets in a row: it rolls over
       const recent = ctx.s.petTimes.filter((p) => ctx.t - p <= 10).length;
@@ -274,7 +291,7 @@ export const BEHAVIORS = [
       if (!ctx.data.jumped && !ctx.noWalk) {
         ctx.data.jumped = true;
         const up = ctx.body.y - spot.y;
-        return { pose: "walk2", jump: Math.min(6, Math.max(1, up + 0.5)) };
+        return { pose: "walk2", jump: Math.min(6 * UY, Math.max(UY, up + 0.5 * UY)) };
       }
       if (ctx.body.grounded) {
         ctx.s.spot = null;
@@ -289,14 +306,14 @@ export const BEHAVIORS = [
     score: (ctx) => (ctx.cued("greet", 2) ? 0.9 : 0),
     start: (ctx) => {
       ctx.data.until = ctx.t + 8;
-      if (ctx.s.meow) ctx.effect("♪", MID, -1, 1.5);
+      if (ctx.s.meow) ctx.effect("♪", MID, -UY, 1.5);
     },
     update: (ctx) => {
       if (over(ctx)) return "done";
       const go = walkTo(ctx, ctx.promptX, ctx.inner.bond > 0.5);
       if (!go.arrived) return go;
       if (ctx.data.stretchUntil === undefined) ctx.data.stretchUntil = ctx.t + 1;
-      return ctx.t < ctx.data.stretchUntil ? { pose: "stretch" } : "done";
+      return ctx.t < ctx.data.stretchUntil ? { ...atMark(go), pose: "stretch" } : "done";
     },
   },
   {
@@ -329,7 +346,7 @@ export const BEHAVIORS = [
     },
     update: (ctx) => {
       const x = ctx.body.x;
-      const inside = ctx.data.side === "right" ? x <= ctx.world.width - CAT_W - 6 : x >= 6;
+      const inside = ctx.data.side === "right" ? x <= ctx.world.width - CAT_W - 6 * UX : x >= 6 * UX;
       if (inside || over(ctx) || ctx.noWalk) return "done";
       return { walk: ctx.data.side === "right" ? -1 : 1 };
     },

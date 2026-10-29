@@ -3,16 +3,20 @@
 // random source, so the same inputs give the same cat.
 //
 // Each step applies the moments the senses drained (mood, cues), lets the running behavior turn
-// into an intent, moves the body and returns `render` = { x, y, pose, facing, effects, props } for
-// the views. Choosing: every allowed behavior scores itself, plus 0.15 of randomness, less a
-// penalty when it ran in the last minute or so; the best one holds at least 3 s, except that a
-// priority reaction scoring over 0.8 cuts in. Adaptive mode allows only calm behaviors while you
-// type or a reply streams; calm mode only calm ones (and never walks); lively everything.
+// into an intent, turns that into a ground speed and a neko frame with the gait, moves the body and
+// returns `render` for the views: { x, y, name, edits, rise, pose, facing, effects, props, dust },
+// in the room's pixels, y the foot line, an effect's dx/dy from the cat's top-left. Choosing:
+// every allowed behavior scores itself, plus 0.15 of randomness, less a penalty when it ran in the
+// last minute or so; the best one holds at least 3 s, except that a priority reaction scoring over
+// 0.8 cuts in. Adaptive mode allows only calm behaviors while you type or a reply streams; calm
+// mode only calm ones (and never walks); lively everything.
 // Reduced motion keeps every behavior but never walks or jumps.
 //
 // A step over 0.25 s is split; one over 60 s is time away: elapse() as sleep, then a fresh start.
 
-import { stepBody, clampIntoWorld, platformBelow, CAT_W, MAX_STEP } from "./body.js";
+import { stepBody, clampIntoWorld, platformBelow, CAT_W, CAT_H, UX, UY, MAX_STEP } from "./body.js";
+import { newGait, stepGait } from "./gait.js";
+import { poseFrame } from "./neko.js";
 import { applyMoment, elapse } from "./mood.js";
 import { BEHAVIORS, BEHAVIOR_BY_NAME } from "./behaviors.js";
 
@@ -29,6 +33,8 @@ const STAY_BONUS = 0.2;
 const KEEP = 0.45; // what the running behavior scores at least when the brain thinks again: it ends itself
 const YARN_S = 20;
 const PRIORITY_OVER = 0.8;
+const DUST_S = 0.2;
+const MID = CAT_W / 2;
 
 // mulberry32
 export function rng(seed) {
@@ -41,7 +47,7 @@ export function rng(seed) {
   };
 }
 
-const groundY = (world, x) => platformBelow(world, x, 0)?.y ?? Math.max(2, world.height - 1);
+const groundY = (world, x) => platformBelow(world, x, 0)?.y ?? Math.max(CAT_H, world.height);
 
 export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
   const x = Math.max(0, Math.floor(world.width / 2 - CAT_W / 2));
@@ -50,6 +56,9 @@ export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
     inner,
     world,
     body: { x, y: groundY(world, x), vx: 0, vy: 0, facing: "right", grounded: true },
+    gait: newGait(),
+    stride: null, // the gait's last frame: { name, rise }, name null when the pose decides
+    dust: [],
     t: 0,
     clock: now,
     behavior: { name: "sit", since: 0, data: { until: HOLD_S } },
@@ -71,14 +80,14 @@ export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
 }
 
 // The cat comes in from another window by its `side` edge ("left" | "right"; null: through the
-// door, at the left), at row y (it drops to a ledge if that is mid-air), facing inward.
+// door, at the left), its feet on line y (it drops to a ledge if that is mid-air), facing inward.
 export function enter(state, { side = null, y = null } = {}) {
   const world = state.world;
   const from = side ?? "left";
-  const x = from === "left" ? (world.exits?.left ? -CAT_W + 1 : 0) : world.exits?.right ? world.width - 1 : Math.max(0, world.width - CAT_W);
-  const row = Number.isFinite(y) ? Math.min(Math.max(Math.round(y), 2), world.height - 1) : groundY(world, x);
-  const body = { x, y: row, vx: 0, vy: 0, facing: from === "left" ? "right" : "left", grounded: row === groundY(world, x) };
-  const s = { ...state, body, cues: { ...state.cues, arrive: state.t }, arriveSide: from, held: null };
+  const x = from === "left" ? (world.exits?.left ? -MID + 1 : 0) : world.exits?.right ? world.width - MID - 1 : Math.max(0, world.width - CAT_W);
+  const foot = Number.isFinite(y) ? Math.min(Math.max(y, CAT_H), Math.max(CAT_H, world.height)) : groundY(world, x);
+  const body = { x, y: foot, vx: 0, vy: 0, facing: from === "left" ? "right" : "left", grounded: foot === groundY(world, x) };
+  const s = { ...state, body, gait: newGait(), stride: null, dust: [], cues: { ...state.cues, arrive: state.t }, arriveSide: from, held: null };
   return s;
 }
 
@@ -136,7 +145,7 @@ function hear(s, m) {
       } else if (m.action === "treat") s.cues.treat = t;
       else if (m.action === "play") {
         s.cues.play = t;
-        const ahead = s.body.facing === "left" ? -6 : CAT_W + 6;
+        const ahead = s.body.facing === "left" ? -6 * UX : CAT_W + 6 * UX;
         const x = Math.min(Math.max(s.body.x + ahead, 0), Math.max(0, s.world.width - 1));
         s.yarn = { x, y: s.body.y, vx: 0, until: t + YARN_S };
       } else if (m.action === "nap") s.cues.nap = t;
@@ -152,8 +161,8 @@ function hear(s, m) {
       } else if (m.action === "drop") {
         s.held = null;
       } else if (m.action === "bat" && s.yarn) {
-        const away = Math.sign(s.yarn.x - (s.body.x + Math.floor(CAT_W / 2))) || 1;
-        s.yarn = { ...s.yarn, vx: away * 8, until: Math.max(s.yarn.until, t + 10) };
+        const away = Math.sign(s.yarn.x - (s.body.x + MID)) || 1;
+        s.yarn = { ...s.yarn, vx: away * 8 * UX, until: Math.max(s.yarn.until, t + 10) };
         s.cues.play = t;
       }
       break;
@@ -161,7 +170,7 @@ function hear(s, m) {
 }
 
 function makeCtx(s, dt, snap, mode, reducedMotion, random) {
-  const promptX = Number.isFinite(s.world.prompt?.x) ? s.world.prompt.x : s.world.width - 14;
+  const promptX = Number.isFinite(s.world.prompt?.x) ? s.world.prompt.x : s.world.width / 2;
   return {
     t: s.t,
     dt,
@@ -245,11 +254,14 @@ function tick(s, dt, senses, moments, random) {
 
   if (s.held) {
     // hanging from the pointer by the scruff: its middle under the pointer, the pointer on its face row
-    const x = s.held.x - Math.floor(CAT_W / 2);
-    s.body = clampIntoWorld({ ...s.body, x, y: s.held.y + 1, vx: 0, vy: 0, grounded: false }, s.world);
+    const x = s.held.x - MID;
+    s.body = clampIntoWorld({ ...s.body, x, y: s.held.y + UY, vx: 0, vy: 0, grounded: false }, s.world);
     s.body.grounded = false;
+    s.gait = newGait();
+    s.stride = null;
     s.pose = "stretch";
     s.effects = s.effects.map((e) => ({ ...e, ttl: e.ttl - dt })).filter((e) => e.ttl > 0);
+    s.dust = settle(s.dust, dt);
     return;
   }
   const ctx = makeCtx(s, dt, snap, mode, reducedMotion, random);
@@ -271,14 +283,21 @@ function tick(s, dt, senses, moments, random) {
     if (intent === "done") intent = { pose: "sit" };
   }
   const move = ctx.noWalk ? { walk: 0, run: false, jump: 0 } : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0 };
-  s.body = stepBody(s.body, dt, s.world, move);
+  const left = ctx.noWalk || !Number.isFinite(intent.left) ? null : intent.left;
+  const b = s.body;
+  const gait = stepGait(s.gait, dt, { ...move, left, wall: Boolean(intent.wall), grounded: b.grounded, vy: b.vy, x: b.x });
+  s.gait = gait.g;
+  s.stride = { name: gait.name, rise: gait.rise };
+  s.dust = [...settle(s.dust, dt), ...gait.dust.map((d) => ({ x: d.x, y: b.y + d.y, vx: d.vx, ttl: DUST_S }))];
+  // a jump takes off at the intent's own pace; otherwise the gait sets the ground speed
+  s.body = stepBody(b, dt, s.world, move.jump > 0 || gait.vx === null ? move : { ...move, vx: gait.vx });
   if (!move.walk && intent.face) s.body = { ...s.body, facing: intent.face };
 
   if (s.yarn) {
     const y = { ...s.yarn };
     y.x += y.vx * dt;
     y.vx *= Math.pow(0.3, dt); // rolls to a stop
-    if (Math.abs(y.vx) < 0.3) y.vx = 0;
+    if (Math.abs(y.vx) < 0.3 * UX) y.vx = 0;
     const max = Math.max(0, s.world.width - 1);
     if (y.x < 0 || y.x > max) {
       y.x = Math.min(Math.max(y.x, 0), max);
@@ -290,18 +309,28 @@ function tick(s, dt, senses, moments, random) {
 
   let pose = intent.pose;
   if (!s.body.grounded) pose = pose === "startled" ? pose : "walk2";
-  else if (!pose) pose = Math.abs(s.body.vx) > 0.1 ? (Math.floor(s.body.x) % 2 ? "walk1" : "walk2") : "stand";
+  else if (!pose) pose = Math.abs(s.body.vx) > 0.1 ? (Math.floor(s.body.x / UX) % 2 ? "walk1" : "walk2") : "stand";
   s.pose = pose;
 }
 
+// dust drifts with its own speed and is gone after DUST_S
+const settle = (dust, dt) => dust.map((d) => ({ ...d, x: d.x + d.vx * dt, ttl: d.ttl - dt })).filter((d) => d.ttl > 0);
+
 function render(s) {
+  // the gait's frame, except that a startled cat keeps its startled look in the air
+  const named = s.stride?.name && s.pose !== "startled";
+  const { name, edits } = named ? { name: s.stride.name, edits: {} } : poseFrame(s.pose, { facing: s.body.facing, t: s.t, energy: s.inner.energy });
   return {
     x: Math.round(s.body.x),
     y: Math.round(s.body.y),
+    name,
+    edits,
+    rise: named ? s.stride.rise : 0,
     pose: s.pose,
     facing: s.body.facing,
     effects: s.effects.map(({ glyph, dx, dy, ttl }) => ({ glyph, dx, dy, ttl })),
     props: s.yarn ? [{ kind: "yarn", x: Math.round(s.yarn.x), y: Math.round(s.yarn.y) }] : [],
+    dust: s.dust.map(({ x, y, vx }) => ({ x: Math.round(x), y: Math.round(y), vx })),
   };
 }
 
@@ -318,6 +347,9 @@ export function step(state, dt, senses, random) {
     s.clock += dt * 1000;
     s.body = clampIntoWorld({ ...s.body, vx: 0, vy: 0 }, s.world);
     s.effects = [];
+    s.gait = newGait();
+    s.stride = null;
+    s.dust = [];
     s.yarn = null;
     s.spot = null;
     s.tool = null;

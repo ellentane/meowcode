@@ -1,27 +1,33 @@
-// The cat's body: where it is and how it moves through a world of cells.
+// The cat's body: where it is and how it moves through a world of pixels.
 //
-// A world is { width, height, platforms: [{ x0, x1, y }], props }. `y` is the row a foot stands
-// on; the sprite's top row is y - 2 and its left column is x, so it covers x .. x + 8. The cat
-// stands on a platform when its middle column is over it; the world's bottom row is always a floor.
-// Positions are floats; the views round them when they draw. Pure: every call returns a new body.
-// A world may have exits: { left, right } (a neighboring window on that side). Through an open
-// side the cat can walk out; stepBody marks the body `exited: "left" | "right"` once all of it is
-// past the edge. A closed side is a wall.
+// A world is { width, height, platforms: [{ x0, x1, y }], props }, in one room's own pixels. `y`
+// is the line a foot stands on; the cat is a 64x64 box with its left at x and its feet on y, so it
+// covers x .. x + 63 and y - 64 .. y - 1. The cat stands on a platform when its middle (x + 32) is
+// over it; the line y = height is always a floor. Positions are floats; the views snap them when
+// they draw. Pure: every call returns a new body.
+// A world may have exits: { left, right }, each { land } (the y a neighboring room's surface is
+// at, in this room's pixels) or null. Through an open side the cat can walk out; stepBody marks
+// the body `exited: "left" | "right"` once its middle passes the interface_delta, hopping first
+// when the land is higher than its feet. A closed side is a wall.
 
-export const CAT_W = 9;
-export const CAT_H = 3;
-export const WALK = 5; // cells per second
-export const RUN = 9;
-export const GRAVITY = 40; // cells per second squared
+export const CAT_W = 64;
+export const CAT_H = 64;
+export const UX = 7; // px per old horizontal cell
+export const UY = 21; // px per old row
+export const WALK = 35; // px per second
+export const RUN = 70;
+export const GRAVITY = 900; // px per second squared
 export const MAX_STEP = 0.25; // seconds of physics per step, at most
 
-const mid = (x) => x + Math.floor(CAT_W / 2);
+const MID = CAT_W / 2;
+const HOP_OVER = 12; // px the hop to a higher neighbor clears its land by
+const mid = (x) => x + MID;
 const maxX = (world) => Math.max(0, world.width - CAT_W);
-const floorY = (world) => Math.max(CAT_H - 1, world.height - 1);
+const floorY = (world) => Math.max(CAT_H, world.height);
 // partly through an exit: it keeps the footing it had
 const outside = (world, x) => x < 0 || x > maxX(world);
 
-// The highest platform at or below the feet (row y) under the cat's middle column, or null.
+// The highest platform at or below the feet (line y) under the cat's middle, or null.
 export function platformBelow(world, x, y) {
   const m = mid(Math.round(x));
   let best = null;
@@ -35,10 +41,10 @@ export function platformBelow(world, x, y) {
 // Puts a body back inside the world after the world changed (a resize, a ledge that scrolled away).
 export function clampIntoWorld(body, world) {
   const b = { ...body };
-  // an open side lets it stand part way out (it is walking through)
-  b.x = Math.min(Math.max(b.x, world.exits?.left ? -CAT_W + 1 : 0), world.exits?.right ? world.width - 1 : maxX(world));
-  if (b.y < CAT_H - 1) {
-    b.y = CAT_H - 1;
+  // an open side lets it stand part way out (it is walking through), its middle still inside
+  b.x = Math.min(Math.max(b.x, world.exits?.left ? -MID + 1 : 0), world.exits?.right ? world.width - MID - 1 : maxX(world));
+  if (b.y < CAT_H) {
+    b.y = CAT_H;
     if (b.vy < 0) b.vy = 0;
   }
   if (b.y >= floorY(world)) {
@@ -49,7 +55,19 @@ export function clampIntoWorld(body, world) {
   return b;
 }
 
-// intent: { walk: -1 | 0 | 1, run: boolean, jump: rows of apex (0 = none) }
+// The px of apex for a hop through the open exit it is walking into, or 0: once its front is at the
+// side, timed so it is at the top as its middle crosses, when the land there is above its feet.
+function exitHop(b, world, walk) {
+  const side = walk > 0 ? "right" : walk < 0 ? "left" : null;
+  const land = side && world.exits?.[side]?.land;
+  if (!Number.isFinite(land) || land >= b.y - 2) return 0;
+  const apex = b.y - land + HOP_OVER;
+  const front = walk > 0 ? world.width - (b.x + CAT_W) : b.x;
+  const toSide = walk > 0 ? world.width - mid(b.x) : mid(b.x);
+  return front <= 0 && toSide <= Math.abs(b.vx) * Math.sqrt((2 * apex) / GRAVITY) ? apex : 0;
+}
+
+// intent: { walk: -1 | 0 | 1, run: boolean, jump: px of apex (0 = none), vx?: px/s on the ground }
 export function stepBody(body, dt, world, intent) {
   dt = Math.min(Math.max(Number(dt) || 0, 0), MAX_STEP);
   const b = { ...body };
@@ -57,9 +75,10 @@ export function stepBody(body, dt, world, intent) {
   if (walk) b.facing = walk > 0 ? "right" : "left";
 
   if (b.grounded) {
-    b.vx = walk * (intent?.run ? RUN : WALK);
-    if (intent?.jump > 0) {
-      b.vy = -Math.sqrt(2 * GRAVITY * intent.jump);
+    b.vx = Number.isFinite(intent?.vx) ? intent.vx : walk * (intent?.run ? RUN : WALK);
+    const jump = intent?.jump > 0 ? intent.jump : exitHop(b, world, walk);
+    if (jump > 0) {
+      b.vy = -Math.sqrt(2 * GRAVITY * jump);
       b.grounded = false;
     } else if (!outside(world, b.x) && platformBelow(world, b.x, b.y)?.y !== b.y && b.y < floorY(world)) {
       b.grounded = false; // its ledge went away
@@ -67,23 +86,25 @@ export function stepBody(body, dt, world, intent) {
     }
   }
 
-  const lo = world.exits?.left ? -CAT_W : 0;
-  const hi = world.exits?.right ? world.width : maxX(world);
+  const lo = world.exits?.left ? -MID : 0;
+  const hi = world.exits?.right ? world.width - MID : maxX(world);
   b.x = Math.min(Math.max(b.x + b.vx * dt, lo), hi);
-  if (world.exits?.right && b.x >= world.width) b.exited = "right";
-  else if (world.exits?.left && b.x <= -CAT_W) b.exited = "left";
+  if (world.exits?.right && mid(b.x) >= world.width) b.exited = "right";
+  else if (world.exits?.left && mid(b.x) <= 0) b.exited = "left";
 
   if (!b.grounded) {
-    const from = b.y;
+    // the highest the feet were this step: the apex when it was passed, so a ledge at the very top
+    // of a jump is still landed on
+    const top = b.vy < 0 && b.vy + GRAVITY * dt > 0 ? Math.max(CAT_H, b.y - (b.vy * b.vy) / (2 * GRAVITY)) : b.y;
     b.y += b.vy * dt + 0.5 * GRAVITY * dt * dt;
     b.vy += GRAVITY * dt;
-    if (b.y < CAT_H - 1) {
-      b.y = CAT_H - 1; // bumped its head on the top of the world
+    if (b.y < CAT_H) {
+      b.y = CAT_H; // bumped its head on the top of the world
       b.vy = Math.max(b.vy, 0);
     }
     if (b.vy > 0) {
       // landing: the first platform the feet crossed on the way down
-      const p = platformBelow(world, b.x, from);
+      const p = platformBelow(world, b.x, top);
       if (p && p.y <= b.y) land(b, p.y);
       else if (b.y >= floorY(world)) land(b, floorY(world));
     }
