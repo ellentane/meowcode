@@ -171,3 +171,87 @@ suite("exits", () => {
     expect(b.exited).toBeUndefined();
   });
 });
+
+// Down into the window below and up into the one above: the floor opens over the span the window
+// below shares (exits.down), the top over the span the one above shares (exits.up).
+suite("through the floor and the top", () => {
+  const tall = { width: 560, height: 400, platforms: [{ x0: 0, x1: 559, y: 400 }, { x0: 0, x1: 300, y: 200 }], props: [] };
+  const below = { ...tall, exits: { left: null, right: null, up: null, down: { x0: 100, x1: 400 } } };
+  const above = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 528 }, down: null } };
+  const run = (b, world, intent, until, steps = 400) => {
+    for (let i = 0; i < steps && !until(b); i++) b = stepBody(b, 0.02, world, intent);
+    return b;
+  };
+
+  test("a drop over the window below falls through the floor, and out once its middle is past it", () => {
+    let b = { x: 300, y: 400, vx: 0, vy: 0, facing: "right", grounded: true };
+    b = stepBody(b, 0.02, below, { walk: 0, drop: true });
+    expect(b).toMatchObject({ grounded: false, through: "down" });
+    let last = b;
+    b = run(b, below, {}, (x) => (last = x).exited);
+    expect(b.exited).toBe("down");
+    expect(b.y - 32).toBeGreaterThanOrEqual(400);
+    expect(b.grounded).toBe(false);
+  });
+
+  test("a drop from a ledge falls through the text under it as well", () => {
+    let b = { x: 150, y: 200, vx: 0, vy: 0, facing: "right", grounded: true };
+    b = run(stepBody(b, 0.02, below, { drop: true }), below, {}, (x) => x.exited || x.grounded);
+    expect(b.exited).toBe("down");
+  });
+
+  test("no drop where the floor doesn't open, nor without a window below", () => {
+    const b = { x: 450, y: 400, vx: 0, vy: 0, facing: "right", grounded: true };
+    expect(stepBody(b, 0.02, below, { drop: true })).toMatchObject({ grounded: true });
+    expect(stepBody({ ...b, x: 150 }, 0.02, tall, { drop: true })).toMatchObject({ grounded: true });
+  });
+
+  test("a climb at the left side claws up that side, steadily, and is out once its middle passes the top", () => {
+    let b = { x: 0, y: 400, vx: 0, vy: 0, facing: "left", grounded: true };
+    b = stepBody(b, 0.02, above, { climb: true });
+    expect(b).toMatchObject({ grounded: false, through: "up", climb: "left", x: 0 });
+    const y0 = b.y;
+    b = stepBody(b, 0.5, above, {});
+    expect(y0 - b.y).toBeCloseTo(0.25 * 110, 5); // a step is a quarter second at most; no gravity
+    b = run(b, above, {}, (x) => x.exited);
+    expect(b.exited).toBe("up");
+    expect(b.y - 32).toBeLessThanOrEqual(0);
+    expect(b.x).toBe(0);
+  });
+
+  test("at the right side it claws that side, in the middle it runs up", () => {
+    const at = (x) => stepBody({ x, y: 400, vx: 0, vy: 0, facing: "right", grounded: true }, 0.02, above, { climb: true }).climb;
+    expect(at(560 - 64)).toBe("right");
+    expect(at(200)).toBe("up");
+    // out of the span: no climb
+    expect(stepBody({ x: 0, y: 400, vx: 0, vy: 0, facing: "right", grounded: true }, 0.02, { ...above, exits: { up: { x0: 100, x1: 300 } } }, { climb: true }).grounded).toBe(true);
+  });
+
+  test("a climb whose way up goes away lets go and falls back", () => {
+    let b = stepBody({ x: 0, y: 400, vx: 0, vy: 0, facing: "left", grounded: true }, 0.02, above, { climb: true });
+    b = stepBody(b, 0.25, above, {});
+    b = run(b, tall, {}, (x) => x.grounded);
+    expect(b).toMatchObject({ grounded: true, y: 400 });
+    expect(b.climb).toBeUndefined();
+    expect(b.through).toBeUndefined();
+  });
+
+  test("coming up from the window below it climbs on until it is up on the floor", () => {
+    let b = { x: 0, y: 470, vx: 0, vy: -110, facing: "left", grounded: false, through: "from-below", climb: "left" };
+    expect(clampIntoWorld(b, below).y).toBe(470); // below the floor, still climbing
+    b = run(b, below, {}, (x) => x.grounded);
+    expect(b).toMatchObject({ grounded: true, y: 400, x: 0 });
+    expect(b.through).toBeUndefined();
+    expect(b.climb).toBeUndefined();
+  });
+
+  test("dropping in from the window above it falls in through the top and lands on the first ledge under it", () => {
+    let b = { x: 150, y: -40, vx: 0, vy: 150, facing: "right", grounded: false, through: "from-above" };
+    expect(clampIntoWorld(b, above).y).toBe(-40);
+    b = stepBody(b, 0.02, above, {});
+    expect(b.y).toBeLessThan(64); // no bump on the top
+    b = run(b, above, {}, (x) => x.grounded);
+    expect(b).toMatchObject({ grounded: true, y: 200 });
+    expect(b.through).toBeUndefined();
+  });
+});

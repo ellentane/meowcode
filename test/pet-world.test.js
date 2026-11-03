@@ -284,8 +284,8 @@ suite("stacked", () => {
   test("a window right under another is below it, and that one above it, over the span both texts share", () => {
     const [tl, bl, br] = rooms();
     // the middle can go where the whole cat is over both texts
-    expect(stacked([tl, bl, br], tl)).toEqual({ up: null, down: { id: "bl", x0: tl.x0 + 32, x1: tl.x1 - 32 } });
-    expect(stacked([tl, bl, br], bl)).toEqual({ up: { id: "tl", x0: bl.x0 + 32, x1: bl.x1 - 32 }, down: null });
+    expect(stacked([tl, bl, br], tl)).toEqual({ up: null, down: { id: "bl", x0: tl.x0 + 32, x1: tl.x1 - 31 } });
+    expect(stacked([tl, bl, br], bl)).toEqual({ up: { id: "tl", x0: bl.x0 + 32, x1: bl.x1 - 31 }, down: null });
     // nothing that is a room above the bottom-right one
     expect(stacked([tl, bl, br], br)).toEqual({ up: null, down: null });
   });
@@ -297,7 +297,7 @@ suite("stacked", () => {
     const aside = make("bl", { at: [6 + 1269 - 60, 828], size: [1269, 766] });
     expect(stacked([tl, aside], tl).down).toBe(null);
     const partly = make("bl", { at: [6 + 600, 828], size: [1269, 766] });
-    expect(stacked([tl, partly], tl).down).toEqual({ id: "bl", x0: partly.x0 + 32, x1: tl.x1 - 32 });
+    expect(stacked([tl, partly], tl).down).toEqual({ id: "bl", x0: partly.x0 + 32, x1: tl.x1 - 31 });
   });
 
   test("without the windows' frames (no Hyprland) nothing is stacked", () => {

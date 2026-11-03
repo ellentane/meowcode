@@ -168,7 +168,7 @@ export function stacked(rooms, room) {
       ["up", a.y0 - (b.y1 + 1)],
     ]) {
       if (gap < -OVERLAP || gap > NEAR) continue;
-      const span = { id: other.id, x0: lo + CAT / 2, x1: hi - CAT / 2 };
+      const span = { id: other.id, x0: lo + CAT / 2, x1: hi - CAT / 2 + 1 };
       if (!out[way] || span.x1 - span.x0 > out[way].x1 - out[way].x0) out[way] = span;
     }
   }
