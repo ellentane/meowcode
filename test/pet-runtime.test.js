@@ -576,6 +576,20 @@ suite("startCat", () => {
     expect(a.grid().cell).toEqual({ w: 9, h: 20 });
   });
 
+  test("a change of the terminal's size or cell reads the window's geometry again", () => {
+    let refreshes = 0;
+    const hypr = { window: () => null, monitors: () => [], find: () => {}, refresh: () => refreshes++ };
+    const a = session({ env: envFor(), socket: uniqueName(), hypr });
+    const after = refreshes;
+    a.rt.setScreen({ columns: 100 });
+    a.rt.setScreen({ columns: 100 });
+    expect(refreshes).toBe(after + 1);
+    a.rt.setScreen({ cell: { w: 9, h: 20 } });
+    expect(refreshes).toBe(after + 2);
+    a.rt.setScreen({ reducedMotion: true });
+    expect(refreshes).toBe(after + 2);
+  });
+
   test("what the renderer is told of the terminal attached to a background session", () => {
     let attached = false;
     const attach = { attached: () => attached, kitty: () => true, generation: () => 3, subscribe: () => () => {} };

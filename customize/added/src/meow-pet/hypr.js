@@ -18,8 +18,24 @@ const POLLS = 5;
 const POLL_MS = 100;
 const RETRY_MS = [2000, 5000, 15000, 30000]; // a handshake that found nothing is tried again after these, then every 30 s
 const NEAR_CELLS = 2; // edges this close (in cells) touch
-// what changes where windows are (focus and title changes, many a second on a busy desktop, don't)
-const EVENTS = new Set(["movewindow", "openwindow", "closewindow", "workspace", "focusedmon"]);
+// what changes where windows are (focus and title changes, many a second on a busy desktop, don't).
+// A window resized in place says nothing: the session's terminal changing size does (refresh()).
+const EVENTS = new Set([
+  "movewindow",
+  "openwindow",
+  "closewindow",
+  "workspace",
+  "moveworkspace",
+  "focusedmon",
+  "monitoradded",
+  "monitorremoved",
+  "activespecial",
+  "fullscreen",
+  "changefloatingmode",
+  "togglegroup",
+  "moveintogroup",
+  "moveoutofgroup",
+]);
 
 export const hyprAvailable = (env = process.env) => Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
 
@@ -155,9 +171,10 @@ export function watchHypr(onEvent, { env = process.env } = {}) {
 // `hyprctl -j clients` and `monitors` whenever the event socket says something moved, after which
 // onChange() is called. A handshake that finds nothing is tried again after RETRY_MS (every 30 s
 // from the last on), and so is one whose window has closed: a background session is attached to one
-// window after another. find() forgets the window and looks again (the session was attached).
+// window after another. find() forgets the window and looks again (the session was attached);
+// refresh() reads the geometry again soon (the terminal changed size, which Hyprland doesn't say).
 // write(s) writes to the terminal; read, watch, schedule and sleep are for tests.
-// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, find(), stop() }
+// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, find(), refresh(), stop() }
 export function liveHypr({
   env = process.env,
   write,
@@ -228,22 +245,22 @@ export function liveHypr({
         finding = false;
       });
   }
+  // one read for whatever moved in the next 100 ms
+  const soon = () => {
+    if (pending || stopped) return;
+    pending = schedule(() => {
+      pending = null;
+      refresh().catch(() => {});
+    }, 100);
+  };
   find();
-  const stopWatch = watch(
-    () => {
-      if (pending || stopped) return;
-      pending = schedule(() => {
-        pending = null;
-        refresh().catch(() => {});
-      }, 100);
-    },
-    { env },
-  );
+  const stopWatch = watch(soon, { env });
   return {
     window: () => mine,
     clients: () => list,
     monitors: () => screens,
     find,
+    refresh: soon,
     stop() {
       stopped = true;
       stopWatch();

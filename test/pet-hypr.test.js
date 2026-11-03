@@ -108,15 +108,15 @@ suite("the event socket", () => {
       let client;
       const server = net.createServer((c) => {
         client = c;
-        c.write("movewindowv2>>abc,1,1\nactivewindow>>kitty,hello\nwindowtitle>>abc\nmonitoradded>>DP-1\nworkspace>>2\n");
+        c.write("movewindowv2>>abc,1,1\nactivewindow>>kitty,hello\nwindowtitle>>abc\nmonitoradded>>DP-1\nworkspace>>2\nfullscreen>>1\nchangefloatingmode>>abc,1\n");
       });
       await new Promise((r) => server.listen(sock, r));
       const got = [];
       const stop = watchHypr((e) => got.push(e), { env: { XDG_RUNTIME_DIR: run, HYPRLAND_INSTANCE_SIGNATURE: "sig1" } });
-      for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+      for (let i = 0; i < 50 && got.length < 5; i++) await new Promise((r) => setTimeout(r, 10));
       // Review I4: focus and title changes (every window's, many a second) don't refresh geometry
-      expect(got.map((e) => e.type)).toEqual(["movewindow", "workspace"]);
-      expect(got[1].data).toBe("2");
+      expect(got.map((e) => e.type)).toEqual(["movewindow", "monitoradded", "workspace", "fullscreen", "changefloatingmode"]);
+      expect(got[2].data).toBe("2");
       stop();
       await new Promise((r) => setTimeout(r, 20));
       expect(client.destroyed || client.readableEnded).toBe(true);
@@ -202,6 +202,23 @@ suite("the session's window", () => {
     await sleep(10);
     expect(h.window()?.address).toBe(fixture[1].address);
     expect(changes).toBeGreaterThan(1);
+    h.stop();
+  });
+
+  test("refresh() reads the window again: a resize Hyprland says nothing about", async () => {
+    const desk = fakeDesktop(fixture);
+    desk.mine = 0;
+    let changes = 0;
+    const h = desk.start(() => changes++);
+    await sleep(10);
+    const before = changes;
+    desk.clients = fixture.map((c, i) => (i === 0 ? { ...c, size: [c.size[0] - 200, c.size[1]] } : c));
+    h.refresh();
+    h.refresh(); // one read for both
+    await desk.pass(100);
+    await sleep(10);
+    expect(h.window().size[0]).toBe(fixture[0].size[0] - 200);
+    expect(changes).toBe(before + 1);
     h.stop();
   });
 

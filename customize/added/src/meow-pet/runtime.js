@@ -440,7 +440,10 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   const runtime = {
     // what the view knows about the terminal: { columns, rows, renderer, reducedMotion, cell }
     setScreen: guard((s) => {
+      const was = screen;
       screen = { ...screen, ...s };
+      // the terminal changed size: so did its window, which Hyprland doesn't say
+      if (was.columns !== screen.columns || was.rows !== screen.rows || was.cell?.w !== screen.cell?.w || was.cell?.h !== screen.cell?.h) hypr?.refresh?.();
       sendWindow();
       sendHello();
     }),
