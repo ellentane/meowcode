@@ -76,7 +76,7 @@ const GRID = { x: 100, y: 50, cols: 40, rows: 12, cell: { w: 10, h: 20 } };
 // a runtime as the session's facade: the cat (desktop px) in this window or null, its paw prints,
 // the grid, and what the renderer told it
 function fakeRuntime(grid = GRID) {
-  const told = { ledges: [], interact: [], screen: [] };
+  const told = { ledges: [], interact: [], screen: [], suspends: 0 };
   const subs = new Set();
   let cat = null;
   let trace = null;
@@ -103,6 +103,7 @@ function fakeRuntime(grid = GRID) {
     setScreen: (s) => told.screen.push(s),
     setLedges: (l) => told.ledges.push(l),
     interact: (...args) => (told.interact.push(args), true),
+    suspend: () => told.suspends++,
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);
@@ -547,6 +548,17 @@ suite("exit and suspend", () => {
     catOutput({ alt: true, pos, images, kitty: true });
     catOutput({ alt: true, pos, images, kitty: false });
     setScreenRuntime(null);
+  });
+  test("a suspend takes this window out of the cat's rooms, whichever cat it draws", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook(textLook);
+    rt.show(catAt(4, 2));
+    catSuspend();
+    expect(rt.told.suspends).toBe(1);
+    rt.show(null);
+    setScreenRuntime(null);
+    expect(() => catSuspend()).not.toThrow();
   });
   test("with the text cat, exit and suspend have nothing to delete", () => {
     const rt = fakeRuntime();

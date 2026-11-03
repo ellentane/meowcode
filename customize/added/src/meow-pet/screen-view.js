@@ -349,9 +349,15 @@ function clearPlaced() {
 
 // Called by the renderer right before the session suspends (patch 71, ctrl+z): the escape
 // sequences deleting the kitty cat, written ahead of upstream's own, so a stopped session leaves no
-// cat on the terminal. The next frame after it resumes places the cat again.
+// cat on the terminal. The runtime takes the window out of the cat's rooms until the session
+// continues, so the cat isn't left where nobody draws it. The next frame after it resumes places
+// the cat again.
 export function catSuspend() {
-  return clearPlaced();
+  const out = clearPlaced();
+  try {
+    runtime?.suspend?.();
+  } catch {}
+  return out;
 }
 
 // Whether the last frame has the text cat in it: the renderer must not scroll-copy those cells

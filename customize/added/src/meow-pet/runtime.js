@@ -11,6 +11,11 @@
 // only through the door), the window's ledges, focus, whether the session waits for you, the sense
 // hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
 //
+// Only a session that can draw the cat is a view: one whose screen went away for a moment (its
+// view unmounted: the screen was handed to another session), one stopped with ctrl+z (until it
+// continues) and a background session nobody is attached to (attach.js) close their link, so the
+// keeper never puts the cat where nobody sees it, and a keeper running there hands it over.
+//
 // The setting is read every two seconds: off in /config closes the link, on opens it again. A
 // session with nowhere to meet the others (no $XDG_RUNTIME_DIR, no socket) keeps a cat of its own
 // on a private socket. Three keeper failures in a minute stop the cat for the login (keeper.js):
@@ -35,8 +40,10 @@ import { gridOf } from "./world.js";
 import { CAT_W, CAT_H } from "./body.js";
 import { hyprAvailable, liveHypr, cellSize } from "./hypr.js";
 import { catMode, readCatMode } from "./settings.js";
+import { attachState } from "./attach.js";
 
 const BEAT_MS = 2000; // how often the setting is read again
+const UNMOUNTED_MS = 1000; // how long the views may be gone before the window is no room (a remount is quicker)
 const AWAY_MS = 10 * 60 * 1000;
 const TRACE_MS = 60_000; // paw prints in the window it left
 const PRINTS = 6; // they fade one at a time (screen-view.js), a redraw for each
@@ -90,7 +97,10 @@ function farX(id) {
 // sense hub (tests give each session its own); `hypr` the window geometry ({ window(), monitors() },
 // null for none; Hyprland's when left out); `socket` the shared socket's name (wire.js's by
 // default). `step` replaces the brain and `seed` its randomness in a keeper this session runs.
-export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step, seed, hub = defaultHub, hypr, socket } = {}) {
+// `signals` says when a stopped session continues (SIGCONT; the process by default); `attach`
+// whether a terminal is attached ({ attached(), subscribe(fn) }, attach.js's by default: null, always,
+// for a session in its own terminal).
+export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step, seed, hub = defaultHub, hypr, socket, signals = process, attach } = {}) {
   const { subscribe: listen, snapshot, drain, feed, setScripted, setNameForSenses } = hub;
   const readMode = () => (config === undefined ? readCatMode(env) : catMode(env, typeof config === "function" ? config() : config));
   let mode = readMode();
@@ -116,6 +126,11 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let stopped = false;
   let wasOff = false; // the setting was off at a beat: on again lifts a stop
   let beatCancel = null;
+  let mounts = 0; // the views mounted now (the first one started this runtime before it counted)
+  let unmounted = false; // no view for UNMOUNTED_MS
+  let unmountCancel = null;
+  let suspended = false; // stopped with ctrl+z, until SIGCONT
+  if (attach === undefined) attach = attachState(env);
   const startedAt = now();
   const timers = new Set(); // the script's lines
   const fades = new Set(); // the paw prints' redraws
@@ -132,10 +147,11 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
   function teardown() {
     beatCancel?.();
+    unmountCancel?.();
     for (const c of [...timers, ...fades]) c();
     timers.clear();
     fades.clear();
-    for (const quiet of [() => unlisten(), () => closeLink(), () => hypr?.stop?.(), () => script && setScripted(false)])
+    for (const quiet of [() => unlisten(), () => unattach?.(), () => signals.removeListener?.("SIGCONT", continued), () => closeLink(), () => hypr?.stop?.(), () => script && setScripted(false)])
       try {
         quiet();
       } catch {}
@@ -320,20 +336,26 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
   // ---------------------------------------------------------------- the session
 
+  // whether this session can draw the cat now
+  const present = () => !unmounted && !suspended && (!attach || attach.attached());
+
+  // the link open while the cat is on, not stopped for the login, and this session can draw it
+  function reconcile() {
+    if (mode === "off" || (!alone && catStopped(env)) || !present()) closeLink();
+    else if (!link) openLink();
+  }
+  const guardedReconcile = guard(reconcile);
+  const unattach = attach?.subscribe(guardedReconcile);
+
   function beat() {
     const t = now();
     mode = readMode();
-    if (mode === "off") {
-      closeLink();
-      wasOff = true;
-    } else {
-      if (wasOff) {
-        wasOff = false;
-        if (!alone) clearCatStop(env);
-      }
-      if (!alone && catStopped(env)) closeLink();
-      else if (!link) openLink();
+    if (mode === "off") wasOff = true;
+    else if (wasOff) {
+      wasOff = false;
+      if (!alone) clearCatStop(env);
     }
+    reconcile();
     if (!away && !focused && t - lastActive >= AWAY_MS) {
       away = true;
       feed({ type: "away", away: true });
@@ -380,6 +402,13 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + 1) * g.cell.h };
   }
 
+  // the session continued after ctrl+z
+  function continued() {
+    if (!suspended) return;
+    suspended = false;
+    guardedReconcile();
+  }
+
   function setLedges({ ledges: list, keepOut = [], scrolled, prompt, floor }) {
     ledges = { ledges: list, keepOut, ...(prompt ? { prompt } : {}), ...(num(floor) && floor > 0 ? { floor } : {}) };
     // a scroll happens once: the ledges go again without it, so a reconnect doesn't repeat it
@@ -393,6 +422,39 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       screen = { ...screen, ...s };
       sendWindow();
       sendHello();
+    }),
+    // a view drawing this session's screen mounted: -> its unmount. With none for UNMOUNTED_MS the
+    // window is no room, until one mounts again.
+    mount: guard(() => {
+      mounts++;
+      unmountCancel?.();
+      unmountCancel = null;
+      if (unmounted) {
+        unmounted = false;
+        reconcile();
+      }
+      let done = false;
+      return guard(() => {
+        if (done) return;
+        done = true;
+        if (--mounts > 0) return;
+        unmountCancel?.();
+        unmountCancel = schedule(
+          guard(() => {
+            unmountCancel = null;
+            unmounted = true;
+            reconcile();
+          }),
+          UNMOUNTED_MS,
+        );
+      });
+    }, () => {}),
+    // the session is about to stop (ctrl+z): out of every room at once, back when it continues
+    suspend: guard(() => {
+      if (suspended) return;
+      suspended = true;
+      closeLink();
+      signals.once?.("SIGCONT", continued);
     }),
     // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up;
     // prompt: { col } where the prompt's cursor is; floor: the first row under the frame, in the

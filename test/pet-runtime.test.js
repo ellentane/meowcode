@@ -3,6 +3,7 @@
 // abstract name per test; time is real unless a test fakes it through `now` and `schedule`.
 // Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
 import { afterEach, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -438,6 +439,70 @@ suite("startCat", () => {
     a.hub.feed({ type: "focus", focused: true });
     await clock.pass(300);
     expect(heard.some((m) => m.type === "returned")).toBe(true);
+  });
+
+  // A view that can't draw the cat (its screen replaced, the session stopped, a background session
+  // nobody is attached to) is no room: the keeper would put the cat there and nobody would see it.
+  test("a view whose screen is gone for a second leaves the keeper, and comes back when it is drawn again", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const here = () => keeper.views().some((v) => v.id !== "keeper");
+    const a = session({ env, socket, now: clock.now, schedule: clock.schedule });
+    await until(here);
+    // a quick remount (React replacing the rows) keeps it
+    a.rt.mount()();
+    clock.advance(500);
+    const again = a.rt.mount();
+    clock.advance(2000);
+    await sleep(30);
+    expect(here()).toBe(true);
+    again();
+    clock.advance(1000);
+    await until(() => !here());
+    expect(a.rt.render()).toBe(null);
+    a.rt.mount();
+    await until(here);
+  });
+
+  test("a session stopped with ctrl+z leaves at once and comes back when it continues; a keeper stopped so hands the cat over", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const signals = new EventEmitter();
+    const a = session({ env, socket, signals });
+    await until(() => a.rt.render());
+    const b = session({ env, socket });
+    b.hub.feed({ type: "focus", focused: false });
+    await until(() => b.rt.status().room);
+    a.rt.suspend();
+    expect(a.rt.render()).toBe(null);
+    // a ran the keeper: b takes it over and the cat comes to b's window, the only one left
+    b.hub.feed({ type: "focus", focused: true });
+    await until(() => b.rt.render(), 3000);
+    signals.emit("SIGCONT");
+    await until(() => a.rt.status().room);
+    expect(signals.listenerCount("SIGCONT")).toBe(0);
+  });
+
+  test("a background session is a room only while a terminal is attached to it", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const here = () => keeper.views().some((v) => v.id !== "keeper");
+    let attached = false;
+    const subs = new Set();
+    const tell = () => subs.forEach((fn) => fn());
+    const attach = { attached: () => attached, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    session({ env, socket, attach });
+    await sleep(60);
+    expect(here()).toBe(false);
+    attached = true;
+    tell();
+    await until(here);
+    attached = false;
+    tell();
+    await until(() => !here());
   });
 
   test("an exception in a call never reaches the caller", () => {
