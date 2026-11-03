@@ -9,17 +9,19 @@
 const KITTY = /^(kitty|ghostty)(\(| |$)/;
 
 // -> null for a session in its own terminal, else { attached(), kitty(), generation(),
-// subscribe(fn) -> unsubscribe }: generation counts the attaches (each a terminal without the
-// pictures the last one had). `load` imports upstream's session state (tests give their own).
+// subscribe(fn) -> unsubscribe }: generation counts the attaches, a terminal attaching while
+// another is counted too (each one without the pictures the last one had). `load` imports upstream's session state (tests give their own).
 export function attachState(env = process.env, load = () => import("../vendor/lodash/is-equal.js")) {
   if (env.CLAUDE_CODE_SESSION_KIND !== "bg") return null;
   let session = null;
   let generation = 0;
-  let was = false;
+  let was = null; // the attached terminal's caps, as text, without what changes while it stays (its theme)
   const subs = new Set();
   const tell = () => {
-    const now = caps() !== null;
-    if (now && !was) generation++;
+    const c = caps();
+    const now = c ? JSON.stringify({ ...c, systemTheme: undefined }) : null;
+    // attached, or another terminal attached while the last still was (the daemon lets two)
+    if (now !== null && now !== was) generation++;
     was = now;
     for (const fn of subs)
       try {

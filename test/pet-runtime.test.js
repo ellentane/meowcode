@@ -653,6 +653,25 @@ suite("startCat", () => {
     }
   });
 
+  test("another terminal attaching forgets the last one's cell and looks for the window again", () => {
+    let gen = 1;
+    let finds = 0;
+    const subs = new Set();
+    const attach = { attached: () => true, kitty: () => true, generation: () => gen, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    const client = { address: "0xabc", at: [0, 0], size: [1260, 1540], workspace: { id: 1 }, mapped: true, hidden: false };
+    const hypr = { window: () => client, monitors: () => [], find: () => finds++, refresh: () => {} };
+    const a = session({ env: envFor(), socket: uniqueName(), attach, hypr });
+    a.rt.setScreen({ cell: { w: 9, h: 20 } });
+    expect(a.rt.grid().cell).toEqual({ w: 9, h: 20 });
+    gen = 2;
+    subs.forEach((fn) => fn());
+    expect(finds).toBe(1);
+    subs.forEach((fn) => fn()); // the same attach again
+    expect(finds).toBe(1);
+    // the window waits for this terminal's cell, it doesn't use the last one's
+    expect(a.rt.grid()).toBe(null);
+  });
+
   test("what the renderer is told of the terminal attached to a background session", () => {
     let attached = false;
     const attach = { attached: () => attached, kitty: () => true, generation: () => 3, subscribe: () => () => {} };

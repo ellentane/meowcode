@@ -367,12 +367,23 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   }
   const guardedReconcile = guard(reconcile);
   // attached again (maybe in another window): which window is it in now?
+  // A new terminal has its own cell: the last one's is forgotten and the window waits for this one's.
   let wasAttached = attach?.attached() ?? true;
+  let lastAttach = attach?.generation?.() ?? 0;
   const unattach = attach?.subscribe(
     guard(() => {
-      const now = attach.attached();
-      if (now && !wasAttached) hypr?.find?.();
-      wasAttached = now;
+      const on = attach.attached();
+      const gen = attach.generation?.() ?? 0;
+      if (on && (!wasAttached || gen !== lastAttach)) {
+        screen = { ...screen, cell: null };
+        joinedAt = now();
+        cellWaitCancel?.();
+        cellWaitCancel = schedule(guardedWindow, CELL_WAIT_MS + 10);
+        hypr?.find?.();
+        sendWindow();
+      }
+      wasAttached = on;
+      lastAttach = gen;
       reconcile();
     }),
   );

@@ -54,17 +54,20 @@ suite("attachState", () => {
     expect(a.generation()).toBe(1);
     s.set({ terminal: "kitty", mux: null, systemTheme: "dark" }); // still the same attach
     expect(a.generation()).toBe(1);
+    // another terminal attached while the first still is: a new attach
     s.set({ terminal: "kitty", mux: "tmux" });
     expect(a.kitty()).toBe(false);
+    expect(a.generation()).toBe(2);
     s.set({ terminal: "ghostty", mux: null });
     expect(a.kitty()).toBe(true);
     s.set({ terminal: "alacritty", mux: null });
     expect(a.kitty()).toBe(false);
+    expect(a.generation()).toBe(4);
     s.set(null);
     expect(a.kitty()).toBe(false);
     s.set({ terminal: "kitty(0.35.2)", mux: null });
     expect(a.kitty()).toBe(true);
-    expect(a.generation()).toBe(2);
+    expect(a.generation()).toBe(5);
   });
 
   test("a tree without the caps leaves the background session detached", async () => {

@@ -171,6 +171,9 @@ let top = 0; // the terminal row of the last frame's first row
 let frameRows = null; // the last frame's height
 let told = null; // the cell size last told to the runtime, as "<w>x<h>"
 let asked = null; // the attach and width the cell was last asked for (a background session's)
+let holdCell = false; // a new attach's terminal hasn't answered yet: upstream's cell is the last one's
+let askSeq = 0;
+const CELL_HOLD_MS = 1000; // the longest the cell is held back for a terminal's answer
 
 // The session's cat runtime, from the view that started it (null: no cat). A new runtime gets
 // the ledges afresh.
@@ -188,6 +191,7 @@ export function setScreenRuntime(rt) {
   frameRows = null;
   told = null;
   asked = null;
+  holdCell = false;
 }
 
 // the terminal's cell as upstream knows it ({ width, height } px) -> { w, h }, or null
@@ -261,22 +265,30 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     if (off || !rt) return;
     rt.framed?.();
     if (!unsubscribe) watch(rt);
-    const cell = cellOf(ctx.cell);
-    if (cell && `${cell.w}x${cell.h}` !== told) {
-      told = `${cell.w}x${cell.h}`;
-      rt.setScreen({ cell });
-    }
     const attached = rt.attached?.();
     if (attached?.on && ctx.askCell) {
       const key = `${attached.generation}|${screen.width}`;
-      if (key !== asked) {
+      const asking = key !== asked ? ctx.askCell() : undefined; // undefined: no querier yet, asked next frame
+      if (asking !== undefined) {
+        // a new attach: upstream's cell is still the last terminal's until this one answers
+        if (asked?.split("|")[0] !== String(attached.generation)) {
+          told = null;
+          holdCell = true;
+        }
         asked = key;
-        // the answer is in upstream's cell once it comes: the next frame tells the runtime
-        Promise.resolve(ctx.askCell()).then(
-          () => requestFrame?.(),
-          () => {},
-        );
+        const seq = ++askSeq;
+        const answered = () => {
+          if (seq === askSeq) holdCell = false;
+          requestFrame?.(); // the answer is in upstream's cell: the next frame tells the runtime
+        };
+        const late = new Promise((r) => setTimeout(r, CELL_HOLD_MS).unref?.());
+        Promise.race([Promise.resolve(asking), late]).then(answered, answered);
       }
+    }
+    const cell = cellOf(ctx.cell);
+    if (cell && !holdCell && `${cell.w}x${cell.h}` !== told) {
+      told = `${cell.w}x${cell.h}`;
+      rt.setScreen({ cell });
     }
     const wasTop = top;
     top = Number.isInteger(ctx.top) ? ctx.top : 0;

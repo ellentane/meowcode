@@ -601,15 +601,45 @@ suite("exit and suspend", () => {
     expect(asks).toBe(2);
     draw(frameFrom(["hello", "", "x"], 60), stylePool(), { askCell });
     expect(asks).toBe(3);
+    // no querier yet: not asked, so the next frame asks
+    draw(frameFrom(["hello", "", "x"], 70), stylePool(), { askCell: () => undefined });
+    draw(frameFrom(["hello", "", "x"], 70), stylePool(), { askCell });
+    expect(asks).toBe(4);
     on = false;
     gen = 3;
     draw(f, stylePool(), { askCell });
-    expect(asks).toBe(3); // nobody to answer
+    expect(asks).toBe(4); // nobody to answer
     // a session in its own terminal asked when it started
     rt.attached = () => null;
     gen = 4;
     draw(f, stylePool(), { askCell });
-    expect(asks).toBe(3);
+    expect(asks).toBe(4);
+    setScreenRuntime(null);
+  });
+
+  test("a new attach's cell is told only once its terminal answers, not the last terminal's", async () => {
+    const rt = fakeRuntime();
+    let gen = 1;
+    rt.attached = () => ({ on: true, kitty: true, generation: gen });
+    setScreenRuntime(rt);
+    let answer = null;
+    const askCell = () => new Promise((r) => (answer = r));
+    const f = frameFrom(["hello", "", "x"]);
+    const cell = { width: 9, height: 20 };
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen).toEqual([]); // asked: waits for this terminal's answer
+    answer();
+    await new Promise((r) => setTimeout(r, 5));
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen).toEqual([{ cell: { w: 9, h: 20 } }]);
+    // attached again: the same size is told again, once the new terminal answered
+    gen = 2;
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen.length).toBe(1);
+    answer();
+    await new Promise((r) => setTimeout(r, 5));
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen).toEqual([{ cell: { w: 9, h: 20 } }, { cell: { w: 9, h: 20 } }]);
     setScreenRuntime(null);
   });
   test("each frame is told to the runtime, and the runtime can ask for one", () => {
