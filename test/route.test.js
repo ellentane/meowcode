@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainTurnEffort } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainTurnEffort, routeEffectText } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 
@@ -111,7 +111,8 @@ suite("Route: a call that changes nothing says so and isn't counted as a route",
       const down = await RouteTool.create(main).call({ effort: "low", reason: "a lookup" });
       expect(routedEffort()).toBe("low");
       expect(routeResultText(down.data)).toBe("effort now: low (routed from high)");
-      expect(down.newMessages).toHaveLength(1);
+      // the transcript's dim line, and the note that makes the level apply (below)
+      expect(down.newMessages.map((m) => m.type)).toEqual(["system", "user"]);
       // still routed: routing to low again changes nothing
       const again = await RouteTool.create(main).call({ effort: "low", reason: "still a lookup" });
       expect(again.data.noop).toBe(true);
@@ -119,8 +120,67 @@ suite("Route: a call that changes nothing says so and isn't counted as a route",
       expect(routedEffort()).toBeNull();
       expect(routeResultText(back.data)).toBe("effort now: high (back to the user's setting)");
       expect(back.newMessages[0].content).toBe("routed back to high, the user's setting: the real fix");
+      // each real route also adds a meta user message stating the level (why: the suite below)
+      for (const [r, text] of [[down, routeEffectText({ effort: "low" })], [back, routeEffectText({ effort: "high", back: true })]]) {
+        const note = r.newMessages.find((m) => m.type === "user");
+        expect(note).toMatchObject({ type: "user", isMeta: true });
+        expect(note.message.content).toBe(text);
+      }
+      expect(routeEffectText({ effort: "low" })).toBe("<system-reminder>\nRoute: effort is low from your next reply until the user's next message.\n</system-reminder>");
+      expect(routeEffectText({ effort: "high", back: true })).toBe("<system-reminder>\nRoute: effort is back to high, the user's setting.\n</system-reminder>");
     } finally {
       reset();
+      if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
+});
+
+// Meow's per-message effort rule: an effort marker placed after a user turn that holds only
+// tool_result blocks waits for the next user turn with new input, and upstream's
+// attachOutputConfig sends none there. A Route call's result is such a turn, so without its note
+// the routed level would wait for the user's next message, which ends it. Run through upstream's
+// own conversion and marker code: the note joins the tool result's turn and the marker follows.
+const enginePresent = present && fs.existsSync(`${SRC}/meowcode-engine.js`);
+(enginePresent ? describe : describe.skip)("a route takes effect on the next request, inside the turn", () => {
+  const upstream = async () => {
+    const eng = await import(`${SRC}/meowcode-engine.js`);
+    const text = fs.readFileSync(`${SRC}/meowcode-engine.js`, "utf8");
+    const grab = (name) => {
+      const at = text.indexOf(`\nfunction ${name}(`);
+      if (at < 0) throw Error(`upstream's ${name} is gone: re-check where the per-message effort marker goes`);
+      return text.slice(at, text.indexOf("\n}\n", at) + 3);
+    };
+    const attach = new Function("createApiSystemMessage", `${["isAllToolResultMessage", "attachOutputConfig", "getOutputConfigLevels"].map(grab).join("\n")}\nreturn attachOutputConfig;`)((o) => ({ type: "api_system", outputConfig: o }));
+    return { eng, attach };
+  };
+  const markers = (msgs) => msgs.flatMap((m, i) => (m.outputConfig?.effort ? [{ after: i - 1, effort: m.outputConfig.effort }] : []));
+
+  test("routed to low mid-turn: the next request's last marker is low", async () => {
+    const { eng, attach } = await upstream();
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    routeEvent({ type: "user_turn" });
+    mainTurnEffort("high");
+    try {
+      const human = eng.createUserMessage({ content: "Fix the bug, then count the lines." });
+      const asst = { type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), perTurnEffort: "high",
+        message: { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 },
+          content: [{ type: "tool_use", id: "toolu_1", name: "Route", input: { effort: "low", reason: "a line count" } }] } };
+      const routed = await RouteTool.create({}).call({ effort: "low", reason: "a line count" });
+      const result = eng.createUserMessage({ content: [{ type: "tool_result", tool_use_id: "toolu_1", content: routeResultText(routed.data) }], toolUseResult: routed.data, sourceToolAssistantUUID: asst.uuid });
+      const withNote = eng.convertMessagesToApiFormat([human, asst, result, ...routed.newMessages], [], "claude-opus-5-5", {});
+      const last = withNote.at(-1);
+      expect(last.message.content.map((b) => b.type)).toEqual(["tool_result", "text"]);
+      const out = attach(withNote, { effort: "low" });
+      // the marker for low sits right after the routed turn (tool result + note), last
+      expect(out.at(-1).outputConfig).toEqual({ effort: "low" });
+      expect(out.at(-2)).toBe(last);
+      expect(markers(out).map((m) => m.effort)).toEqual(["high", "low"]);
+      // the control: the tool result alone gets no marker, so the request would stay at high
+      const toolOnly = eng.convertMessagesToApiFormat([human, asst, result], [], "claude-opus-5-5", {});
+      expect(markers(attach(toolOnly, { effort: "low" })).map((m) => m.effort)).toEqual(["high"]);
+    } finally {
+      routeEvent({ type: "user_turn" });
       if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
     }
   });

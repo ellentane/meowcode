@@ -9,6 +9,8 @@
 // 54): the main session's request states it in the per-message effort marker and keeps the
 // user's level top-level, so routing never rewrites the cached prompt. Where the model or the
 // provider has no per-message effort it goes top-level instead, and that costs one cache write.
+// A marker only counts after a user turn with new input, so each route adds a short meta note
+// to its result's turn (routeEffectText); without it a route would never apply inside its turn.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +26,7 @@ import { currentSessionId } from "./vendor/lodash/is-equal.js";
 import { EFFORTS, ROUTE_GUIDE_TEXT, clampSubagentChoice } from "./meow-subagent-guide.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { EFFORT_SET_BY_ENV } from "./meow-send-effort.js";
+import { createUserMessage } from "./meowcode-engine.js";
 
 // ---- the rule -----------------------------------------------------------------------------
 // The routed effort in force after an event, or null for none. Events: {type: "route", effort,
@@ -156,6 +159,18 @@ export function routeRow({ message, addMargin }) {
   return jsx(Box, { marginTop: addMargin ? 1 : 0, children: jsx(Text, { dimColor: true, children: message.content }) });
 }
 
+// Meow's per-message effort rule: a marker placed after a user turn that holds only tool_result
+// blocks waits for the next user turn with new input (upstream's attachOutputConfig sends none
+// there). A Route call's result is such a turn, so on its own the routed level would wait for the
+// user's next message, which ends it. This note, a meta message the tool adds as upstream's tools
+// add theirs, joins the tool result's turn as text: the turn has new input, the marker follows
+// it, and the routed level holds from the very next reply.
+export function routeEffectText({ effort, back = false }) {
+  const what = back ? `effort is back to ${effort}, the user's setting.` : `effort is ${effort} from your next reply until the user's next message.`;
+  return `<system-reminder>\nRoute: ${what}\n</system-reminder>`;
+}
+const routeEffectMessage = (effort, back) => createUserMessage({ content: routeEffectText({ effort, back }), isMeta: true });
+
 let inputSchema;
 export const RouteTool = wrapTool({
   name: "Route",
@@ -199,7 +214,7 @@ export const RouteTool = wrapTool({
         }
         const back = level === from;
         routeEvent({ type: "route", effort: level, baseline: from, reason: why });
-        return { data: { effort: level, baseline: from, notes, reason: why, back }, newMessages: [routeNote(level, why, { back })] };
+        return { data: { effort: level, baseline: from, notes, reason: why, back }, newMessages: [routeNote(level, why, { back }), routeEffectMessage(level, back)] };
       },
     };
   },
