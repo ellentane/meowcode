@@ -298,6 +298,9 @@ suite("paw prints", () => {
   test("tracePrints: six prints leading off the side it left, the farthest gone first, over a minute", () => {
     expect(tracePrints({ side: "right", at: 0 }, 40, 0)).toEqual([38, 34, 30, 26, 22, 18]);
     expect(tracePrints({ side: "left", at: 0 }, 40, 0)).toEqual([1, 5, 9, 13, 17, 21]);
+    // through the floor or the top: no way along the floor to show
+    expect(tracePrints({ side: "down", at: 0 }, 40, 0)).toEqual([]);
+    expect(tracePrints({ side: "up", at: 0 }, 40, 0)).toEqual([]);
     expect(tracePrints({ side: "right", at: 0 }, 40, 10_001)).toEqual([38, 34, 30, 26, 22]);
     expect(tracePrints({ side: "right", at: 0 }, 40, 59_999)).toEqual([38]);
     expect(tracePrints({ side: "right", at: 0 }, 40, 60_000)).toEqual([]);

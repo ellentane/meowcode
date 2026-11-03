@@ -51,9 +51,9 @@ export function frameTop(frame, scrolledOut = 0) {
 
 // The columns of the paw prints a trace ({ side, at }) leaves on a row `columns` wide at time now:
 // six of them, the nearest the side it left by first, each gone in turn from the farthest over the
-// trace's minute. None when it left through the door.
+// trace's minute. None when it left through the door, the floor or the top.
 export function tracePrints(trace, columns, now) {
-  if (!trace?.side) return [];
+  if (trace?.side !== "left" && trace?.side !== "right") return [];
   const left = Math.max(0, Math.ceil(PRINTS * (1 - Math.max(0, now - trace.at) / TRACE_MS)));
   const out = [];
   for (let i = 0; i < left; i++) {

@@ -453,6 +453,51 @@ suite("the keeper", () => {
     expect(a.sock.destroyed).toBe(false);
   });
 
+  test("with the real brain: drops into the waiting window below, then climbs back up when the one above waits", async () => {
+    const clock = fakeTime();
+    const layout = { columns: 120, rows: 29, cell: CELL };
+    const top = { ...winA, address: "0xtop", at: [0, 0], size: [1260, 620] };
+    const low = { ...winA, address: "0xlow", at: [0, 630], size: [1260, 620] };
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+    const [gt, gl] = [gridOf(top, 1, layout), gridOf(low, 1, layout)];
+    const k = await keeperOn({ ...clock, from: { room: "t", x: gt.x + 300, y: gt.y + 29 * CELL.h } });
+    const t = await windowView(k, "t", top, { focused: true, grid: gt, frame: frameOf(top) });
+    const b = await windowView(k, "b", low, { grid: gl, frame: frameOf(low) });
+    b.send({ type: "waiting", waiting: true });
+    await b.synced();
+    const until = async (room, seconds) => {
+      for (let i = 0; i < seconds * 10 && t.last("cat")?.room !== room; i++) {
+        clock.advance(100);
+        await sleep(1);
+      }
+      await t.flushed();
+      return t.last("cat")?.room;
+    };
+    expect(await until("b", 30)).toBe("b");
+    expect(t.last("trace")).toMatchObject({ room: "t", side: "down" });
+    // it came in falling through the low window's top, and is down on its floor
+    for (let i = 0; i < 30; i++) clock.advance(100);
+    await t.flushed();
+    expect(t.last("cat").y).toBe(gl.y + 29 * CELL.h);
+    // you look at the low window; the top one waits for you: up it goes, clawing a side
+    b.send({ type: "waiting", waiting: false });
+    await focus(t, false);
+    await focus(b, true);
+    t.send({ type: "waiting", waiting: true });
+    await t.synced();
+    const seen = t.all("cat").length;
+    expect(await until("t", 40)).toBe("t");
+    expect(t.last("trace")).toMatchObject({ room: "b", side: "up" });
+    expect(t.all("cat").slice(seen).some((c) => /^wall[EW][12]$/.test(c.name))).toBe(true);
+    // you come to the top window: it pulls itself up onto the floor and stays
+    t.send({ type: "waiting", waiting: false });
+    await focus(b, false);
+    await focus(t, true);
+    for (let i = 0; i < 30; i++) clock.advance(100);
+    await t.flushed();
+    expect(t.last("cat")).toMatchObject({ room: "t", y: gt.y + 29 * CELL.h });
+  });
+
   test("rides a ledge up when the frame scrolls", async () => {
     const clock = fakeTime();
     const y = gridA.y + 30 * CELL.h;
