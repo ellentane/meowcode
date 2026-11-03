@@ -70,6 +70,8 @@ const QUIET = { status: "idle", blockedOn: null, streaming: false, typing: null,
 
 const num = (v) => typeof v === "number" && Number.isFinite(v);
 const pos = (v) => num(v) && v > 0;
+// a window's own sides in desktop px, { x0, x1 } and its top and bottom { y0, y1 } when given
+const frameOf = (f) => (f && num(f.x0) && num(f.x1) ? { x0: f.x0, x1: f.x1, ...(num(f.y0) && num(f.y1) ? { y0: f.y0, y1: f.y1 } : {}) } : null);
 const validGrid = (g) => Boolean(g) && num(g.x) && num(g.y) && pos(g.cols) && pos(g.rows) && pos(g.cell?.w) && pos(g.cell?.h);
 const cleanLedges = (l) => (Array.isArray(l) ? l.filter((e) => num(e?.c0) && num(e?.c1) && num(e?.row)) : null);
 // one window, whatever tab: its Hyprland address, or the view itself without one
@@ -489,7 +491,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
         send(v, status());
         break;
       case "window":
-        v.window = { grid: m.grid, frame: m.frame && num(m.frame.x0) && num(m.frame.x1) ? { x0: m.frame.x0, x1: m.frame.x1 } : null, address: typeof m.address === "string" && m.address ? m.address : null, shown: m.shown !== false };
+        v.window = { grid: m.grid, frame: frameOf(m.frame), address: typeof m.address === "string" && m.address ? m.address : null, shown: m.shown !== false };
         break;
       case "ledges":
         v.ledges = cleanLedges(m.ledges);

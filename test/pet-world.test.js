@@ -8,7 +8,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/world.js`);
 const suite = present ? describe : describe.skip;
-const { scanLedges, scrollShift, gridOf, roomOf, neighbors, surfaceBelow, localWorld, toLocal, toDesktop } = present ? await import(`${SRC}/meow-pet/world.js`) : {};
+const { scanLedges, scrollShift, gridOf, roomOf, neighbors, stacked, surfaceBelow, localWorld, toLocal, toDesktop } = present ? await import(`${SRC}/meow-pet/world.js`) : {};
 
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/hypr-clients-two-kitty.json", import.meta.url), "utf8"));
 const [winA, winB] = fixture;
@@ -269,5 +269,46 @@ suite("localWorld", () => {
     const p = { x: 345, y: 211 };
     expect(toDesktop(room, toLocal(room, p))).toEqual(p);
     expect(toLocal(room, { x: 100, y: 50 })).toEqual({ x: 0, y: 0 });
+  });
+});
+
+// the live desktop: four kitty windows in a 2x2 grid, 10 px apart, 29 px of margin round the text;
+// the top-right one isn't Meowcode (no room)
+suite("stacked", () => {
+  const cell = { w: 9, h: 20 };
+  const win = { tl: { at: [6, 51], size: [1269, 767] }, bl: { at: [6, 828], size: [1269, 766] }, br: { at: [1285, 828], size: [1269, 766] } };
+  const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+  const make = (id, w = win[id]) => roomOf({ id, grid: gridOf(w, 1, { columns: 134, rows: 35, cell }), ledges: [], frame: frameOf(w) });
+  const rooms = () => ["tl", "bl", "br"].map((id) => make(id));
+
+  test("a window right under another is below it, and that one above it, over the span both texts share", () => {
+    const [tl, bl, br] = rooms();
+    // the middle can go where the whole cat is over both texts
+    expect(stacked([tl, bl, br], tl)).toEqual({ up: null, down: { id: "bl", x0: tl.x0 + 32, x1: tl.x1 - 32 } });
+    expect(stacked([tl, bl, br], bl)).toEqual({ up: { id: "tl", x0: bl.x0 + 32, x1: bl.x1 - 32 }, down: null });
+    // nothing that is a room above the bottom-right one
+    expect(stacked([tl, bl, br], br)).toEqual({ up: null, down: null });
+  });
+
+  test("windows further apart than 40 px, or sharing less than a cat's width, are not stacked", () => {
+    const tl = make("tl");
+    const far = make("bl", { at: [6, 828 + 31], size: [1269, 766] });
+    expect(stacked([tl, far], tl).down).toBe(null);
+    const aside = make("bl", { at: [6 + 1269 - 60, 828], size: [1269, 766] });
+    expect(stacked([tl, aside], tl).down).toBe(null);
+    const partly = make("bl", { at: [6 + 600, 828], size: [1269, 766] });
+    expect(stacked([tl, partly], tl).down).toEqual({ id: "bl", x0: partly.x0 + 32, x1: tl.x1 - 32 });
+  });
+
+  test("without the windows' frames (no Hyprland) nothing is stacked", () => {
+    const a = roomOf({ id: "a", grid: gridOf(win.tl, 1, { columns: 134, rows: 35, cell }), ledges: [] });
+    const b = roomOf({ id: "b", grid: gridOf(win.bl, 1, { columns: 134, rows: 35, cell }), ledges: [] });
+    expect(stacked([a, b], a)).toEqual({ up: null, down: null });
+  });
+
+  test("the room's own pixels carry the ways up and down", () => {
+    const [tl, bl] = rooms();
+    const w = localWorld(bl, { left: null, right: null, up: { x0: bl.x0 + 32 - bl.x0, x1: bl.x1 - 32 - bl.x0 }, down: null });
+    expect(w.exits.up).toEqual({ x0: 32, x1: bl.x1 - bl.x0 - 32 });
   });
 });

@@ -4,7 +4,9 @@
 // a frame of cells (scanLedges) and followed when the frame scrolls (scrollShift). Each window is a
 // room: its floor and its ledges as platforms in desktop pixels (roomOf). Where two windows meet
 // side by side the cat can hop across when the other side is within reach (neighbors): the
-// windows' sides are what meet, the text inside each may be further apart (kitty's margins). A brain
+// windows' sides are what meet, the text inside each may be further apart (kitty's margins).
+// Where one window sits right on top of another, the cat drops from the upper one into the lower
+// and climbs from the lower one up into the upper (stacked), over the span both texts share. A brain
 // works in one room at a time, in that room's own pixels (localWorld).
 //
 // Desktop pixels are physical pixels: Hyprland's layout pixels times the monitor's scale. At a
@@ -90,8 +92,9 @@ export function gridOf(rect, scale, { columns, rows, cell }) {
 }
 
 // view: { id, grid, ledges: [{ c0, c1, row }], floor, frame } -> the window as a room: the grid's
-// span and its platforms, the floor first. frame: the window's own left and right sides in desktop
-// px ({ x0, x1 }), around the grid, kept as `sides`; without one the grid's sides are the window's. A platform's y is the line the cat's feet are on. floor: the
+// span and its platforms, the floor first. frame: the window's own sides in desktop px
+// ({ x0, x1, y0, y1 }, y0 and y1 its top and bottom), around the grid, kept as `sides`; without
+// one the grid's sides are the window's, and nothing is above or below it. A platform's y is the line the cat's feet are on. floor: the
 // first row under what the window draws (the default renderer's frame is often shorter than the
 // terminal, and nothing below it can be drawn); the floor is the top of that row, or the grid's
 // bottom when that is higher.
@@ -102,7 +105,10 @@ export function roomOf({ id, grid, ledges, floor, frame }) {
   const platforms = [{ x0: x, x1, y: bottom }];
   for (const l of ledges) platforms.push({ x0: x + l.c0 * cell.w, x1: x + (l.c1 + 1) * cell.w - 1, y: y + l.row * cell.h });
   const room = { id, x0: x, x1, top: y, bottom, platforms };
-  if (Number.isFinite(frame?.x0) && Number.isFinite(frame?.x1) && frame.x1 > frame.x0) room.sides = { x0: frame.x0, x1: frame.x1 };
+  if (Number.isFinite(frame?.x0) && Number.isFinite(frame?.x1) && frame.x1 > frame.x0) {
+    room.sides = { x0: frame.x0, x1: frame.x1 };
+    if (Number.isFinite(frame.y0) && Number.isFinite(frame.y1) && frame.y1 > frame.y0) Object.assign(room.sides, { y0: frame.y0, y1: frame.y1 });
+  }
   return room;
 }
 
@@ -143,13 +149,40 @@ export function neighbors(rooms, room, footY) {
   return out;
 }
 
+// The rooms right above and below `room`: { up, down }, each { id, x0, x1 } or null. One is when
+// the windows' frames are no more than NEAR apart (or overlap by up to OVERLAP) one over the other,
+// and their texts share at least a cat's width; x0..x1 is where the cat's middle can be to go
+// through (the whole cat over both texts). The widest such span wins.
+export function stacked(rooms, room) {
+  const out = { up: null, down: null };
+  const a = room.sides;
+  if (!Number.isFinite(a?.y0)) return out;
+  for (const other of rooms) {
+    const b = other.sides;
+    if (other.id === room.id || !Number.isFinite(b?.y0)) continue;
+    const lo = Math.max(room.x0, other.x0);
+    const hi = Math.min(room.x1, other.x1);
+    if (hi - lo + 1 < CAT) continue;
+    for (const [way, gap] of [
+      ["down", b.y0 - (a.y1 + 1)],
+      ["up", a.y0 - (b.y1 + 1)],
+    ]) {
+      if (gap < -OVERLAP || gap > NEAR) continue;
+      const span = { id: other.id, x0: lo + CAT / 2, x1: hi - CAT / 2 };
+      if (!out[way] || span.x1 - span.x0 > out[way].x1 - out[way].x0) out[way] = span;
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- one room's own pixels
 
 export const toLocal = (room, p) => ({ x: p.x - room.x0, y: p.y - room.top });
 export const toDesktop = (room, p) => ({ x: p.x + room.x0, y: p.y + room.top });
 
 // The room as a brain's world, its floor at y = height. exits: { left, right }, each { land } in
-// room-local pixels or null.
+// room-local pixels or null, and { up, down }, each { x0, x1 } (where the middle goes through, room
+// pixels) or null.
 export function localWorld(room, exits) {
   return {
     width: room.x1 - room.x0 + 1,

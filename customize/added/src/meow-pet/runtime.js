@@ -239,7 +239,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const shown = client.mapped !== false && !client.hidden && (!all.length || all.some((m) => m.activeWorkspace?.id === client.workspace?.id));
       const rect = { at: client.at, size: client.size };
       // the window's own sides, around the text: where it meets its neighbours
-      const frame = { x0: rect.at[0] * s, x1: (rect.at[0] + rect.size[0]) * s - 1 };
+      const frame = { x0: rect.at[0] * s, x1: (rect.at[0] + rect.size[0]) * s - 1, y0: rect.at[1] * s, y1: (rect.at[1] + rect.size[1]) * s - 1 };
       return { rect, frame, grid: gridOf(rect, s, { columns, rows, cell }), address: client.address, workspace: client.workspace?.id ?? null, shown };
     }
     const cell = screen.cell ?? DEFAULT_CELL;
