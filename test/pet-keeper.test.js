@@ -427,12 +427,15 @@ suite("the keeper", () => {
     clock.advance(10_000);
     await b.flushed();
     expect(b.last("cat").room).toBe("a");
+    // a window where A was, on the workspace now shown, must not draw it: the cat is marked away
+    expect(b.last("cat").away).toBe(true);
     expect(b.all("trace")).toEqual([]);
     a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: true });
     await focus(a, true);
     clock.advance(1000);
     await a.flushed();
     expect(a.last("cat")).toMatchObject({ room: "a", x: before.x, y: before.y });
+    expect(a.last("cat").away).toBeUndefined();
     expect(a.all("trace")).toEqual([]);
   });
 

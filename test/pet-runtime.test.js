@@ -590,6 +590,28 @@ suite("startCat", () => {
     expect(refreshes).toBe(after + 2);
   });
 
+  test("a cat waiting in a window on a hidden workspace is not drawn by a window where it was", async () => {
+    const socket = uniqueName();
+    const sent = [];
+    const server = net.createServer((c) => {
+      c.on("error", () => {});
+      sent.push(c);
+    });
+    await new Promise((r) => server.listen(socket, r));
+    try {
+      const a = session({ env: envFor(), socket });
+      await until(() => sent.length && a.rt.grid());
+      const g = a.rt.grid();
+      const cat = { type: "cat", seq: 1, room: "elsewhere", x: g.x + 100, y: g.y + 200, name: "idle", edits: {}, rise: 0, pose: "sit", facing: "right", effects: [], props: [], dust: [] };
+      sent[0].write(`${JSON.stringify(cat)}\n`);
+      await until(() => a.rt.render());
+      sent[0].write(`${JSON.stringify({ ...cat, seq: 2, away: true })}\n`);
+      await until(() => !a.rt.render());
+    } finally {
+      server.close();
+    }
+  });
+
   test("what the renderer is told of the terminal attached to a background session", () => {
     let attached = false;
     const attach = { attached: () => attached, kitty: () => true, generation: () => 3, subscribe: () => () => {} };

@@ -11,10 +11,11 @@
 // door: when the room you look at has been focused for DOOR_MS and the cat can't walk there (no
 // way across, or it doesn't walk: calm, or reduced motion), when it has been focused for
 // WALK_GRACE_MS and the cat hasn't come, on /cat come, or when its own room goes away (the view
-// left, or the window was hidden). Through the door it comes in by the new room's side nearest the
-// old one. The room it left gets the paw prints. While its window's workspace isn't shown the cat
-// waits there, still: switching away and back finds it where it was, and only a window focused
-// for DOOR_MS (or /cat come) calls it away.
+// left). Through the door it comes in by the new room's side nearest the old one. The room it left
+// gets the paw prints. While its window isn't shown (another workspace, a hidden tab of a group)
+// the cat waits there, still, its last cat message marked `away` so no window that is shown where
+// it was draws it: switching away and back finds it where it was, and only a window focused for
+// DOOR_MS (or /cat come) calls it away.
 //
 // A keeper taking over starts the cat from the last cat message a view got: in the window it was
 // in once that window is back (it waits FROM_WAIT_MS for it); when that window is gone (it was the
@@ -34,8 +35,9 @@
 //
 // Keeper to views:
 //   cat    { seq, room, x, y, name, edits, rise, pose, facing, effects: [{ glyph, x, y }],
-//            props: [{ kind, x, y }], dust: [{ x, y }] }: desktop px, x the box's left, y the
-//            foot line; room is the id of the view whose window holds the cat
+//            props: [{ kind, x, y }], dust: [{ x, y }], away? }: desktop px, x the box's left, y
+//            the foot line; room is the id of the view whose window holds the cat; away: that
+//            window isn't shown, the cat waits there
 //   trace  { room, side, at, title, name }: the cat left room `room` by `side` (null: through
 //            the door) for the window titled `title`
 //   status { holding: true, behavior, inner, mode, room: { id, title } | null }
@@ -363,6 +365,17 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     tickAt = now() + ms;
     tickCancel = schedule(guardedTick, ms);
   }
+  // The cat's window isn't shown: its last cat message goes again marked away, once, so windows at
+  // the same place on the workspace now shown don't draw it (even while no view is focused and the
+  // brain rests).
+  function markAway() {
+    const r = rooms().find((x) => x.key === home);
+    if (!r || r.shown || !lastCat || lastCat.away) return;
+    lastCat = { ...lastCat, seq: ++seq, away: true };
+    catKey = null;
+    broadcast(lastCat);
+  }
+
   function poke() {
     if (!dead && !stopped && tickAt - now() > MOVING_MS) scheduleTick(MOVING_MS);
   }
@@ -377,6 +390,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
       curMode = m;
       modeAt = t;
     }
+    if (brain) markAway();
     if (![...views].some((v) => v.focused)) return; // a focus message starts it again
     if (curMode === "off") return scheduleTick(RESTING_MS);
     const every = rooms();

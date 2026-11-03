@@ -193,7 +193,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   const here = () => (cat?.room ?? lastStatus?.room?.id) === id;
   // the cat's box (x the left, y the foot line) over this window's grid, in desktop px
   const over = (c, g) => Boolean(g) && c.x < g.x + g.cols * g.cell.w && c.x + CAT_W > g.x && c.y - CAT_H < g.y + g.rows * g.cell.h && c.y > g.y;
-  const mine = () => (dead || hidden || stopped || !cat || (cat.room !== id && !over(cat, win?.grid)) ? null : cat);
+  // another window's cat: only while it is over this one and that window is shown (not `away`)
+  const mine = () => (dead || hidden || stopped || !cat || (cat.room !== id && (cat.away || !over(cat, win?.grid))) ? null : cat);
 
   // ---------------------------------------------------------------- what the keeper hears
 
