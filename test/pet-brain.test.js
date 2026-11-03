@@ -125,6 +125,44 @@ suite("the brain", () => {
     expect(behaviorsDuring(frames).has("visit")).toBe(true);
     expect(frames.some((f) => f.render.x > 560 - 64)).toBe(true);
   });
+  // the room the cat is in, tall, with a window below or above it over part of it
+  const tall = { width: 560, height: 400, platforms: [{ x0: 0, x1: 559, y: 400 }], props: [] };
+  const wants = (side) => [{ at: 1, moment: { type: "house", waitingElsewhere: { id: "b", side }, focusedElsewhere: null } }];
+  test("a window waiting below pulls it over the span they share and it drops through the floor", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: null, down: { x0: 400, x1: 500 } } };
+    const frames = run({}, 20, { world, moments: wants("down") });
+    expect(behaviorsDuring(frames).has("visit")).toBe(true);
+    const out = frames.find((f) => f.render.y - 32 >= 400);
+    expect(out).toBeDefined();
+    expect(out.render.x + 32).toBeGreaterThanOrEqual(400);
+    expect(out.render.x + 32).toBeLessThanOrEqual(500);
+  });
+  test("a window waiting above: it goes to the side the span reaches and claws up it", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 300 }, down: null } };
+    const frames = run({}, 30, { world, moments: wants("up") });
+    const climbing = frames.filter((f) => /^wall/.test(f.render.name));
+    expect(climbing.length).toBeGreaterThan(10);
+    expect(new Set(climbing.map((f) => f.render.name))).toEqual(new Set(["wallW1", "wallW2"]));
+    expect(climbing.every((f) => f.render.x === 0)).toBe(true);
+    // steadily up, and out of the top
+    const ys = climbing.map((f) => f.render.y);
+    expect(ys.every((y, i) => i === 0 || y <= ys[i - 1])).toBe(true);
+    expect(Math.min(...ys)).toBeLessThanOrEqual(32);
+    expect(FRAMES).toContain("wallW1");
+  });
+  test("a span away from both sides: it runs up the middle", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 200, x1: 300 }, down: null } };
+    const frames = run({}, 30, { world, moments: wants("up") });
+    const names = new Set(frames.filter((f) => f.render.y < 400 - 40).map((f) => f.render.name));
+    expect(names.has("N1") || names.has("N2")).toBe(true);
+  });
+  test("with reduced motion it neither drops nor climbs", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 528 }, down: { x0: 32, x1: 528 } } };
+    for (const side of ["up", "down"]) {
+      const frames = run({}, 15, { world, moments: wants(side), reducedMotion: true });
+      expect(frames.every((f) => f.render.y === 400)).toBe(true);
+    }
+  });
   test("entering from the left it walks in from the edge", () => {
     let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: { land: 84 }, right: null } }, seed: 1, now: 0 });
     s = enter(s, { side: "left", y: 84 });
