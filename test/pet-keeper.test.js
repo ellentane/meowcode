@@ -369,10 +369,13 @@ suite("the keeper", () => {
     clock.advance(1000); // B can walk to A: no door
     await b.flushed();
     expect(b.last("cat").room).toBe("a");
-    // A's workspace is no longer shown
+    // A's workspace is no longer shown: the cat waits there until B has been focused for the door's wait
     a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: false });
     await a.synced();
     clock.advance(100);
+    await b.flushed();
+    expect(b.last("cat").room).toBe("a");
+    clock.advance(2400);
     await until(() => b.last("cat")?.room === "b");
     expect(b.last("trace")).toMatchObject({ room: "a", title: "b-title" });
     // A is shown again and focused; B's view goes away
@@ -387,6 +390,43 @@ suite("the keeper", () => {
     clock.advance(100);
     await until(() => a.last("cat")?.room === "a");
     expect(a.last("cat").x).toBe(gridA.x + 1260 - 64); // in by its right side, nearest B
+  });
+
+  test("a cat whose window's workspace is hidden waits there, and is where it was when it is shown again", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    const b = await windowView(k, "b", winB);
+    clock.advance(100);
+    await until(() => a.last("cat"));
+    const before = a.last("cat");
+    // another workspace, a window that isn't Meowcode focused: nothing calls the cat
+    a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: false });
+    await focus(a, false);
+    clock.advance(10_000);
+    await b.flushed();
+    expect(b.last("cat").room).toBe("a");
+    expect(b.all("trace")).toEqual([]);
+    a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: true });
+    await focus(a, true);
+    clock.advance(1000);
+    await a.flushed();
+    expect(a.last("cat")).toMatchObject({ room: "a", x: before.x, y: before.y });
+    expect(a.all("trace")).toEqual([]);
+  });
+
+  test("a keeper taking over waits for the cat's hidden window rather than sending it elsewhere", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { shown: false });
+    const b = await windowView(k, "b", winB, { focused: true });
+    clock.advance(2000);
+    await b.flushed();
+    expect(b.all("trace")).toEqual([]);
+    expect(b.last("cat")?.room ?? "a").toBe("a");
+    clock.advance(1500); // B has been focused for the door's wait
+    await until(() => b.last("cat")?.room === "b");
+    expect(a.sock.destroyed).toBe(false);
   });
 
   test("rides a ledge up when the frame scrolls", async () => {

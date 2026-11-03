@@ -11,8 +11,10 @@
 // door: when the room you look at has been focused for DOOR_MS and the cat can't walk there (no
 // way across, or it doesn't walk: calm, or reduced motion), when it has been focused for
 // WALK_GRACE_MS and the cat hasn't come, on /cat come, or when its own room goes away (the view
-// left, the window was hidden or its workspace is no longer shown). Through the door it comes in by the new room's side nearest
-// the old one. The room it left gets the paw prints.
+// left, or the window was hidden). Through the door it comes in by the new room's side nearest the
+// old one. The room it left gets the paw prints. While its window's workspace isn't shown the cat
+// waits there, still: switching away and back finds it where it was, and only a window focused
+// for DOOR_MS (or /cat come) calls it away.
 //
 // A keeper taking over starts the cat from the last cat message a view got: in the window it was
 // in once that window is back (it waits FROM_WAIT_MS for it); when that window is gone (it was the
@@ -170,6 +172,8 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     for (const v of views) send(v, msg);
   };
 
+  // every window's room, shown or on a hidden workspace (shown: false); the shown ones are where the
+  // cat can be, the hidden one holding it keeps it until it is shown again or called away
   function rooms() {
     const owners = new Map();
     for (const v of views) {
@@ -179,7 +183,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     }
     const out = [];
     for (const [key, v] of owners)
-      if (v.window.shown && v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [], floor: v.floor }), key, view: v });
+      if (v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [], floor: v.floor }), key, view: v, shown: v.window.shown });
     return out;
   }
   const latest = (list) => list.reduce((a, r) => (!a || newer(r.view, a.view) ? r : a), null);
@@ -206,7 +210,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   // from when the cat last walked out of it).
   function waited(t, all, room, to) {
     const since = Math.max(to.view.focusAt, lastLeft.key === to.key ? lastLeft.at : -Infinity);
-    return t - since >= (walks(room) && reachable(all, room, to) ? WALK_GRACE_MS : DOOR_MS);
+    return t - since >= (room.shown && walks(room) && reachable(all, room, to) ? WALK_GRACE_MS : DOOR_MS);
   }
 
   // Whether the cat can walk from one room to the other, hopping from floor to floor.
@@ -271,8 +275,10 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     return best;
   }
 
-  function begin(t, all) {
-    const at = from && all.find((r) => r.id === from.room);
+  function begin(t, every) {
+    const all = every.filter((r) => r.shown);
+    // its window, even on a hidden workspace: it waits there
+    const at = from && every.find((r) => r.id === from.room);
     if (from && !at && t - started < FROM_WAIT_MS) return false;
     const where = from && num(from.x) && num(from.y);
     // its window didn't come back: where it was, if a room is there, else through the door
@@ -373,8 +379,9 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     }
     if (![...views].some((v) => v.focused)) return; // a focus message starts it again
     if (curMode === "off") return scheduleTick(RESTING_MS);
-    const all = rooms();
-    if (!brain && !begin(t, all)) {
+    const every = rooms();
+    const all = every.filter((r) => r.shown);
+    if (!brain && !begin(t, every)) {
       if (all.length) scheduleTick(RESTING_MS); // waiting for the window the cat was in
       return;
     }
@@ -382,7 +389,14 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     const looked = latest(all);
     const called = comeTo && all.find((r) => r.key === comeTo);
     comeTo = null;
-    if (!room) {
+    // its window is on a hidden workspace: the cat waits there, unless called or looked for elsewhere
+    const away = !room && every.find((r) => r.key === home);
+    if (away) {
+      const to = called || (looked?.view.focused && waited(t, all, away, looked) ? looked : null);
+      if (!to) return scheduleTick(RESTING_MS);
+      door(t, all, to, away);
+      room = to;
+    } else if (!room) {
       if (!looked) return; // nowhere to be until a window is shown
       door(t, all, looked, lastRoom);
       room = looked;
@@ -583,7 +597,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     },
     // the views connected, for tests and /cat: { id, title, address, shown, focused, room, heard }
     views() {
-      const owners = new Set(rooms().map((r) => r.view));
+      const owners = new Set(rooms().filter((r) => r.shown).map((r) => r.view));
       return [...views]
         .filter((v) => v.id)
         .map((v) => ({ id: v.id, title: v.title, address: v.window?.address ?? null, shown: Boolean(v.window?.shown), focused: v.focused, room: owners.has(v), heard: v.heard }));
