@@ -112,7 +112,8 @@ starts the child with the conversation. A general-purpose agent on the parent's 
 (same messages and tools, prompt cache reused); any other type or model gets a condensed briefing
 (`meow-subagent-briefing.js`) in which earlier tool output is shortened, within 40,000 tokens
 (8,000 for a teammate, whose spawn prompt upstream also stores). Reminders, hook output and other
-messages the harness adds for the model are left out of it.
+messages the harness adds for the model are left out of it; what you typed while a turn ran is
+kept, inside that turn.
 `subagent_type: "fork"` works without `CLAUDE_CODE_FORK_SUBAGENT`; set it to `false` and a requested
 fork becomes a briefing. A fork launched from inside a fork is refused, and `inherit_context` from an
 agent that itself inherited gets a briefing. `effort` is `low`, `medium`, `high` or `xhigh`; `max`
@@ -158,16 +159,25 @@ undelivered one changes nothing). Under `CLAUDE_CODE_EFFORT_LEVEL` SendMessage r
 
 "Self-routing (experimental)" is off by default and applies to interactive sessions only. When on,
 the main session gets a `Route` tool to set its own effort (`low` to `xhigh`, with a one-sentence
-reason) at the start of a turn or when the work changes. It changes effort only, never the model,
-applies from the next request without a cache write where the model supports per-message effort
-(otherwise it costs one cache write), and ends at your next message, when `/effort`
-applies again. The footer shows the routed level for about 10 seconds and the spinner shows it while
-requests run. Each turn is logged to `meowcode/route-log.jsonl` in the config directory (`~/.local/share/meowcode/config` under the launcher) while the setting is on,
-routed or not, with the usage and cost of the main session's own requests only (subagents running
-meanwhile are not counted). `/route stats` reads that log: turns by level, cost and time per turn, and routed
-turns set against unrouted ones. Read the comparison with care: the model routes harder tasks to
-higher levels, so routed turns cost more per turn for that reason as well. A fair signal is cost
-per turn at the same level, over many turns.
+reason) at the start of a turn or when the work changes. Each of your messages carries a short
+note the model sees and you don't: the level the turn runs at (your `/effort`) and that it can
+route first, lower for lookups, mechanical edits, status checks and short answers, higher for hard
+reasoning. Without it the model couldn't see its level and was never asked to choose: it routed in
+about 4% of turns, and most of those routes asked for the level already in force. A route to the
+level in force now changes nothing and says so; a route back to your level ends the routed one.
+Routing changes effort only, never the model, applies from the next request without a cache write
+where the model supports per-message effort (otherwise it costs one cache write), and ends at your
+next message, when `/effort` applies again. The footer shows the routed level for about 10 seconds
+and the spinner shows it while requests run.
+
+Each turn is logged to `meowcode/route-log.jsonl` in the config directory
+(`~/.local/share/meowcode/config` under the launcher) while the setting is on, routed or not, with
+the usage and cost of the main session's own requests only (subagents running meanwhile are not
+counted). `/route stats` reads that log: how many turns were routed, turns by level, cost and time
+per turn, routed turns set against unrouted ones, and the Route calls that changed nothing. A turn
+counts as routed only when it ran at a level other than yours. Read the comparison with care: the
+model routes different work to different levels, so routed turns differ in cost for that reason as
+well. A fair signal is cost per turn at the same level, over many turns.
 
 Every Agent launch is logged to `meowcode/subagent-log.jsonl` in the same config directory: the
 agent type, the model as capped, the effort as resolved, the context path (with the briefing's
