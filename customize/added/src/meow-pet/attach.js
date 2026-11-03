@@ -1,17 +1,21 @@
 // Whether a background session has a terminal to draw the cat on. A background session
 // (CLAUDE_CODE_SESSION_KIND=bg) runs under the daemon's pty host and is on a screen only while a
 // terminal is attached to it. Upstream keeps what the attaching terminal said about itself, its
-// attacher caps (null while nothing is attached), and says when they change. They are read
-// lazily, so a tree that moved them leaves the session detached instead of failing to load.
+// attacher caps (null while nothing is attached), and says when they change.
+
+import { getAttacherCaps, subscribeAttacherCapsChanged } from "../vendor/lodash/is-equal.js";
 
 // The attached terminal shows kitty graphics when upstream would say so of it: kitty or ghostty,
 // outside tmux or screen.
 const KITTY = /^(kitty|ghostty)(\(| |$)/;
 
+const upstream = async () => ({ getAttacherCaps, subscribeAttacherCapsChanged });
+
 // -> null for a session in its own terminal, else { attached(), kitty(), generation(),
 // subscribe(fn) -> unsubscribe }: generation counts the attaches, a terminal attaching while
-// another is counted too (each one without the pictures the last one had). `load` imports upstream's session state (tests give their own).
-export function attachState(env = process.env, load = () => import("../vendor/lodash/is-equal.js")) {
+// another is counted too (each one without the pictures the last one had). `load` gives
+// upstream's session state (tests give their own).
+export function attachState(env = process.env, load = upstream) {
   if (env.CLAUDE_CODE_SESSION_KIND !== "bg") return null;
   let session = null;
   let generation = 0;

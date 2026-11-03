@@ -81,9 +81,9 @@ suite("attachState", () => {
     expect(b.attached()).toBe(false);
   });
 
-  test("the tree has the caps where attach.js reads them", async () => {
-    const m = await import(`${SRC}/vendor/lodash/is-equal.js`);
-    expect(typeof m.getAttacherCaps).toBe("function");
-    expect(typeof m.subscribeAttacherCapsChanged).toBe("function");
+  test("by default it reads upstream's own caps: none attached in a test", async () => {
+    const a = attachState(BG);
+    await sleep(5);
+    expect(a.attached()).toBe(false);
   });
 });
