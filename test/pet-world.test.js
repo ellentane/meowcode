@@ -195,6 +195,25 @@ suite("neighbors", () => {
     expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom });
     expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom });
   });
+  // the live desktop this was found on: kitty's window_margin_width 21.75 (29 px) around the text,
+  // Hyprland's gaps between the windows: the windows are 10 px apart, their text 73 px
+  test("windows are neighbours by the gap between the windows, not between their text", () => {
+    const cell = { w: 9, h: 20 };
+    const lower = { at: [6, 828], size: [1269, 766] };
+    const right = { at: [1285, 51], size: [1269, 1543] };
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1 });
+    const make = (w, id, rows, frame) => roomOf({ id, grid: gridOf(w, 1, { columns: 134, rows, cell }), ledges: [], ...(frame ? { frame: frameOf(w) } : {}) });
+    const [a, b] = [make(lower, "a", 35, true), make(right, "b", 74, true)];
+    expect(b.x0 - (a.x1 + 1)).toBe(73);
+    expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom });
+    expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom });
+    // without the windows' frames it is the text: a wall
+    const [c, d] = [make(lower, "a", 35, false), make(right, "b", 74, false)];
+    expect(neighbors([c, d], c, c.bottom).right).toBe(null);
+    // and frames further apart than 40 px are one
+    const away = { ...right, at: [right.at[0] + 31, right.at[1]] };
+    expect(neighbors([a, make(away, "b", 74, true)], a, a.bottom).right).toBe(null);
+  });
   test("a window overlapping the side by more than 4 px is not a neighbour on it", () => {
     const { a, b, footY } = pair();
     const gap = b.x0 - (a.x1 + 1);

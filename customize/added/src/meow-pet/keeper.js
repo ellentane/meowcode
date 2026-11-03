@@ -183,7 +183,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     }
     const out = [];
     for (const [key, v] of owners)
-      if (v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [], floor: v.floor }), key, view: v, shown: v.window.shown });
+      if (v.ledges !== null && validGrid(v.window.grid)) out.push({ ...roomOf({ id: v.id, grid: v.window.grid, ledges: v.ledges ?? [], floor: v.floor, frame: v.window.frame }), key, view: v, shown: v.window.shown });
     return out;
   }
   const latest = (list) => list.reduce((a, r) => (!a || newer(r.view, a.view) ? r : a), null);
@@ -475,7 +475,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
         send(v, status());
         break;
       case "window":
-        v.window = { grid: m.grid, address: typeof m.address === "string" && m.address ? m.address : null, shown: m.shown !== false };
+        v.window = { grid: m.grid, frame: m.frame && num(m.frame.x0) && num(m.frame.x1) ? { x0: m.frame.x0, x1: m.frame.x1 } : null, address: typeof m.address === "string" && m.address ? m.address : null, shown: m.shown !== false };
         break;
       case "ledges":
         v.ledges = cleanLedges(m.ledges);

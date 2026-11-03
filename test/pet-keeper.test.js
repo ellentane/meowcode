@@ -133,11 +133,11 @@ async function view(k, id) {
 }
 
 // a view of one window: hello, its window, its ledges and its focus
-async function windowView(k, id, client, { ledges = [], focused = false, address = client.address, grid = gridOf(client, 1, LAYOUT), shown = true, reducedMotion = false } = {}) {
+async function windowView(k, id, client, { ledges = [], focused = false, address = client.address, grid = gridOf(client, 1, LAYOUT), shown = true, reducedMotion = false, frame } = {}) {
   const v = await view(k, id);
   v.hello = { ...v.hello, reducedMotion };
   v.send(v.hello);
-  v.send({ type: "window", rect: { at: client.at, size: client.size }, grid, address, workspace: client.workspace.id, shown });
+  v.send({ type: "window", rect: { at: client.at, size: client.size }, grid, address, workspace: client.workspace.id, shown, ...(frame ? { frame } : {}) });
   v.send({ type: "ledges", ledges, keepOut: [] });
   v.send({ type: "focus", focused });
   await v.synced();
@@ -200,6 +200,27 @@ suite("the keeper", () => {
     clock.advance(1000);
     await until(() => b.last("cat").x > cat.x);
     expect(b.last("cat").room).toBe("b");
+  });
+
+  test("walks across into the neighbour window over the margins round the text (kitty's window_margin_width)", async () => {
+    const clock = fakeTime();
+    // 4 columns fewer: 20 px of margin each side, the text 59 px apart while the windows touch
+    const narrow = { ...LAYOUT, columns: 122 };
+    const [ga, gb] = [gridOf(winA, 1, narrow), gridOf(winB, 1, narrow)];
+    expect(gb.x - (ga.x + 122 * CELL.w)).toBeGreaterThan(40);
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+    const k = await keeperOn({ ...clock, step: runner, from: { room: "a", x: ga.x + 1060, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true, grid: ga, frame: frameOf(winA) });
+    const b = await windowView(k, "b", winB, { grid: gb, frame: frameOf(winB) });
+    clock.advance(6000);
+    await until(() => a.last("cat")?.room === "b");
+    expect(a.last("trace")).toMatchObject({ room: "a", side: "right" });
+    await b.flushed();
+    // the crossing step is drawn where it left A; the next is over the margin, half on B's text
+    const [left, inB] = b.all("cat").filter((c) => c.room === "b");
+    expect(left.x + 32).toBeGreaterThanOrEqual(ga.x + 122 * CELL.w - 1);
+    expect(inB.x + 32).toBeGreaterThan(gb.x);
+    expect(inB.x).toBeLessThan(gb.x);
   });
 
   test("Final review M4: walking across, the dust stays where it is on the desktop and the yarn stays behind", async () => {
