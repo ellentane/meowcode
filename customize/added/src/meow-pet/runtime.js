@@ -11,8 +11,9 @@
 // every other window, so the cat comes and goes only through the door), the window's ledges, focus, whether the session waits for you, the sense
 // hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
 //
-// Only a session that can draw the cat is a view: one whose screen went away for a moment (its
-// view unmounted: the screen was handed to another session), one stopped with ctrl+z (until it
+// Only a session that can draw the cat is a view: one whose screen went away (its view unmounted
+// and no frame comes when asked for a second: the screen was handed to another session; the
+// transcript view unmounts it too, but its frames go on), one stopped with ctrl+z (until it
 // continues) and a background session nobody is attached to (attach.js) close their link, so the
 // keeper never puts the cat where nobody sees it, and a keeper running there hands it over.
 //
@@ -43,7 +44,7 @@ import { catMode, readCatMode } from "./settings.js";
 import { attachState } from "./attach.js";
 
 const BEAT_MS = 2000; // how often the setting is read again
-const UNMOUNTED_MS = 1000; // how long the views may be gone before the window is no room (a remount is quicker)
+const UNMOUNTED_MS = 1000; // how long the views may be gone, no frame drawn, before the window is no room (a remount is quicker)
 const AWAY_MS = 10 * 60 * 1000;
 const TRACE_MS = 60_000; // paw prints in the window it left
 const PRINTS = 6; // they fade one at a time (screen-view.js), a redraw for each
@@ -129,7 +130,9 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let wasOff = false; // the setting was off at a beat: on again lifts a stop
   let beatCancel = null;
   let mounts = 0; // the views mounted now (the first one started this runtime before it counted)
-  let unmounted = false; // no view for UNMOUNTED_MS
+  let unmounted = false; // no view, and no frame drawn when asked, for UNMOUNTED_MS
+  let framedAt = -Infinity; // when the renderer last drew a frame
+  let askFrame = null; // asks the renderer for one
   let unmountCancel = null;
   let suspended = false; // stopped with ctrl+z, until SIGCONT
   if (attach === undefined) attach = attachState(env);
@@ -424,6 +427,24 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + 1) * g.cell.h };
   }
 
+  // With no view mounted the window is still drawn while frames come when asked for (the transcript
+  // view); once none comes for UNMOUNTED_MS it is gone (the screen was handed away).
+  function watchFrames() {
+    const since = now();
+    askFrame?.();
+    unmountCancel?.();
+    unmountCancel = schedule(
+      guard(() => {
+        unmountCancel = null;
+        if (mounts) return;
+        if (framedAt >= since) return watchFrames();
+        unmounted = true;
+        reconcile();
+      }),
+      UNMOUNTED_MS,
+    );
+  }
+
   // the session continued after ctrl+z
   function continued() {
     if (!suspended) return;
@@ -463,17 +484,22 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
         if (done) return;
         done = true;
         if (--mounts > 0) return;
-        unmountCancel?.();
-        unmountCancel = schedule(
-          guard(() => {
-            unmountCancel = null;
-            unmounted = true;
-            reconcile();
-          }),
-          UNMOUNTED_MS,
-        );
+        watchFrames();
       });
     }, () => {}),
+    // the renderer drew a frame: a window that was gone is drawn again
+    framed: guard(() => {
+      framedAt = now();
+      if (unmounted && !mounts) {
+        unmounted = false;
+        reconcile();
+        watchFrames();
+      }
+    }),
+    // how to ask the renderer for a frame (screen-view.js)
+    wantFrames: guard((fn) => {
+      askFrame = typeof fn === "function" ? fn : null;
+    }),
     // the session is about to stop (ctrl+z): out of every room at once, back when it continues
     suspend: guard(() => {
       if (suspended) return;

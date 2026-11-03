@@ -466,6 +466,33 @@ suite("startCat", () => {
     await until(here);
   });
 
+  test("a view whose rows unmount while its frames are still drawn (the transcript view) stays a room", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const here = () => keeper.views().some((v) => v.id !== "keeper");
+    const a = session({ env, socket, now: clock.now, schedule: clock.schedule });
+    let drawing = true;
+    let asked = 0;
+    a.rt.wantFrames(() => (asked++, drawing && a.rt.framed()));
+    await until(here);
+    a.rt.mount()();
+    clock.advance(5000);
+    await sleep(30);
+    expect(here()).toBe(true);
+    expect(asked).toBeGreaterThan(1);
+    // the screen was handed away: no frame comes when asked
+    drawing = false;
+    clock.advance(2100);
+    await until(() => !here());
+    // drawn again, and watched again: no frame for a second more and it is gone
+    a.rt.framed();
+    await until(here);
+    clock.advance(2100);
+    await until(() => !here());
+  });
+
   test("a session stopped with ctrl+z leaves at once and comes back when it continues; a keeper stopped so hands the cat over", async () => {
     const env = envFor();
     const socket = uniqueName();

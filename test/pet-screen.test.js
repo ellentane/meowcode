@@ -76,7 +76,7 @@ const GRID = { x: 100, y: 50, cols: 40, rows: 12, cell: { w: 10, h: 20 } };
 // a runtime as the session's facade: the cat (desktop px) in this window or null, its paw prints,
 // the grid, and what the renderer told it
 function fakeRuntime(grid = GRID) {
-  const told = { ledges: [], interact: [], screen: [], suspends: 0 };
+  const told = { ledges: [], interact: [], screen: [], suspends: 0, frames: 0, asker: null };
   const subs = new Set();
   let cat = null;
   let trace = null;
@@ -104,6 +104,8 @@ function fakeRuntime(grid = GRID) {
     setLedges: (l) => told.ledges.push(l),
     interact: (...args) => (told.interact.push(args), true),
     suspend: () => told.suspends++,
+    framed: () => told.frames++,
+    wantFrames: (fn) => (told.asker = fn),
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);
@@ -610,6 +612,19 @@ suite("exit and suspend", () => {
     expect(asks).toBe(3);
     setScreenRuntime(null);
   });
+  test("each frame is told to the runtime, and the runtime can ask for one", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    let asked = 0;
+    const f = frameFrom(["hello", "", "x"]);
+    draw(f, stylePool(), { schedule: () => asked++ });
+    draw(f, stylePool(), { schedule: () => asked++ });
+    expect(rt.told.frames).toBe(2);
+    rt.told.asker();
+    expect(asked).toBe(1);
+    setScreenRuntime(null);
+  });
+
   test("a suspend takes this window out of the cat's rooms, whichever cat it draws", () => {
     const rt = fakeRuntime();
     setScreenRuntime(rt);

@@ -179,6 +179,10 @@ export function setScreenRuntime(rt) {
   unsubscribe?.();
   unsubscribe = null;
   runtime = rt;
+  // the runtime asks for a frame to learn whether this session's screen is still drawn
+  try {
+    rt?.wantFrames?.(() => requestFrame?.());
+  } catch {}
   rowHashes = null;
   top = 0;
   frameRows = null;
@@ -255,6 +259,7 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     written = [];
     const rt = runtime;
     if (off || !rt) return;
+    rt.framed?.();
     if (!unsubscribe) watch(rt);
     const cell = cellOf(ctx.cell);
     if (cell && `${cell.w}x${cell.h}` !== told) {
