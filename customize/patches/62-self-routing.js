@@ -16,6 +16,11 @@
 //     test its prompt boundaries use) clears the routed level. Input the user typed while a turn
 //     ran reaches that turn as queued_command attachments inside the query loop, and tool
 //     results come back there too; neither passes through here, so neither clears it;
+//   - the turn's note (the same place): that turn also gets a meta message stating the level it
+//     runs at (upstream's getModelEffortLevel for the turn's model, from the turn's effort or the
+//     session's), from meow-route.js routeTurnNote. It joins the turn's new messages, so it is
+//     stored with the turn and the history stays append-only. Without it the model can't see its
+//     level and is never asked to choose one;
 //   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while a
 //     routed level is in force the notice reads `◐ medium → ● high (routed)`. Upstream builds the
 //     label twice, plain and with its waits-for-the-next-message flag (computed on its own line
@@ -45,10 +50,10 @@ const moduleBound = (text, name) =>
 // ---- main-session.js ------------------------------------------------------------------------
 const sessionFile = (tree) => fileWith(tree, '"tengu_concurrent_onquery_detected"', "ui/screens/main-session.js");
 const sessionImports = (file) => [
-  `import { RouteTool, routeEvent, routedEffort, subscribeRoutedEffort, routedEffortLabel } from "${specifier(file, "meow-route.js")}";`,
+  `import { RouteTool, routeEvent, routedEffort, subscribeRoutedEffort, routedEffortLabel, routeTurnNote } from "${specifier(file, "meow-route.js")}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
 ];
-const SESSION_NAMES = ["isHumanUserMessage", "useSyncExternalStore", "RouteTool", "routeEvent", "routedEffort", "subscribeRoutedEffort", "routedEffortLabel", "readSubagentSettings"];
+const SESSION_NAMES = ["isHumanUserMessage", "useSyncExternalStore", "RouteTool", "routeEvent", "routedEffort", "subscribeRoutedEffort", "routedEffortLabel", "readSubagentSettings", "routeTurnNote", "getModelEffortLevel", "resolveSessionEffort", "createUserMessage"];
 
 // the pool: its cache key (an object of the pool's inputs), the cache check and the final tools
 const KEY_RE = /^( *)let (\w+) = \{\n( *)toolPermissionContext: (\w+)\.toolPermissionContext,\n *mcpTools: \4\.mcp\.tools,\n/m;
@@ -56,10 +61,16 @@ const CHECK_RE = (key) => new RegExp(`if \\((\\w+) !== null && (\\w+)\\(\\1\\.ke
 const FINAL_RE = (pool) => new RegExp(`^( *)let (\\w+) = \\w+\\((\\w+) \\? \\3\\.resolvedTools : \\w+, ${escapeRe(pool)}\\.toolPermissionContext\\);\\n`, "m");
 const POOL_SAVE = ".toolPoolCache = {";
 
-// the turn: TurnController.run (newMessages, abortController, isMainTurn, ...)
+// the turn: TurnController.run (newMessages, abortController, isMainTurn, commandAllowRules,
+// model, shouldProceed, input, turnEffort, ...); the positions of model and turnEffort are
+// checked against the call that hands them on (_runImpl(..., model, turnEffort, ...))
 const RUN_START = "\n  run = async (";
-const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), /;
+const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), /;
 const OVERRIDE_RE = /^( *)this\._turnModelOverride = /m;
+const RUN_IMPL_RE = (newMessages, abort, isMain, model, turnEffort) =>
+  new RegExp(`this\\._runImpl\\(\\w+, \\w+, ${escapeRe(newMessages)}, ${escapeRe(abort)}, \\w+, ${escapeRe(isMain)}, \\w+, ${escapeRe(model)}, ${escapeRe(turnEffort)}, `);
+const ENDED_RE = (isMain) => new RegExp(`if \\(${escapeRe(isMain)} && (\\w+)\\.getState\\(\\)\\.endedByModel\\)`);
+const NOTE_MARK = "// meowcode: self-routing: the level this turn runs at";
 
 // the footer: the label function (by its text), the label, the waits flag and the waiting form,
 // and the notice built from them (it shows the waiting form, past the effect that re-posts it)
@@ -98,9 +109,12 @@ ${fi}}
     const end = text.indexOf("\n  };\n", at);
     const sig = RUN_SIG_RE.exec(text.slice(at));
     if (at < 0 || !sig || idx < 0 || end < idx) throw new AnchorMissing(`${file}: TurnController.run (newMessages, abortController, isMainTurn, ...)`);
-    const [, newMessages, , isMain] = sig;
+    const [, newMessages, abort, isMain, , model, , , turnEffort] = sig;
     let run = text.slice(at, end);
-    if (!new RegExp(`if \\(${escapeRe(isMain)} && \\w+\\.getState\\(\\)\\.endedByModel\\)`).test(run) || !new RegExp(`for \\(let \\w+ of ${escapeRe(newMessages)}\\) \\{`).test(run)) throw new AnchorMissing(`${file}: run's parameters are not (newMessages, abortController, isMainTurn, ...)`);
+    const ended = ENDED_RE(isMain).exec(run);
+    if (!ended || !new RegExp(`for \\(let \\w+ of ${escapeRe(newMessages)}\\) \\{`).test(run)) throw new AnchorMissing(`${file}: run's parameters are not (newMessages, abortController, isMainTurn, ...)`);
+    if (!RUN_IMPL_RE(newMessages, abort, isMain, model, turnEffort).test(run)) throw new AnchorMissing(`${file}: run does not hand (newMessages, abortController, ..., model, turnEffort) on to _runImpl in those places`);
+    const store = ended[1];
     const ov = OVERRIDE_RE.exec(run);
     if (!ov || ov.index < run.indexOf('"tengu_concurrent_onquery_detected"')) throw new AnchorMissing(`${file}: run: the turn's model override after the concurrency guard`);
     const ri = ov[1];
@@ -108,6 +122,11 @@ ${fi}}
 ${ri}// Queued input and tool results reach a running turn inside the query loop, never here.
 ${ri}if (${isMain} && ${newMessages}.some(isHumanUserMessage)) {
 ${ri}  routeEvent({ type: "user_turn" });
+${ri}  ${NOTE_MARK}, as a meta message stored with the turn
+${ri}  let meowTurnNote = routeTurnNote(getModelEffortLevel(${model}, ${turnEffort} ?? resolveSessionEffort(${store}.getState(), ${model})));
+${ri}  if (meowTurnNote) {
+${ri}    ${newMessages}.push(createUserMessage({ content: meowTurnNote, isMeta: true }));
+${ri}  }
 ${ri}}
 ${m}`);
     text = text.slice(0, at) + run + text.slice(end);
@@ -218,7 +237,7 @@ async function patchRow(tree) {
 
 export default {
   id: "self-routing",
-  description: "with self-routing on, the main session's Route tool sets its own effort (per-message marker) until the user's next message, shown in the footer and the transcript",
+  description: "with self-routing on, each user turn states its effort level and the main session's Route tool sets its own (per-message marker) until the user's next message, shown in the footer and the transcript",
   async apply(tree) {
     patchSession(tree);
     patchEngine(tree);
@@ -241,6 +260,13 @@ export default {
     const reset = sig && run.indexOf(`if (${sig[3]} && ${sig[1]}.some(isHumanUserMessage)) {\n`);
     if (!sig || reset < 0 || !run.slice(reset).includes('routeEvent({ type: "user_turn" });')) throw new AnchorMissing(`${file}: run does not clear the routed effort on a new user turn`);
     if (reset < run.indexOf('"tengu_concurrent_onquery_detected"') || reset > run.search(OVERRIDE_RE)) throw new AnchorMissing(`${file}: the reset is not between the concurrency guard and the turn's start`);
+    // the note: in the reset's block, from run's own model, turnEffort and store, pushed onto the
+    // turn's new messages before anything reads them
+    const block = run.slice(reset, run.search(OVERRIDE_RE));
+    const ended = ENDED_RE(sig[3]).exec(run);
+    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(getModelEffortLevel\\(${escapeRe(sig[5])}, ${escapeRe(sig[8])} \\?\\? resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\)\\)\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
+    if (!note || !block.includes(NOTE_MARK)) throw new AnchorMissing(`${file}: a new user turn does not get the note stating its level`);
+    if (!RUN_IMPL_RE(sig[1], sig[2], sig[3], sig[5], sig[8]).test(run)) throw new AnchorMissing(`${file}: the note's model and turnEffort are not the ones run hands to _runImpl`);
     const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1(\w+) = routedEffortLabel\(\2, \w+, meowRoutedEffort, \w+, \w+\);\n\1(\w+) = routedEffortLabel\(\3, \w+, meowRoutedEffort, \w+, \w+\);\n/m.exec(text);
     if (!label) throw new AnchorMissing(`${file}: the effort notice does not show the routed level`);
     const shownAt = text.slice(label.index, label.index + NOTICE_SPAN).indexOf(`text: ${label[3]} ?? ${label[2]},`);

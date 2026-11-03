@@ -1,8 +1,9 @@
 // /route stats: the self-routing experiment's turn log (meow-route.js), summed up. Every turn is
 // logged while the experiment is on, routed or not, so the table sets turns by level against
-// each other and the routed turns against the unrouted ones, per turn:
+// each other and the routed turns against the unrouted ones, per turn, and counts the Route
+// calls that asked for the level already in force:
 //
-//   Self-routing (on): 6 turns in ~/.local/share/meowcode/config/meowcode/route-log.jsonl
+//   Self-routing (on): 6 turns in ~/.local/share/meowcode/config/meowcode/route-log.jsonl, 3 routed (50%)
 //
 //   level      turns  cost/turn  time/turn
 //   low            2    $0.3125       4.5s
@@ -10,6 +11,8 @@
 //
 //   routed         3    $0.5000      20.0s
 //   unrouted       3    $0.2500      11.0s
+//
+//   Route calls that changed nothing: 0
 //
 // Plain `/route` shows the same.
 import os from "node:os";
@@ -23,7 +26,10 @@ const money = (n) => (n == null ? "–" : `$${n.toFixed(4)}`);
 function time(ms) {
   if (ms == null) return "–";
   const s = ms / 1000;
-  return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+  if (s < 60) return `${s.toFixed(1)}s`;
+  // whole seconds first, so 119.5s is 2m 0s and never 1m 60s
+  const whole = Math.round(s);
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
 }
 const row = (label, turns, cost, ms) => `${label.padEnd(11)}${String(turns).padStart(5)}${cost.padStart(11)}${ms.padStart(11)}`;
 
@@ -38,7 +44,7 @@ export function routeStatsText(lines, { on, file }) {
     return (i < 0 ? EFFORTS.length : i) - (j < 0 ? EFFORTS.length : j);
   });
   return [
-    `Self-routing (${on ? "on" : "off"}): ${turns} ${turns === 1 ? "turn" : "turns"} in ${file}`,
+    `Self-routing (${on ? "on" : "off"}): ${turns} ${turns === 1 ? "turn" : "turns"} in ${file}, ${s.routed.turns} routed (${Math.round((100 * s.routed.turns) / turns)}%)`,
     "",
     row("level", "turns", "cost/turn", "time/turn"),
     ...levels.map((l) => {
@@ -48,6 +54,8 @@ export function routeStatsText(lines, { on, file }) {
     "",
     row("routed", s.routed.turns, money(s.routed.avgCostUsd), time(s.routed.avgElapsedMs)),
     row("unrouted", s.unrouted.turns, money(s.unrouted.avgCostUsd), time(s.unrouted.avgElapsedMs)),
+    "",
+    `Route calls that changed nothing: ${s.noops}`,
   ].join("\n");
 }
 

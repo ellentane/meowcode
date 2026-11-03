@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainTurnEffort } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 
@@ -38,6 +38,92 @@ suite("routedEffortFor: only a new user turn clears the routed effort", () => {
     expect(routedEffortFor(null, { type: "tool_result" })).toBeNull();
     expect(routedEffortFor("xhigh", { type: "tool_result" })).toBe("xhigh");
   });
+  test("routing to the user's own level ends the routed one rather than pinning it", () => {
+    expect(routedEffortFor("low", { type: "route", effort: "high", baseline: "high" })).toBeNull();
+    expect(routedEffortFor(null, { type: "route", effort: "medium", baseline: "high" })).toBe("medium");
+    expect(routedEffortFor(null, { type: "route", effort: "medium" })).toBe("medium");
+  });
+});
+
+suite("the turn's note: the level a new user turn runs at, where the model reads it", () => {
+  test("a system reminder naming the level and how to change it", () => {
+    const note = turnNoteText({ level: "high" });
+    expect(note.startsWith("<system-reminder>\n")).toBe(true);
+    expect(note.endsWith("\n</system-reminder>")).toBe(true);
+    expect(note).toContain("This turn runs at high effort, the user's setting.");
+    expect(note).toContain("call Route first");
+    expect(note).not.toMatch(/\b(CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS)\b/);
+  });
+  test("names the user's cap when there is one", () => {
+    expect(turnNoteText({ level: "high", cap: "medium" })).toContain("You can route up to medium.");
+    expect(turnNoteText({ level: "high" })).not.toContain("route up to");
+  });
+  test("no level (a model without effort): no note", () => {
+    expect(turnNoteText({ level: undefined })).toBeNull();
+    expect(turnNoteText({ level: "" })).toBeNull();
+  });
+  test("only while self-routing is on, and not under CLAUDE_CODE_EFFORT_LEVEL", () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    try {
+      expect(routeTurnNote("high", { selfRouting: true, maxEffort: null })).toBe(turnNoteText({ level: "high" }));
+      expect(routeTurnNote("high", { selfRouting: true, maxEffort: "medium" })).toBe(turnNoteText({ level: "high", cap: "medium" }));
+      expect(routeTurnNote("high", { selfRouting: false, maxEffort: null })).toBeNull();
+      expect(routeTurnNote(undefined, { selfRouting: true, maxEffort: null })).toBeNull();
+      process.env.CLAUDE_CODE_EFFORT_LEVEL = "low";
+      expect(routeTurnNote("high", { selfRouting: true, maxEffort: null })).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL; else process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
+  test("settings that can't be read give no note instead of throwing", () => {
+    // in bun test the global config is not readable, as before a session allows it
+    expect(() => routeTurnNote("high")).not.toThrow();
+    expect(routeTurnNote("high")).toBeNull();
+  });
+});
+
+suite("Route: a call that changes nothing says so and isn't counted as a route", () => {
+  const main = {};
+  const reset = () => routeEvent({ type: "user_turn" });
+  test("routing to the level already in force", async () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    reset();
+    mainTurnEffort("high");
+    try {
+      const r = await RouteTool.create(main).call({ effort: "high", reason: "must be right" });
+      expect(r.data).toMatchObject({ effort: "high", noop: true });
+      expect(r.newMessages ?? []).toEqual([]);
+      expect(routedEffort()).toBeNull();
+      expect(routeResultText(r.data)).toBe("effort is already high; nothing changed");
+    } finally {
+      reset();
+      if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
+  test("down, then back to the user's level: the second ends the route", async () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    reset();
+    mainTurnEffort("high");
+    try {
+      const down = await RouteTool.create(main).call({ effort: "low", reason: "a lookup" });
+      expect(routedEffort()).toBe("low");
+      expect(routeResultText(down.data)).toBe("effort now: low (routed from high)");
+      expect(down.newMessages).toHaveLength(1);
+      // still routed: routing to low again changes nothing
+      const again = await RouteTool.create(main).call({ effort: "low", reason: "still a lookup" });
+      expect(again.data.noop).toBe(true);
+      const back = await RouteTool.create(main).call({ effort: "high", reason: "the real fix" });
+      expect(routedEffort()).toBeNull();
+      expect(routeResultText(back.data)).toBe("effort now: high (back to the user's setting)");
+      expect(back.newMessages[0].content).toBe("routed back to high, the user's setting: the real fix");
+    } finally {
+      reset();
+      if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
 });
 
 // 3 routed and 3 unrouted turns; costs are binary fractions, so the sums and averages are exact
@@ -64,9 +150,22 @@ suite("summarizeRouteLog", () => {
     });
   });
   test("an empty log, and lines that aren't entries", () => {
-    const empty = { byLevel: {}, routed: { turns: 0, avgCostUsd: null, avgElapsedMs: null }, unrouted: { turns: 0, avgCostUsd: null, avgElapsedMs: null } };
+    const empty = { byLevel: {}, routed: { turns: 0, avgCostUsd: null, avgElapsedMs: null }, unrouted: { turns: 0, avgCostUsd: null, avgElapsedMs: null }, noops: 0 };
     expect(summarizeRouteLog([])).toEqual(empty);
     expect(summarizeRouteLog([null, 3, "x"])).toEqual(empty);
+  });
+  test("a turn that only routed to its own baseline ran at the baseline: unrouted, and its calls are no-ops", () => {
+    // as older builds logged them: the call is in routedEfforts
+    const old = { baselineEffort: "high", routedEfforts: ["high", "high"], costUsd: 1, elapsedMs: 1000 };
+    // as this build logs them: no-op calls are counted, not listed
+    const now = { baselineEffort: "high", routedEfforts: [], noopRoutes: 2, costUsd: 0.5, elapsedMs: 500 };
+    // a real route, then back to the baseline: routed
+    const real = { baselineEffort: "high", routedEfforts: ["low", "high"], noopRoutes: 0, costUsd: 0.25, elapsedMs: 250 };
+    const s = summarizeRouteLog([old, now, real]);
+    expect(s.noops).toBe(4);
+    expect(s.routed).toEqual({ turns: 1, avgCostUsd: 0.25, avgElapsedMs: 250 });
+    expect(s.unrouted).toEqual({ turns: 2, avgCostUsd: 0.75, avgElapsedMs: 750 });
+    expect(s.byLevel).toEqual({ high: { turns: 3, costUsd: 1.75, elapsedMs: 1750 } });
   });
   test("a turn without a known baseline counts as default", () => {
     expect(summarizeRouteLog([{ baselineEffort: null, routedEfforts: [], costUsd: 0.5, elapsedMs: 1000 }]).byLevel).toEqual({ default: { turns: 1, costUsd: 0.5, elapsedMs: 1000 } });
@@ -141,8 +240,13 @@ suite("turnEntry: a turn's line from the cost tracker's totals at its start and 
   const end = { costUsd: 1.75, inputTokens: 130, outputTokens: 90, cacheReadTokens: 3000, cacheWriteTokens: 260 };
   test("the spec's fields, in order, with the turn's own usage", () => {
     const e = turnEntry({ startedAt: Date.parse("2026-10-21T10:00:00.000Z"), endedAt: Date.parse("2026-10-21T10:00:12.500Z"), sessionId: "s1", baselineEffort: "medium", routes: [{ effort: "high", reason: "hard" }], start, end });
-    expect(Object.keys(e)).toEqual(["time", "sessionId", "baselineEffort", "routedEfforts", "reasons", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd", "elapsedMs"]);
-    expect(e).toEqual({ time: "2026-10-21T10:00:00.000Z", sessionId: "s1", baselineEffort: "medium", routedEfforts: ["high"], reasons: ["hard"], inputTokens: 30, outputTokens: 40, cacheReadTokens: 2000, cacheWriteTokens: 60, costUsd: 0.25, elapsedMs: 12500 });
+    expect(Object.keys(e)).toEqual(["time", "sessionId", "baselineEffort", "routedEfforts", "reasons", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd", "elapsedMs", "noopRoutes"]);
+    expect(e).toEqual({ time: "2026-10-21T10:00:00.000Z", sessionId: "s1", baselineEffort: "medium", routedEfforts: ["high"], reasons: ["hard"], inputTokens: 30, outputTokens: 40, cacheReadTokens: 2000, cacheWriteTokens: 60, costUsd: 0.25, elapsedMs: 12500, noopRoutes: 0 });
+  });
+  test("calls that changed nothing are counted at the end", () => {
+    const e = turnEntry({ startedAt: 0, endedAt: 1, sessionId: "s1", baselineEffort: "high", routes: [], noops: 2, start, end });
+    expect(e.noopRoutes).toBe(2);
+    expect(e.routedEfforts).toEqual([]);
   });
   test("totals that went down (a cleared ledger) give 0, not a negative", () => {
     const e = turnEntry({ startedAt: 0, endedAt: 5, sessionId: "s1", baselineEffort: null, routes: [], start: end, end: start });
@@ -171,15 +275,20 @@ suite("the main loop's own usage: what a turn's line counts", () => {
 
 suite("display", () => {
   const icon = (l) => ({ low: "○", medium: "◐", high: "●", xhigh: "◉" })[l];
-  test("the footer label while a routed level is in force", () => {
-    expect(routedEffortLabel("◐ medium · /effort", "medium", "high", false, icon)).toBe("◐ medium → ● high (routed)");
+  test("the footer label while a routed level is in force, keeping what upstream shows after the level", () => {
+    expect(routedEffortLabel("◐ medium · /effort", "medium", "high", false, icon)).toBe("◐ medium → ● high (routed) · /effort");
+    expect(routedEffortLabel("◐ medium · ultracode · /effort", "medium", "high", false, icon)).toBe("◐ medium → ● high (routed) · ultracode · /effort");
   });
   test("the screen reader form", () => {
-    expect(routedEffortLabel("effort: medium · /effort", "medium", "high", true, icon)).toBe("effort: medium → effort: high (routed)");
+    expect(routedEffortLabel("effort: medium · /effort", "medium", "high", true, icon)).toBe("effort: medium → effort: high (routed) · /effort");
   });
-  test("nothing routed, or no effort shown: upstream's label is kept", () => {
+  test("nothing routed, routed to the same level, or no effort shown: upstream's label is kept", () => {
     expect(routedEffortLabel("◐ medium · /effort", "medium", null, false, icon)).toBe("◐ medium · /effort");
+    expect(routedEffortLabel("● high · /effort", "high", "high", false, icon)).toBe("● high · /effort");
     expect(routedEffortLabel(undefined, undefined, "high", false, icon)).toBeUndefined();
+  });
+  test("a label that doesn't start with the baseline's own text is replaced whole", () => {
+    expect(routedEffortLabel("something else", "medium", "high", false, icon)).toBe("◐ medium → ● high (routed)");
   });
   test("the spinner's effort suffix while routed", () => {
     expect(routedEffortSuffix(" with low effort", "low")).toBe(" with low effort (routed)");
@@ -190,6 +299,9 @@ suite("display", () => {
     expect(routeResultText({ effort: "high", baseline: "medium", notes: [] })).toBe("effort now: high (routed from medium)");
     expect(routeResultText({ effort: "medium", baseline: "low", notes: ["effort capped from xhigh"] })).toBe("effort now: medium (routed from low, effort capped from xhigh)");
     expect(routeResultText({ effort: "low", baseline: null, notes: [] })).toBe("effort now: low (routed from default)");
+    expect(routeResultText({ effort: "high", baseline: "high", noop: true, notes: [] })).toBe("effort is already high; nothing changed");
+    expect(routeResultText({ effort: "medium", baseline: "high", noop: true, notes: ["effort capped from xhigh"] })).toBe("effort is already medium; nothing changed (effort capped from xhigh)");
+    expect(routeResultText({ effort: "high", baseline: "high", back: true, notes: [] })).toBe("effort now: high (back to the user's setting)");
   });
 });
 
@@ -203,7 +315,7 @@ const { routeStatsText, call: routeCall } = cmdPresent ? await import(`${SRC}/co
   });
   test("the table: levels in order, then routed against unrouted, per turn", () => {
     expect(routeStatsText(FIXTURE, { on: true, file: "~/log.jsonl" }).split("\n")).toEqual([
-      "Self-routing (on): 6 turns in ~/log.jsonl",
+      "Self-routing (on): 6 turns in ~/log.jsonl, 3 routed (50%)",
       "",
       "level      turns  cost/turn  time/turn",
       "low            2    $0.3125       4.5s",
@@ -212,12 +324,14 @@ const { routeStatsText, call: routeCall } = cmdPresent ? await import(`${SRC}/co
       "",
       "routed         3    $0.5000      20.0s",
       "unrouted       3    $0.2500      11.0s",
+      "",
+      "Route calls that changed nothing: 0",
     ]);
   });
   test("a group without turns shows dashes; long times in minutes", () => {
     const lines = routeStatsText([{ baselineEffort: "xhigh", routedEfforts: [], costUsd: 2, elapsedMs: 150000 }, { baselineEffort: null, routedEfforts: [], costUsd: 1, elapsedMs: 500 }], { on: false, file: "f" }).split("\n");
     expect(lines).toEqual([
-      "Self-routing (off): 2 turns in f",
+      "Self-routing (off): 2 turns in f, 0 routed (0%)",
       "",
       "level      turns  cost/turn  time/turn",
       "xhigh          1    $2.0000     2m 30s",
@@ -225,7 +339,13 @@ const { routeStatsText, call: routeCall } = cmdPresent ? await import(`${SRC}/co
       "",
       "routed         0          –          –",
       "unrouted       2    $1.5000     1m 15s",
+      "",
+      "Route calls that changed nothing: 0",
     ]);
+  });
+  test("a time just under two minutes reads 2m 0s, never 1m 60s", () => {
+    const lines = routeStatsText([{ baselineEffort: "high", routedEfforts: [], costUsd: 1, elapsedMs: 119500 }], { on: true, file: "f" }).split("\n");
+    expect(lines[3]).toBe("high           1    $1.0000      2m 0s");
   });
   test("other arguments get the usage line", async () => {
     expect(await routeCall("frobnicate")).toEqual({ type: "text", value: "Usage: /route stats" });

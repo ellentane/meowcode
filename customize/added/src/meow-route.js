@@ -26,14 +26,18 @@ import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { EFFORT_SET_BY_ENV } from "./meow-send-effort.js";
 
 // ---- the rule -----------------------------------------------------------------------------
-// The routed effort in force after an event, or null for none. Events: {type: "route", effort},
-// {type: "user_turn"} (a new turn that starts with the user's own message), {type:
+// The routed effort in force after an event, or null for none. Events: {type: "route", effort,
+// baseline?}, {type: "user_turn"} (a new turn that starts with the user's own message), {type:
 // "queued_user_input"} (what the user typed while a turn ran, delivered into that turn after
 // its tool results) and {type: "tool_result"}. Only a new user turn clears it: the work the
-// level was chosen for goes on through queued input and tool results.
+// level was chosen for goes on through queued input and tool results. A route to the level the
+// user's setting resolves to (`baseline`) ends the routed one instead of pinning that level.
 export function routedEffortFor(state, event) {
   const now = typeof state === "string" && state ? state : null;
-  if (event?.type === "route") return typeof event.effort === "string" && event.effort ? event.effort : now;
+  if (event?.type === "route") {
+    if (typeof event.effort !== "string" || !event.effort) return now;
+    return event.effort === event.baseline ? null : event.effort;
+  }
   if (event?.type === "user_turn") return null;
   return now;
 }
@@ -47,8 +51,23 @@ let turn = null;
 const listeners = new Set();
 const CARRIED = "carried over from the previous turn";
 
+// The settings, or none where they can't be read yet (before a session allows its config, as in
+// tests): self-routing then counts as off and no cap applies. A turn never fails over them.
+function settings() {
+  try {
+    return readSubagentSettings();
+  } catch {
+    return { selfRouting: false, maxEffort: null };
+  }
+}
+
 export function routeEvent(event) {
   if (event?.type === "route" && turn && typeof event.effort === "string") turn.routes.push({ effort: event.effort, reason: event.reason ?? "" });
+  // a Route call that asked for the level already in force: counted, nothing changes
+  if (event?.type === "noop") {
+    if (turn) turn.noops += 1;
+    return;
+  }
   const next = routedEffortFor(routed, event);
   if (next === routed) return;
   routed = next;
@@ -74,6 +93,32 @@ export function mainTurnEffort(level) {
   return routed ?? undefined;
 }
 
+// ---- the turn's note -------------------------------------------------------------------------
+// The model can't see the level it runs at, and nothing asks it to choose one: left to itself
+// it routed in about 4% of turns, and most of those routes asked for the level already in
+// force. So each turn that starts with the user's message carries this note (patch 62 adds it
+// to the turn's new messages as a meta message, as upstream adds its reminders): it is part of
+// the stored conversation from then on, so the history stays append-only and the cache holds.
+export function turnNoteText({ level, cap } = {}) {
+  if (typeof level !== "string" || !level) return null;
+  const capped = typeof cap === "string" && cap ? ` You can route up to ${cap}.` : "";
+  return `<system-reminder>
+Self-routing: This turn runs at ${level} effort, the user's setting. Judge the work in front of you before you start: if it needs a different level, lower for a lookup, a mechanical edit, a status check or a short answer, higher for hard reasoning, call Route first.${capped} Otherwise go ahead without it.
+</system-reminder>`;
+}
+
+// The note for a new user turn of the main session at `level` (what the user's setting resolves
+// to for the turn's model), or null: self-routing off, no effort for this model, or effort set
+// by CLAUDE_CODE_EFFORT_LEVEL (Route refuses then).
+export function routeTurnNote(level, s = settings()) {
+  try {
+    if (!s?.selfRouting || getEffortLevelFromEnvironment() !== undefined) return null;
+    return turnNoteText({ level, cap: s.maxEffort });
+  } catch {
+    return null;
+  }
+}
+
 // ---- the Route tool -------------------------------------------------------------------------
 export const MAIN_ONLY = "Route sets the main session's own effort; a subagent's effort is set when it is launched";
 
@@ -89,17 +134,21 @@ export function routeRefusal(context) {
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
-// `effort now: high (routed from medium)`, with the clamp's notes after the baseline
-export function routeResultText({ effort, baseline: from, notes = [] }) {
-  return `effort now: ${effort} (${[`routed from ${from ?? "default"}`, ...notes].join(", ")})`;
+// `effort now: high (routed from medium)`, with the clamp's notes after the baseline; a call
+// that asked for the level in force, `effort is already high; nothing changed`; one that went
+// back to the user's level, `effort now: high (back to the user's setting)`
+export function routeResultText({ effort, baseline: from, notes = [], noop = false, back = false }) {
+  if (noop) return `effort is already ${effort}; nothing changed${notes.length ? ` (${notes.join(", ")})` : ""}`;
+  return `effort now: ${effort} (${[back ? "back to the user's setting" : `routed from ${from ?? "default"}`, ...notes].join(", ")})`;
 }
 
 // the transcript's line for a route: a display-only system row (system rows never reach the
 // model), drawn dim by routeRow
-export function routeNote(effort, reason) {
+export function routeNote(effort, reason, { back = false } = {}) {
+  const what = back ? `routed back to ${effort}, the user's setting` : `routed to ${effort}`;
   return {
     type: "system", subtype: "meow_route", level: "notice", isMeta: false,
-    content: reason ? `routed to ${effort}: ${reason}` : `routed to ${effort}`,
+    content: reason ? `${what}: ${reason}` : what,
     timestamp: new Date().toISOString(), uuid: randomUUID(),
   };
 }
@@ -140,11 +189,17 @@ export const RouteTool = wrapTool({
       async call({ effort, reason }) {
         const refused = routeRefusal(context);
         if (refused !== undefined) throw Error(refused);
-        const { effort: level, notes } = clampSubagentChoice({ effort }, { maxEffort: readSubagentSettings().maxEffort });
+        const { effort: level, notes } = clampSubagentChoice({ effort }, { maxEffort: settings().maxEffort });
         const why = oneLine(reason);
         const from = baseline;
-        routeEvent({ type: "route", effort: level, reason: why });
-        return { data: { effort: level, baseline: from, notes, reason: why }, newMessages: [routeNote(level, why)] };
+        // the level in force: the routed one, else the user's (as the last request resolved it)
+        if (level === (routed ?? from)) {
+          routeEvent({ type: "noop" });
+          return { data: { effort: level, baseline: from, notes, reason: why, noop: true } };
+        }
+        const back = level === from;
+        routeEvent({ type: "route", effort: level, baseline: from, reason: why });
+        return { data: { effort: level, baseline: from, notes, reason: why, back }, newMessages: [routeNote(level, why, { back })] };
       },
     };
   },
@@ -163,12 +218,16 @@ export function routedEffortSuffix(suffix, routedLevel) {
 }
 
 // Upstream's effort label (`◐ medium · /effort`) while a routed level is in force:
-// `◐ medium → ● high (routed)`; with the screen reader prefix, `effort: medium → effort: high
-// (routed)`. Without a routed level, or with no label shown, upstream's label is kept.
+// `◐ medium → ● high (routed) · /effort`, keeping what upstream shows after the level (an
+// ultracode mark, the /effort hint); with the screen reader prefix, `effort: medium → effort:
+// high (routed) · /effort`. Without a routed level, with the routed level the same as the
+// user's, or with no label shown, upstream's label is kept.
 export function routedEffortLabel(label, baselineLevel, routedLevel, usePrefix, icon) {
-  if (!label || !baselineLevel || !routedLevel) return label;
+  if (!label || !baselineLevel || !routedLevel || routedLevel === baselineLevel) return label;
   const at = (l) => `${usePrefix ? "effort:" : icon(l)} ${l}`;
-  return `${at(baselineLevel)} → ${at(routedLevel)} (routed)`;
+  const head = at(baselineLevel);
+  const tail = label.startsWith(head) ? label.slice(head.length) : "";
+  return `${head} → ${at(routedLevel)} (routed)${tail}`;
 }
 
 // ---- the turn log ----------------------------------------------------------------------------
@@ -226,8 +285,9 @@ export const mainLoopTotals = () => ({ ...mainLoop });
 // a turn's own usage is the totals' growth over it (a ledger cleared meanwhile gives 0)
 const gain = (a, b) => Math.max(0, (Number(b) || 0) - (Number(a) || 0));
 
-// The spec's fields, in this order. `routes` are [{effort, reason}] as the turn made them.
-export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, routes, start, end }) {
+// The spec's fields, in this order, then the Route calls that changed nothing (`noops`). `routes`
+// are [{effort, reason}] as the turn made them.
+export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, routes, noops = 0, start, end }) {
   return {
     time: new Date(startedAt).toISOString(),
     sessionId: sessionId ?? null,
@@ -240,6 +300,7 @@ export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, route
     cacheWriteTokens: gain(start.cacheWriteTokens, end.cacheWriteTokens),
     costUsd: Math.round(gain(start.costUsd, end.costUsd) * 1e8) / 1e8,
     elapsedMs: Math.max(0, endedAt - startedAt),
+    noopRoutes: Number.isInteger(noops) && noops > 0 ? noops : 0,
   };
 }
 
@@ -247,7 +308,7 @@ export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, route
 // still in force (the turn did not start with the user's message) is this turn's first route.
 export function beginRouteTurn() {
   try {
-    turn = { startedAt: Date.now(), start: mainLoopTotals(), routes: routed ? [{ effort: routed, reason: CARRIED }] : [] };
+    turn = { startedAt: Date.now(), start: mainLoopTotals(), routes: routed ? [{ effort: routed, reason: CARRIED }] : [], noops: 0 };
   } catch {
     turn = null;
   }
@@ -260,8 +321,8 @@ export function endRouteTurn() {
   turn = null;
   if (!t) return;
   try {
-    if (!readSubagentSettings().selfRouting) return;
-    const entry = turnEntry({ startedAt: t.startedAt, endedAt: Date.now(), sessionId: currentSessionId(), baselineEffort: baseline, routes: t.routes, start: t.start, end: mainLoopTotals() });
+    if (!settings().selfRouting) return;
+    const entry = turnEntry({ startedAt: t.startedAt, endedAt: Date.now(), sessionId: currentSessionId(), baselineEffort: baseline, routes: t.routes, noops: t.noops, start: t.start, end: mainLoopTotals() });
     if (entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens === 0) return;
     logTurn(entry);
   } catch {}
@@ -271,22 +332,30 @@ export function endRouteTurn() {
 const rank = (l) => EFFORTS.indexOf(l);
 
 // /route stats: turns by level (a routed turn at the highest level it routed to, an unrouted one
-// at its baseline), with their total cost and time, and the routed turns against the unrouted.
+// at its baseline), with their total cost and time, the routed turns against the unrouted, and
+// the Route calls that changed nothing. A turn is routed when it ran at a level other than its
+// baseline: one whose routes all asked for the baseline ran at the baseline. Lines from before
+// noopRoutes was logged list such calls in routedEfforts, and they count as no-ops here.
 export function summarizeRouteLog(lines) {
   const byLevel = {};
   const sums = { routed: { turns: 0, costUsd: 0, elapsedMs: 0 }, unrouted: { turns: 0, costUsd: 0, elapsedMs: 0 } };
+  let noops = 0;
   for (const e of Array.isArray(lines) ? lines : []) {
     if (!e || typeof e !== "object") continue;
     const routes = Array.isArray(e.routedEfforts) ? e.routedEfforts.filter((l) => typeof l === "string" && l) : [];
-    const level = routes.length ? routes.reduce((a, b) => (rank(b) > rank(a) ? b : a)) : typeof e.baselineEffort === "string" && e.baselineEffort ? e.baselineEffort : "default";
+    const base = typeof e.baselineEffort === "string" && e.baselineEffort ? e.baselineEffort : null;
+    const isRouted = routes.some((l) => l !== base);
+    if (Number.isFinite(e.noopRoutes)) noops += Math.max(0, e.noopRoutes);
+    else noops += routes.filter((l) => l === base).length;
+    const level = isRouted ? routes.reduce((a, b) => (rank(b) > rank(a) ? b : a)) : base ?? "default";
     const cost = Number.isFinite(e.costUsd) ? e.costUsd : 0;
     const ms = Number.isFinite(e.elapsedMs) ? e.elapsedMs : 0;
-    for (const s of [(byLevel[level] ??= { turns: 0, costUsd: 0, elapsedMs: 0 }), sums[routes.length ? "routed" : "unrouted"]]) {
+    for (const s of [(byLevel[level] ??= { turns: 0, costUsd: 0, elapsedMs: 0 }), sums[isRouted ? "routed" : "unrouted"]]) {
       s.turns += 1;
       s.costUsd += cost;
       s.elapsedMs += ms;
     }
   }
   const avg = (s) => ({ turns: s.turns, avgCostUsd: s.turns ? s.costUsd / s.turns : null, avgElapsedMs: s.turns ? s.elapsedMs / s.turns : null });
-  return { byLevel, routed: avg(sums.routed), unrouted: avg(sums.unrouted) };
+  return { byLevel, routed: avg(sums.routed), unrouted: avg(sums.unrouted), noops };
 }

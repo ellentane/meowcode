@@ -100,6 +100,12 @@ suite("subagent guide", () => {
     expect(ROUTE_GUIDE_TEXT).toContain("one short sentence");
   });
 
+  test("route guide points at routing down and says when a route is a no-op", () => {
+    expect(ROUTE_GUIDE_TEXT).toContain("Most of the gain is in routing down");
+    expect(ROUTE_GUIDE_TEXT).toContain("Routing to the level already in force changes nothing.");
+    expect(ROUTE_GUIDE_TEXT).toContain("tells you the level it runs at");
+  });
+
   test("launch line", () => {
     expect(launchLine({ model: "sonnet", effort: "medium", context: "briefing", briefingTokens: 38400, notes: ["capped from opus"] }))
       .toBe("model: sonnet (capped from opus) · effort: medium · context: briefing (38k tokens)");

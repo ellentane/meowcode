@@ -287,9 +287,9 @@ export const MODEL_EFFORT_GUIDE_TEXT = GUIDE_TEXT.slice(GUIDE_TEXT.indexOf("**Mo
 // text, not a quote, so it states the routing rules and keeps the per-model effort lines.
 export const ROUTE_GUIDE_TEXT = `### Choosing your own effort
 
-Effort sets how deeply you think, how many tool calls you make and how much you write. Choose it from the task in front of you at the start of a turn, and again when the work changes partway, for example a hard debugging step followed by mechanical cleanup. Don't route for every tool call. The level you set holds until the user's next message, which returns you to their own setting. Give \`reason\` as one short sentence.
+Effort sets how deeply you think, how many tool calls you make and how much you write. Each turn that starts with the user's message tells you the level it runs at. Choose from the task in front of you at the start of a turn, and again when the work changes partway, for example a hard debugging step followed by cleanup. Don't route for every tool call. Routing to the level already in force changes nothing. The level holds until the user's next message, which returns you to their setting. Give \`reason\` as one short sentence.
 
-Knowledge work levels off around medium; coding keeps improving with effort at a steeply rising cost. Judge cost per completed task: work that has to be redone isn't cheap. When a piece comes back weak, go up one level for that piece rather than starting everything high. Levels go up to \`xhigh\`.
+Most of the gain is in routing down: a lookup, a mechanical edit, a status check or a short answer rarely needs more than low or medium, even when the user's setting is high. Knowledge work levels off around medium; coding keeps improving with effort at a steeply rising cost. When a piece comes back weak, go up one level for that piece. Levels go up to \`xhigh\`.
 
 By the model you run on:
 - Haiku: low for one-shot lookups, medium for multistep or coding, high for strict instruction following, xhigh for its hardest reasoning.
