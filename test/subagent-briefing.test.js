@@ -152,6 +152,30 @@ suite("renderBriefing", () => {
     expect(kept + over.droppedTurns).toBe(42);
   });
 
+  test("what the user typed while a turn ran is kept, inside that turn", () => {
+    const attachment = (a) => ({ type: "attachment", uuid: "x", attachment: a });
+    const messages = [
+      user("Fix the parser."),
+      assistant([{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "src/x.js" } }]),
+      toolResult("t1", "code"),
+      // the user's own words, typed mid-turn: a string, and as content blocks
+      attachment({ type: "queued_command", prompt: "actually, keep the old API", commandMode: "prompt", origin: { kind: "human" } }),
+      attachment({ type: "queued_command", prompt: [{ type: "text", text: "and add a test" }, { type: "image" }] }),
+      // not the user's: a task notification, a meta prompt, one from another origin
+      attachment({ type: "queued_command", prompt: "task t9 finished", commandMode: "task-notification" }),
+      attachment({ type: "queued_command", prompt: "hidden", isMeta: true }),
+      attachment({ type: "queued_command", prompt: "from a teammate", origin: { kind: "peer" } }),
+      attachment({ type: "queued_command", prompt: "" }),
+      assistant([{ type: "text", text: "Kept the old API." }]),
+    ];
+    const out = renderBriefing(messages);
+    expect(out.text).toContain("User (while the turn ran):\nactually, keep the old API");
+    expect(out.text).toContain("User (while the turn ran):\nand add a test");
+    for (const s of ["task t9 finished", "hidden", "from a teammate", "[message left out]"]) expect(out.text).not.toContain(s);
+    // still one turn: the queued input belongs to the turn it arrived in
+    expect((out.text.match(/^User:$/gm) ?? []).length).toBe(1);
+  });
+
   test("a teammate's briefing budget is the smaller one", () => {
     expect(TEAMMATE_BRIEFING_TOKENS).toBe(8000);
     const messages = Array.from({ length: 30 }, (_, i) => user(`q${i} ` + "q".repeat(3000)));

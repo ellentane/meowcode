@@ -85,17 +85,32 @@ function toolResultText(content) {
   return lines.join("\n");
 }
 
+// What the user typed while a turn ran reaches the conversation as a queued_command attachment
+// inside that turn. It is the user's own when it is not a task notification, not meta and has a
+// human origin or none (upstream's isHumanQueuedCommand); its text is the prompt's, or its text
+// blocks'. Anything else queued (task notifications, a teammate's message) is left out.
+function queuedUserText(attachment) {
+  if (attachment?.type !== "queued_command") return null;
+  const { commandMode, isMeta, origin, prompt } = attachment;
+  if (commandMode === "task-notification" || isMeta === true || (origin !== undefined && origin?.kind !== "human")) return null;
+  const text = typeof prompt === "string" ? prompt : Array.isArray(prompt) ? prompt.flatMap((b) => (b?.type === "text" && typeof b.text === "string" ? [b.text] : [])).join("\n") : "";
+  return text.trim() ? text : null;
+}
+
 // A user message the harness wrote for the model (a reminder, a skill body); a compaction summary
 // is one too in some versions, and stays.
 const isMetaUser = (msg) => msg.type === "user" && msg.isMeta === true && msg.isCompactSummary !== true;
 
 // One message as labelled sections. A user message with tool results gives one "Tool result"
 // section per result and a "User" section for the text around them. A top-level attachment
-// is one line when it names a file; other messages that are not user or assistant are none.
+// is the user's queued words, or one line when it names a file; other messages that are not
+// user or assistant are none.
 function sections(msg) {
   if (!msg || typeof msg !== "object") return [];
   const role = msg.type;
   if (role === "attachment") {
+    const queued = queuedUserText(msg.attachment);
+    if (queued !== null) return [`User (while the turn ran):\n${queued}`];
     const line = attachmentLine(msg.attachment);
     return line ? [line] : [];
   }
