@@ -66,12 +66,17 @@ enter); if the keeper's window closes, another session takes over from where the
 `$XDG_RUNTIME_DIR` the sessions can't meet, and each keeps a cat of its own. A session still on an
 older Meowcode keeps its own cat too, until it restarts. Each window is a room of its own. On
 Hyprland, where two windows on a visible workspace sit side by side, the cat walks off the side of
-one and into the next (half in each while it crosses) and hops a small gap between them, and a
-session that needs you (a permission question) pulls it over to sit by that prompt with `?`. The
-window it left shows paw prints toward where it went for a minute. A window it can't walk to
-(another workspace, or no Hyprland) gets it through the door: focus that window for a few seconds
-and the cat leaves the old one and comes in at the side nearest it; `/cat come` calls it from
-either. Each session finds its window by setting its terminal title to a token for a moment.
+one and into the next (half in each while it crosses) and hops the gap between them, terminal
+margins included, and a session that needs you (a permission question) pulls it over to sit by
+that prompt with `?`. The window it left shows paw prints toward where it went for a minute. A
+window it can't walk to (another workspace, or no Hyprland) gets it through the door: focus that
+window for a few seconds and the cat leaves the old one and comes in at the side nearest it;
+`/cat come` calls it from either. Switching to another workspace leaves the cat where it was until
+you come back or call it. Each session finds its window by setting its terminal title to a token
+for a moment, and again when that window closes or a terminal attaches to it. A window that can't
+show the cat is no room: a session stopped with ctrl+z, one whose screen was handed to a background
+session, and a background session nobody is attached to. An attached background session draws the
+sprite when the terminal attached to it is kitty.
 
 `/cat` says how it is and where; `/cat pet`, `play` (a yarn ball), `treat`, `name <name>`, `nap`,
 `wake`, `come` (to this window), `off` and `on` (this window only: a window with the cat off isn't a
