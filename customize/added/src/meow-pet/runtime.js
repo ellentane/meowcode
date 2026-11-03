@@ -48,9 +48,10 @@ const AWAY_MS = 10 * 60 * 1000;
 const TRACE_MS = 60_000; // paw prints in the window it left
 const PRINTS = 6; // they fade one at a time (screen-view.js), a redraw for each
 const DEFAULT_CELL = { w: 10, h: 20 }; // when the terminal never tells its cell
-// How long a window without Hyprland waits for the terminal's cell before it guesses one: the cat
-// is placed in the window as soon as it is sent, and a guess that turns out wrong moves every
-// surface under it.
+// How long a window waits for the terminal's cell, each time its link opens, before it guesses one
+// (the window over its columns and rows with Hyprland, which counts the terminal's margins in):
+// the cat is placed in the window as soon as it is sent, and a guess that turns out wrong moves
+// every surface under it. A background session's terminal answers only once it is attached.
 const CELL_WAIT_MS = 1500;
 const FAR = 100_000; // px between windows placed without Hyprland
 const NO_WINDOW = { grid: null, address: null, workspace: null, shown: false };
@@ -132,7 +133,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let unmountCancel = null;
   let suspended = false; // stopped with ctrl+z, until SIGCONT
   if (attach === undefined) attach = attachState(env);
-  const startedAt = now();
+  let joinedAt = now(); // when the link last opened: the wait for the cell counts from it
+  let cellWaitCancel = null;
   const timers = new Set(); // the script's lines
   const fades = new Set(); // the paw prints' redraws
   const subs = new Set();
@@ -149,6 +151,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   function teardown() {
     beatCancel?.();
     unmountCancel?.();
+    cellWaitCancel?.();
     for (const c of [...timers, ...fades]) c();
     timers.clear();
     fades.clear();
@@ -210,12 +213,13 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   };
 
   // The window message: the client's rectangle on the desktop, its grid in desktop px, and
-  // whether its workspace is shown on a monitor. Null until the view says the terminal's size and,
-  // without Hyprland, its cell (or CELL_WAIT_MS has passed); with Hyprland, until the window is
+  // whether its workspace is shown on a monitor. Null until the view says the terminal's size and
+  // its cell (or CELL_WAIT_MS has passed since the link opened); with Hyprland, until the window is
   // found (a place far from the others would be a room shown on every workspace).
   function windowNow() {
     const { columns, rows } = screen;
     if (!(columns > 0 && rows > 0)) return null;
+    if (!screen.cell && now() - joinedAt < CELL_WAIT_MS) return null;
     const client = me();
     if (hypr && !client) return null;
     if (client?.at && client?.size) {
@@ -228,7 +232,6 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const rect = { at: client.at, size: client.size };
       return { rect, grid: gridOf(rect, s, { columns, rows, cell }), address: client.address, workspace: client.workspace?.id ?? null, shown };
     }
-    if (!screen.cell && now() - startedAt < CELL_WAIT_MS) return null;
     const cell = screen.cell ?? DEFAULT_CELL;
     const rect = { at: [farX(id), 0], size: [columns * cell.w, rows * cell.h] };
     return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: true };
@@ -240,7 +243,6 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     else if (was) link?.send("window", NO_WINDOW); // its window is gone: no room until it is found
   }
   const guardedWindow = guard(sendWindow);
-  timers.add(schedule(guardedWindow, CELL_WAIT_MS + 10)); // the wait for the cell is over
 
   const sendHello = () =>
     link?.send("hello", { id, title, renderer: screen.renderer, cell: screen.cell ?? win?.grid.cell ?? null, reducedMotion: Boolean(screen.reducedMotion) });
@@ -266,6 +268,9 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   const alone = Boolean(script) || !shared || !env.XDG_RUNTIME_DIR;
 
   function openLink() {
+    joinedAt = now();
+    cellWaitCancel?.();
+    cellWaitCancel = schedule(guardedWindow, CELL_WAIT_MS + 10); // the wait for the cell is over
     let keeperEnv = env;
     let where = shared;
     if (alone) {
@@ -485,9 +490,13 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     },
     // this window's text grid on the desktop, or null
     grid: () => win?.grid ?? null,
-    // a background session's attached terminal: { kitty: whether it shows kitty graphics,
-    // generation: which attach }; null for a session in its own terminal
-    attached: () => (attach ? { kitty: attach.attached() && Boolean(attach.kitty?.()), generation: attach.generation?.() ?? 0 } : null),
+    // a background session's attached terminal: { on: whether one is attached, kitty: whether it
+    // shows kitty graphics, generation: which attach }; null for a session in its own terminal
+    attached: () => {
+      if (!attach) return null;
+      const on = attach.attached();
+      return { on, kitty: on && Boolean(attach.kitty?.()), generation: attach.generation?.() ?? 0 };
+    },
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);

@@ -553,7 +553,7 @@ suite("exit and suspend", () => {
     const rt = fakeRuntime();
     let gen = 1;
     let kittyThere = true;
-    rt.attached = () => ({ kitty: kittyThere, generation: gen });
+    rt.attached = () => ({ on: true, kitty: kittyThere, generation: gen });
     setScreenRuntime(rt);
     setCatLook({ ...textLook, palette: palette(theme) });
     const images = liveImages();
@@ -577,6 +577,37 @@ suite("exit and suspend", () => {
     expect(commands(text).filter((c) => c.a === "p")).toEqual([]);
     rt.show(null);
     catOutput({ alt: true, pos, images: counted, kitty: false });
+    setScreenRuntime(null);
+  });
+  test("an attached background session asks its terminal for the cell, once per attach and width", async () => {
+    const rt = fakeRuntime();
+    let gen = 1;
+    let on = true;
+    rt.attached = () => ({ on, kitty: true, generation: gen });
+    setScreenRuntime(rt);
+    let asks = 0;
+    let frames = 0;
+    const askCell = () => (asks++, Promise.resolve());
+    const f = frameFrom(["hello", "", "x"]);
+    draw(f, stylePool(), { askCell, schedule: () => frames++ });
+    draw(f, stylePool(), { askCell, schedule: () => frames++ });
+    expect(asks).toBe(1);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(frames).toBeGreaterThan(0); // the answer is read by the next frame
+    gen = 2;
+    draw(f, stylePool(), { askCell });
+    expect(asks).toBe(2);
+    draw(frameFrom(["hello", "", "x"], 60), stylePool(), { askCell });
+    expect(asks).toBe(3);
+    on = false;
+    gen = 3;
+    draw(f, stylePool(), { askCell });
+    expect(asks).toBe(3); // nobody to answer
+    // a session in its own terminal asked when it started
+    rt.attached = () => null;
+    gen = 4;
+    draw(f, stylePool(), { askCell });
+    expect(asks).toBe(3);
     setScreenRuntime(null);
   });
   test("a suspend takes this window out of the cat's rooms, whichever cat it draws", () => {
@@ -857,6 +888,13 @@ import patch71 from "../customize/patches/71-cat-screen.js";
 const RENDERER = `import { env } from "../../platform/host-info.js";
 import { TERMINAL_CAPABILITY_NAMES, getTerminalInfo, getTerminalCapabilities, setTerminalVersionName } from "../../ink/terminal/terminal-capabilities.js";
 import { scrimFrameStart, scrimFrame } from "../../meow-scrim.js";
+import { createModeQuery, createCellSizeQuery, TerminalQueryManager } from "../../ink/terminal/terminal-query-manager.js";
+async function queryCellPixels(querier) {
+  let [cellPixels] = await Promise.all([querier.send(createCellSizeQuery()), querier.flush()]);
+  if (cellPixels) {
+    setCellPixels(cellPixels);
+  }
+}
 function setScreenCell(screen, x2, y2, cell) {
   if (x2 < 0 || y2 < 0 || x2 >= screen.width || y2 >= screen.height) {
     return;
@@ -884,6 +922,9 @@ class App {
 }
 class Ink {
   isExiting = false;
+  resync() {
+    let querier = this.appRef.current?.querier;
+  }
   onRender() {
     let {
       columns,
@@ -970,7 +1011,7 @@ describe("patch 71: cat screen", () => {
     const t = rtree();
     await patch71.apply(t);
     const s = t.read("vendor/ink/screen-renderer.js");
-    expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender, cell: getTerminalInfo().cellPixels, top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0) }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
+    expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender, cell: getTerminalInfo().cellPixels, askCell: () => { const q = this.appRef.current?.querier; return q ? queryCellPixels(q) : undefined; }, top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0) }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
     expect(s).toContain('import { catFrame, catOutput, catPointer, catClick, catOverlay, catSuspend, frameTop } from "../../meow-pet/screen-view.js";');
   });
   test("the kitty cat's output goes in right before the frame's image uploads are drained, with placeIterm's own positions", async () => {
@@ -1037,6 +1078,9 @@ describe("patch 71: cat screen", () => {
       RENDERER.replace(", getTerminalCapabilities,", ","),
       RENDERER.replace('import { env } from "../../platform/host-info.js";\n', ""),
       RENDERER.replace("this.log.scrolledOutRowsOf(renderedFrame)", "this.log.rowsOutOf(renderedFrame)"),
+      // the cell query a background session's cat asks with, and the querier it goes through
+      RENDERER.replace("querier.send(createCellSizeQuery())", "querier.send(createModeQuery(1016))"),
+      RENDERER.replace("this.appRef.current?.querier", "this.appRef.current?.asker"),
     ];
     for (const text of without) await expect(patch71.apply(rtree(text))).rejects.toBeInstanceOf(AnchorMissing);
   });

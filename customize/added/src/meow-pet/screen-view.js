@@ -170,6 +170,7 @@ let placed = false; // kittyView has placements on screen
 let top = 0; // the terminal row of the last frame's first row
 let frameRows = null; // the last frame's height
 let told = null; // the cell size last told to the runtime, as "<w>x<h>"
+let asked = null; // the attach and width the cell was last asked for (a background session's)
 
 // The session's cat runtime, from the view that started it (null: no cat). A new runtime gets
 // the ledges afresh.
@@ -182,6 +183,7 @@ export function setScreenRuntime(rt) {
   top = 0;
   frameRows = null;
   told = null;
+  asked = null;
 }
 
 // the terminal's cell as upstream knows it ({ width, height } px) -> { w, h }, or null
@@ -241,7 +243,9 @@ function watch(rt) {
 // Called by the renderer after each frame is rendered (patch 71): screen is the frame's cell buffer,
 // cellAt/setCell the renderer's own accessors. ctx: { alt (fullscreen), cursor ({ x, y }),
 // schedule (asks the renderer for a frame), cell (the terminal's cell in pixels, { width, height },
-// once it is known), top (the terminal row of the frame's first row, frameTop) }.
+// once it is known), askCell() (asks the terminal for its cell: a background session never does on
+// its own, so it is asked for each terminal attached and again when the width changes, as a font
+// change does), top (the terminal row of the frame's first row, frameTop) }.
 export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
   if (off && !written.length) return;
   try {
@@ -256,6 +260,18 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     if (cell && `${cell.w}x${cell.h}` !== told) {
       told = `${cell.w}x${cell.h}`;
       rt.setScreen({ cell });
+    }
+    const attached = rt.attached?.();
+    if (attached?.on && ctx.askCell) {
+      const key = `${attached.generation}|${screen.width}`;
+      if (key !== asked) {
+        asked = key;
+        // the answer is in upstream's cell once it comes: the next frame tells the runtime
+        Promise.resolve(ctx.askCell()).then(
+          () => requestFrame?.(),
+          () => {},
+        );
+      }
     }
     const wasTop = top;
     top = Number.isInteger(ctx.top) ? ctx.top : 0;

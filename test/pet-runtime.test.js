@@ -539,13 +539,50 @@ suite("startCat", () => {
     expect(finds).toBe(1);
   });
 
+  test("under Hyprland too, a window waits a moment for the terminal's cell each time it joins before it guesses one", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const mine = () => keeper.views().find((v) => v.id !== "keeper");
+    const client = { address: "0xabc", at: [0, 0], size: [1260, 1540], workspace: { id: 1 }, mapped: true, hidden: false };
+    const hypr = { window: () => client, monitors: () => [], find: () => {} };
+    let attached = true;
+    const subs = new Set();
+    const tell = () => subs.forEach((fn) => fn());
+    const attach = { attached: () => attached, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    const a = startCat({ env, socket, interactive: true, config: {}, hypr, attach, seed: 1, step: faller, hub: createSenseHub(), now: clock.now, schedule: clock.schedule });
+    running.push(a);
+    a.setScreen({ columns: 126, rows: 77, renderer: "default", reducedMotion: false });
+    a.setLedges(LEDGES);
+    await until(mine);
+    await clock.pass(1000);
+    expect(mine().room).toBe(false);
+    await clock.pass(700);
+    await until(() => mine()?.room); // the guess: the window over its columns and rows
+    expect(a.grid().cell).toEqual({ w: 10, h: 20 });
+    // detached for a long while, then attached: it waits for this terminal's cell again
+    attached = false;
+    tell();
+    await until(() => !mine());
+    clock.advance(60_000);
+    attached = true;
+    tell();
+    await until(mine);
+    await clock.pass(1000);
+    expect(mine().room).toBe(false);
+    a.setScreen({ cell: { w: 9, h: 20 } });
+    await until(() => mine()?.room);
+    expect(a.grid().cell).toEqual({ w: 9, h: 20 });
+  });
+
   test("what the renderer is told of the terminal attached to a background session", () => {
     let attached = false;
     const attach = { attached: () => attached, kitty: () => true, generation: () => 3, subscribe: () => () => {} };
     const bg = session({ env: envFor(), socket: uniqueName(), attach });
-    expect(bg.rt.attached()).toEqual({ kitty: false, generation: 3 });
+    expect(bg.rt.attached()).toEqual({ on: false, kitty: false, generation: 3 });
     attached = true;
-    expect(bg.rt.attached()).toEqual({ kitty: true, generation: 3 });
+    expect(bg.rt.attached()).toEqual({ on: true, kitty: true, generation: 3 });
     const own = session({ env: envFor(), socket: uniqueName() });
     expect(own.rt.attached()).toBe(null);
   });
