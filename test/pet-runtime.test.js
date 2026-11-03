@@ -505,6 +505,40 @@ suite("startCat", () => {
     await until(() => !here());
   });
 
+  test("under Hyprland a window not found yet is no room, and attaching looks for the window again", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const mine = () => keeper.views().find((v) => v.id !== "keeper");
+    let client = null;
+    let finds = 0;
+    const hypr = { window: () => client, monitors: () => [], find: () => finds++ };
+    let attached = true;
+    const subs = new Set();
+    const tell = () => subs.forEach((fn) => fn());
+    const attach = { attached: () => attached, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    const a = session({ env, socket, hypr, attach });
+    await until(mine);
+    await sleep(30);
+    expect(mine()).toMatchObject({ shown: false, room: false });
+    client = { address: "0xabc", at: [0, 0], size: [1260, 1540], workspace: { id: 1 }, mapped: true, hidden: false };
+    a.rt.setScreen(SCREEN);
+    await until(() => mine()?.room);
+    expect(mine().address).toBe("0xabc");
+    // the window it had goes: no room again, not one somewhere else
+    client = null;
+    a.rt.setScreen(SCREEN);
+    await until(() => !mine()?.room);
+    expect(finds).toBe(0);
+    attached = false;
+    tell();
+    tell(); // a change of the caps while detached is no attach
+    attached = true;
+    tell();
+    tell(); // nor one while attached
+    expect(finds).toBe(1);
+  });
+
   test("an exception in a call never reaches the caller", () => {
     const a = session({ env: envFor(), socket: uniqueName() });
     expect(() => a.rt.setLedges(null)).not.toThrow();

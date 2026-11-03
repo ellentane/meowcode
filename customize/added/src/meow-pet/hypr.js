@@ -16,11 +16,18 @@ import path from "node:path";
 
 const POLLS = 5;
 const POLL_MS = 100;
+const RETRY_MS = [2000, 5000, 15000, 30000]; // a handshake that found nothing is tried again after these, then every 30 s
 const NEAR_CELLS = 2; // edges this close (in cells) touch
 // what changes where windows are (focus and title changes, many a second on a busy desktop, don't)
 const EVENTS = new Set(["movewindow", "openwindow", "closewindow", "workspace", "focusedmon"]);
 
 export const hyprAvailable = (env = process.env) => Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
+
+function realSchedule(fn, ms) {
+  const h = setTimeout(fn, ms);
+  h.unref?.();
+  return () => clearTimeout(h);
+}
 
 // what `hyprctl -j <what>` prints as a list, or null
 function readList(what, env) {
@@ -146,43 +153,89 @@ export function watchHypr(onEvent, { env = process.env } = {}) {
 // This session's window, every client and the monitors, kept current: the handshake at start (the
 // title is pushed on the terminal's title stack, set to a token and popped back), then a fresh
 // `hyprctl -j clients` and `monitors` whenever the event socket says something moved, after which
-// onChange() is called. write(s) writes to the terminal.
-// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, stop() }
-export function liveHypr({ env = process.env, write, onChange = () => {} }) {
+// onChange() is called. A handshake that finds nothing is tried again after RETRY_MS (every 30 s
+// from the last on), and so is one whose window has closed: a background session is attached to one
+// window after another. find() forgets the window and looks again (the session was attached).
+// write(s) writes to the terminal; read, watch, schedule and sleep are for tests.
+// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, find(), stop() }
+export function liveHypr({
+  env = process.env,
+  write,
+  onChange = () => {},
+  read = { clients: () => readClients(env), monitors: () => readMonitors(env) },
+  watch = watchHypr,
+  schedule = realSchedule,
+  sleep,
+}) {
   let mine = null;
   let list = [];
   let screens = [];
   let stopped = false;
   let pending = null;
+  let finding = false;
+  let again = false;
+  let tries = 0;
+  let retryCancel = null;
   const token = `meowcat-${Math.random().toString(36).slice(2, 8)}`;
-  const refresh = async () => {
-    const [c, m] = await Promise.all([readClients(env), readMonitors(env)]);
-    if (stopped) return;
-    if (m) screens = m;
-    if (c) {
-      list = c;
-      if (mine) mine = c.find((x) => x.address === mine.address) ?? null;
-    }
+  const changed = () => {
     try {
       onChange();
     } catch {}
   };
+  const refresh = async () => {
+    const [c, m] = await Promise.all([read.clients(), read.monitors()]);
+    if (stopped) return;
+    if (m) screens = m;
+    if (c) {
+      list = c;
+      if (mine) {
+        mine = c.find((x) => x.address === mine.address) ?? null;
+        if (!mine) find(); // its window closed: which one is it in now?
+      }
+    }
+    changed();
+  };
   const setTitle = (t) => write(t === null ? "\x1b[23;2t" : `\x1b[22;2t\x1b]2;${t}\x07`);
-  handshake({ setTitle, readClients: () => readClients(env), token })
-    .then((c) => {
-      if (stopped || !c) return;
-      mine = c;
-      return refresh();
-    })
-    .catch(() => {});
-  const stopWatch = watchHypr(
+  function find() {
+    if (stopped) return;
+    retryCancel?.();
+    retryCancel = null;
+    if (finding) {
+      again = true;
+      return;
+    }
+    finding = true;
+    if (mine) {
+      mine = null;
+      changed();
+    }
+    handshake({ setTitle, readClients: read.clients, token, ...(sleep ? { sleep } : {}) })
+      .then((c) => {
+        finding = false;
+        if (stopped) return;
+        if (again) {
+          again = false;
+          return find();
+        }
+        if (c) {
+          tries = 0;
+          mine = c;
+          return refresh();
+        }
+        retryCancel = schedule(find, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
+      })
+      .catch(() => {
+        finding = false;
+      });
+  }
+  find();
+  const stopWatch = watch(
     () => {
       if (pending || stopped) return;
-      pending = setTimeout(() => {
+      pending = schedule(() => {
         pending = null;
         refresh().catch(() => {});
       }, 100);
-      pending.unref?.();
     },
     { env },
   );
@@ -190,10 +243,12 @@ export function liveHypr({ env = process.env, write, onChange = () => {} }) {
     window: () => mine,
     clients: () => list,
     monitors: () => screens,
+    find,
     stop() {
       stopped = true;
       stopWatch();
-      clearTimeout(pending);
+      pending?.();
+      retryCancel?.();
     },
   };
 }

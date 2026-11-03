@@ -7,8 +7,8 @@
 // at import), only in interactive sessions with the cat on.
 //
 // What it tells the keeper: who it is (hello), where its window is on the desktop (window: from
-// Hyprland when there is one, else a place far from every other window, so the cat comes and goes
-// only through the door), the window's ledges, focus, whether the session waits for you, the sense
+// Hyprland when there is one, and no window until Hyprland has found it; else a place far from
+// every other window, so the cat comes and goes only through the door), the window's ledges, focus, whether the session waits for you, the sense
 // hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
 //
 // Only a session that can draw the cat is a view: one whose screen went away for a moment (its
@@ -53,6 +53,7 @@ const DEFAULT_CELL = { w: 10, h: 20 }; // when the terminal never tells its cell
 // surface under it.
 const CELL_WAIT_MS = 1500;
 const FAR = 100_000; // px between windows placed without Hyprland
+const NO_WINDOW = { grid: null, address: null, workspace: null, shown: false };
 const POINTER = new Set(["pet", "hold", "drop", "bat", "spot"]);
 const COMMANDS = new Set(["play", "treat", "nap", "wake"]);
 
@@ -210,11 +211,13 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
   // The window message: the client's rectangle on the desktop, its grid in desktop px, and
   // whether its workspace is shown on a monitor. Null until the view says the terminal's size and,
-  // without Hyprland, its cell (or CELL_WAIT_MS has passed).
+  // without Hyprland, its cell (or CELL_WAIT_MS has passed); with Hyprland, until the window is
+  // found (a place far from the others would be a room shown on every workspace).
   function windowNow() {
     const { columns, rows } = screen;
     if (!(columns > 0 && rows > 0)) return null;
     const client = me();
+    if (hypr && !client) return null;
     if (client?.at && client?.size) {
       const all = monitors();
       const scale = all.find((m) => m.id === client.monitor)?.scale;
@@ -231,8 +234,10 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: true };
   }
   function sendWindow() {
+    const was = win;
     win = windowNow();
     if (win) link?.send("window", win);
+    else if (was) link?.send("window", NO_WINDOW); // its window is gone: no room until it is found
   }
   const guardedWindow = guard(sendWindow);
   timers.add(schedule(guardedWindow, CELL_WAIT_MS + 10)); // the wait for the cell is over
@@ -345,7 +350,16 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     else if (!link) openLink();
   }
   const guardedReconcile = guard(reconcile);
-  const unattach = attach?.subscribe(guardedReconcile);
+  // attached again (maybe in another window): which window is it in now?
+  let wasAttached = attach?.attached() ?? true;
+  const unattach = attach?.subscribe(
+    guard(() => {
+      const now = attach.attached();
+      if (now && !wasAttached) hypr?.find?.();
+      wasAttached = now;
+      reconcile();
+    }),
+  );
 
   function beat() {
     const t = now();

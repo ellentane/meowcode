@@ -10,7 +10,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/hypr.js`);
 const suite = present ? describe : describe.skip;
-const { findWindow, handshake, neighbors, watchHypr, toRow, cellSize, readMonitors } = present ? await import(`${SRC}/meow-pet/hypr.js`) : {};
+const { findWindow, handshake, neighbors, watchHypr, toRow, cellSize, readMonitors, liveHypr } = present ? await import(`${SRC}/meow-pet/hypr.js`) : {};
 
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/hypr-clients-two-kitty.json", import.meta.url), "utf8"));
 const withTitle = (clients, i, title) => clients.map((c, j) => (j === i ? { ...c, title } : c));
@@ -129,5 +129,92 @@ suite("the event socket", () => {
     const stop = watchHypr(() => {}, { env: {} });
     expect(typeof stop).toBe("function");
     stop();
+  });
+});
+
+// liveHypr with a fake desktop: `clients` is what hyprctl lists, the terminal's title shows up in
+// it as the session's window's title, and time passes only through `pass`
+function fakeDesktop(clients) {
+  const desk = { clients, title: null, events: null, timers: [] };
+  desk.read = {
+    clients: async () => desk.clients.map((c, i) => (i === desk.mine && desk.title ? { ...c, title: desk.title } : c)),
+    monitors: async () => [{ id: 0, scale: 1, activeWorkspace: { id: 1 } }],
+  };
+  // the terminal: the title stack pushed and popped around the token
+  desk.write = (s) => {
+    const set = /\x1b\]2;([^\x07]*)\x07/.exec(s);
+    if (set) desk.title = set[1];
+    else if (s === "\x1b[23;2t") desk.title = null;
+  };
+  desk.watch = (fn) => ((desk.events = fn), () => {});
+  desk.schedule = (fn, ms) => {
+    const t = { ms, fn, live: true };
+    desk.timers.push(t);
+    return () => (t.live = false);
+  };
+  // runs the timers due within ms (in order), letting the handshake's promises settle
+  desk.pass = async (ms) => {
+    let left = ms;
+    for (;;) {
+      const due = desk.timers.filter((t) => t.live).sort((a, b) => a.ms - b.ms)[0];
+      if (!due || due.ms > left) break;
+      left -= due.ms;
+      desk.timers.forEach((t) => (t.ms -= due.ms));
+      due.live = false;
+      due.fn();
+      await sleep(5);
+    }
+    desk.timers.forEach((t) => (t.ms -= left));
+    await sleep(5);
+  };
+  desk.start = (onChange = () => {}) =>
+    liveHypr({ env: { HYPRLAND_INSTANCE_SIGNATURE: "sig" }, write: desk.write, onChange, read: desk.read, watch: desk.watch, schedule: desk.schedule, sleep: async () => {} });
+  return desk;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+suite("the session's window", () => {
+  test("a handshake that finds nothing is tried again later, and the window is found once its title shows", async () => {
+    const desk = fakeDesktop(fixture);
+    desk.mine = -1; // the terminal ignores the title for now
+    const h = desk.start();
+    await sleep(10);
+    expect(h.window()).toBe(null);
+    desk.mine = 1;
+    await desk.pass(2000);
+    expect(h.window()?.address).toBe(fixture[1].address);
+    expect(desk.title).toBe(null); // restored
+    h.stop();
+  });
+
+  test("when the window it knew closes, it looks for its window again", async () => {
+    const desk = fakeDesktop(fixture);
+    desk.mine = 0;
+    let changes = 0;
+    const h = desk.start(() => changes++);
+    await sleep(10);
+    expect(h.window()?.address).toBe(fixture[0].address);
+    // the session moved to the other window (a background session attached elsewhere), the old one closed
+    desk.clients = [fixture[1]];
+    desk.mine = 0;
+    desk.events({ type: "closewindow", data: fixture[0].address.slice(2) });
+    await desk.pass(100);
+    await sleep(10);
+    expect(h.window()?.address).toBe(fixture[1].address);
+    expect(changes).toBeGreaterThan(1);
+    h.stop();
+  });
+
+  test("find() forgets the window and looks again: attached to another window, the session is in that one", async () => {
+    const desk = fakeDesktop(fixture);
+    desk.mine = 0;
+    const h = desk.start();
+    await sleep(10);
+    desk.mine = 1;
+    h.find();
+    expect(h.window()).toBe(null);
+    await sleep(10);
+    expect(h.window()?.address).toBe(fixture[1].address);
+    h.stop();
   });
 });
