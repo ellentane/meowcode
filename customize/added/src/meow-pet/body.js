@@ -7,7 +7,7 @@
 // they draw. Pure: every call returns a new body.
 // A world may have exits: { left, right }, each { land } (the y a neighboring room's surface is
 // at, in this room's pixels) or null. Through an open side the cat can walk out; stepBody marks
-// the body `exited: "left" | "right"` once its middle passes the interface_delta, hopping first
+// the body `exited: "left" | "right"` once its middle passes the edge, hopping first
 // when the land is higher than its feet. A closed side is a wall.
 // Exits may also go up and down: { up, down }, each { x0, x1 } (where its middle can be to go
 // through) or null. intent.drop over the down span hops and falls through everything under it

@@ -118,7 +118,7 @@ suite("platformBelow", () => {
 
 suite("exits", () => {
   const open = { ...floor, exits: { left: null, right: { land: 84 } } };
-  test("walks out through an open exit when its middle passes the interface_delta", () => {
+  test("walks out through an open exit when its middle passes the edge", () => {
     let b = { x: 462, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
     let before = b;
     for (let i = 0; i < 40 && !b.exited; i++) {
@@ -164,7 +164,7 @@ suite("exits", () => {
     expect(b.x).toBe(520);
     expect(clampIntoWorld({ x: 520, y: 84, vx: 35, vy: 0, facing: "right", grounded: true }, floor).x).toBe(496);
   });
-  test("an interface_delta with no neighbor is a wall", () => {
+  test("an edge with no neighbor is a wall", () => {
     let b = { x: 70, y: 84, vx: 0, vy: 0, facing: "left", grounded: true };
     for (let i = 0; i < 40; i++) b = stepBody(b, 0.1, open, { walk: -1, run: false, jump: 0 });
     expect(b.x).toBe(0);
