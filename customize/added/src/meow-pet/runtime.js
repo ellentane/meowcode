@@ -7,8 +7,9 @@
 // at import), only in interactive sessions with the cat on.
 //
 // What it tells the keeper: who it is (hello), where its window is on the desktop (window: from
-// Hyprland when there is one, and no window until Hyprland has found it; else a place far from
-// every other window, so the cat comes and goes only through the door), the window's ledges, focus, whether the session waits for you, the sense
+// Hyprland when there is one, and no window until Hyprland has found it; else, or when Hyprland
+// can't find it, a place far from every other window, so the cat comes and goes only through the
+// door), the window's ledges, focus, whether the session waits for you, the sense
 // hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
 //
 // Only a session that can draw the cat is a view: one whose screen went away (its view unmounted
@@ -219,13 +220,16 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   // The window message: the client's rectangle on the desktop, its grid in desktop px, and
   // whether its workspace is shown on a monitor. Null until the view says the terminal's size and
   // its cell (or CELL_WAIT_MS has passed since the link opened); with Hyprland, until the window is
-  // found (a place far from the others would be a room shown on every workspace).
+  // found, or lost (Hyprland can't find it: then a place far from the others, shown only while the
+  // session has focus, since its workspace is unknown).
   function windowNow() {
     const { columns, rows } = screen;
     if (!(columns > 0 && rows > 0)) return null;
     if (!screen.cell && now() - joinedAt < CELL_WAIT_MS) return null;
     const client = me();
-    if (hypr && !client) return null;
+    // Hyprland can't find it (the terminal ignores the title): placed as without Hyprland
+    const lost = Boolean(hypr && !client && hypr.lost?.());
+    if (hypr && !client && !lost) return null;
     if (client?.at && client?.size) {
       const all = monitors();
       const scale = all.find((m) => m.id === client.monitor)?.scale;
@@ -240,7 +244,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     }
     const cell = screen.cell ?? DEFAULT_CELL;
     const rect = { at: [farX(id), 0], size: [columns * cell.w, rows * cell.h] };
-    return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: true };
+    // with Hyprland its workspace is unknown: shown while it has focus, so the cat never waits in it unseen
+    return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: !lost || focused };
   }
   function sendWindow() {
     const was = win;
@@ -396,6 +401,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       if (event.type === "focus") {
         if (focused && !event.focused) lastActive = t;
         focused = Boolean(event.focused);
+        if (hypr?.lost?.()) sendWindow();
       }
       if (away && (event.type === "typing" || event.type === "submit" || (event.type === "focus" && event.focused))) {
         away = false;

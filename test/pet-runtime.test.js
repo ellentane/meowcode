@@ -603,6 +603,20 @@ suite("startCat", () => {
     expect(a.grid().cell).toEqual({ w: 9, h: 20 });
   });
 
+  test("a window Hyprland can't find is placed far from the others, shown only while it has focus", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const mine = () => keeper.views().find((v) => v.id !== "keeper");
+    const hypr = { window: () => null, monitors: () => [], find: () => {}, lost: () => true };
+    const a = session({ env, socket, hypr });
+    await until(() => mine()?.room);
+    a.hub.feed({ type: "focus", focused: false });
+    await until(() => !mine()?.shown);
+    a.hub.feed({ type: "focus", focused: true });
+    await until(() => mine()?.shown);
+  });
+
   test("a change of the terminal's size or cell reads the window's geometry again", () => {
     let refreshes = 0;
     const hypr = { window: () => null, monitors: () => [], find: () => {}, refresh: () => refreshes++ };

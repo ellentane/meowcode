@@ -16,7 +16,8 @@ import path from "node:path";
 
 const POLLS = 5;
 const POLL_MS = 100;
-const RETRY_MS = [2000, 5000, 15000, 30000]; // a handshake that found nothing is tried again after these, then every 30 s
+const RETRY_MS = [2000, 5000, 15000, 30000]; // a handshake that found nothing is tried again after these, then no more
+const LOST_AFTER = 2; // failed handshakes after which the window counts as lost (the terminal ignores the title)
 const NEAR_CELLS = 2; // edges this close (in cells) touch
 // what changes where windows are (focus and title changes, many a second on a busy desktop, don't).
 // A window resized in place says nothing: the session's terminal changing size does (refresh()).
@@ -169,12 +170,14 @@ export function watchHypr(onEvent, { env = process.env } = {}) {
 // This session's window, every client and the monitors, kept current: the handshake at start (the
 // title is pushed on the terminal's title stack, set to a token and popped back), then a fresh
 // `hyprctl -j clients` and `monitors` whenever the event socket says something moved, after which
-// onChange() is called. A handshake that finds nothing is tried again after RETRY_MS (every 30 s
-// from the last on), and so is one whose window has closed: a background session is attached to one
-// window after another. find() forgets the window and looks again (the session was attached);
+// onChange() is called. A handshake that finds nothing is tried again after RETRY_MS, and so is
+// one whose window has closed: a background session is attached to one window after another.
+// After LOST_AFTER failures lost() says so (a terminal that ignores the title, tmux without
+// set-titles), and after the last retry it stops flashing the title. find() forgets the window
+// and starts looking again (the session was attached);
 // refresh() reads the geometry again soon (the terminal changed size, which Hyprland doesn't say).
 // write(s) writes to the terminal; read, watch, schedule and sleep are for tests.
-// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, find(), refresh(), stop() }
+// -> { window() -> client | null, clients() -> clients, monitors() -> monitors, lost(), find(), refresh(), stop() }
 export function liveHypr({
   env = process.env,
   write,
@@ -239,7 +242,8 @@ export function liveHypr({
           mine = c;
           return refresh();
         }
-        retryCancel = schedule(find, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
+        if (++tries === LOST_AFTER) changed();
+        if (tries <= RETRY_MS.length) retryCancel = schedule(find, RETRY_MS[tries - 1]);
       })
       .catch(() => {
         finding = false;
@@ -259,7 +263,11 @@ export function liveHypr({
     window: () => mine,
     clients: () => list,
     monitors: () => screens,
-    find,
+    lost: () => !mine && tries >= LOST_AFTER,
+    find() {
+      tries = 0;
+      find();
+    },
     refresh: soon,
     stop() {
       stopped = true;

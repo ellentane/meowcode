@@ -187,6 +187,27 @@ suite("the session's window", () => {
     h.stop();
   });
 
+  test("a terminal that never shows the title: lost after two handshakes, given up after four, and find() starts over", async () => {
+    const desk = fakeDesktop(fixture);
+    desk.mine = -1;
+    let changes = 0;
+    const h = desk.start(() => changes++);
+    await sleep(10);
+    expect(h.lost()).toBe(false);
+    await desk.pass(2000);
+    expect(h.lost()).toBe(true);
+    expect(changes).toBeGreaterThan(0); // the session is told, so it can place the window without Hyprland
+    const titles = () => desk.timers.filter((t) => t.live).length;
+    await desk.pass(60_000);
+    expect(titles()).toBe(0); // no title flashing forever
+    desk.mine = 1;
+    h.find();
+    expect(h.lost()).toBe(false);
+    await sleep(10);
+    expect(h.window()?.address).toBe(fixture[1].address);
+    h.stop();
+  });
+
   test("when the window it knew closes, it looks for its window again", async () => {
     const desk = fakeDesktop(fixture);
     desk.mine = 0;
