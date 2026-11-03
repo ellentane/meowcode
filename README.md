@@ -165,6 +165,9 @@ route first, lower for lookups, mechanical edits, status checks and short answer
 reasoning. Without it the model couldn't see its level and was never asked to choose: it routed in
 about 4% of turns, and most of those routes asked for the level already in force. A route to the
 level in force now changes nothing and says so; a route back to your level ends the routed one.
+Each route also adds a one-line hidden note to its own result: Meow's per-message effort only
+counts after a turn with new input, and a turn holding only tool results isn't one, so before this
+a route waited for your next message, which ends it, and never changed a request.
 Routing changes effort only, never the model, applies from the next request without a cache write
 where the model supports per-message effort (otherwise it costs one cache write), and ends at your
 next message, when `/effort` applies again. The footer shows the routed level for about 10 seconds
