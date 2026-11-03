@@ -549,6 +549,36 @@ suite("exit and suspend", () => {
     catOutput({ alt: true, pos, images, kitty: false });
     setScreenRuntime(null);
   });
+  test("an attached background session draws the kitty cat when the attached terminal shows kitty graphics, and uploads anew on each attach", () => {
+    const rt = fakeRuntime();
+    let gen = 1;
+    let kittyThere = true;
+    rt.attached = () => ({ kitty: kittyThere, generation: gen });
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const images = liveImages();
+    let uploads = 0;
+    const counted = { ...images, allocate: (...a) => (uploads++, images.allocate(...a)) };
+    rt.show(catAt(4, 2));
+    // upstream says no kitty graphics (a background session never asks): the attached terminal does
+    const first = catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(commands(first).filter((c) => c.a === "p").map((c) => c.p)).toEqual(["1"]);
+    expect(uploads).toBe(1);
+    catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(uploads).toBe(1);
+    // attached again: the new terminal has none of the pictures
+    gen = 2;
+    const again = catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(commands(again).filter((c) => c.a === "p").map((c) => c.p)).toEqual(["1"]);
+    expect(uploads).toBe(2);
+    // a terminal without kitty graphics attached: the text cat
+    kittyThere = false;
+    const text = catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(commands(text).filter((c) => c.a === "p")).toEqual([]);
+    rt.show(null);
+    catOutput({ alt: true, pos, images: counted, kitty: false });
+    setScreenRuntime(null);
+  });
   test("a suspend takes this window out of the cat's rooms, whichever cat it draws", () => {
     const rt = fakeRuntime();
     setScreenRuntime(rt);

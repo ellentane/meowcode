@@ -43,6 +43,30 @@ suite("attachState", () => {
     expect(told).toBeGreaterThanOrEqual(2);
   });
 
+  test("the attached terminal shows kitty graphics when it is kitty or ghostty outside a multiplexer; each attach is counted", async () => {
+    const s = fakeSession();
+    const a = attachState(BG, async () => s.module);
+    await sleep(5);
+    expect(a.kitty()).toBe(false);
+    expect(a.generation()).toBe(0);
+    s.set({ terminal: "kitty", mux: null });
+    expect(a.kitty()).toBe(true);
+    expect(a.generation()).toBe(1);
+    s.set({ terminal: "kitty", mux: null, systemTheme: "dark" }); // still the same attach
+    expect(a.generation()).toBe(1);
+    s.set({ terminal: "kitty", mux: "tmux" });
+    expect(a.kitty()).toBe(false);
+    s.set({ terminal: "ghostty", mux: null });
+    expect(a.kitty()).toBe(true);
+    s.set({ terminal: "alacritty", mux: null });
+    expect(a.kitty()).toBe(false);
+    s.set(null);
+    expect(a.kitty()).toBe(false);
+    s.set({ terminal: "kitty(0.35.2)", mux: null });
+    expect(a.kitty()).toBe(true);
+    expect(a.generation()).toBe(2);
+  });
+
   test("a tree without the caps leaves the background session detached", async () => {
     const a = attachState(BG, async () => {
       throw new Error("moved");

@@ -539,6 +539,17 @@ suite("startCat", () => {
     expect(finds).toBe(1);
   });
 
+  test("what the renderer is told of the terminal attached to a background session", () => {
+    let attached = false;
+    const attach = { attached: () => attached, kitty: () => true, generation: () => 3, subscribe: () => () => {} };
+    const bg = session({ env: envFor(), socket: uniqueName(), attach });
+    expect(bg.rt.attached()).toEqual({ kitty: false, generation: 3 });
+    attached = true;
+    expect(bg.rt.attached()).toEqual({ kitty: true, generation: 3 });
+    const own = session({ env: envFor(), socket: uniqueName() });
+    expect(own.rt.attached()).toBe(null);
+  });
+
   test("an exception in a call never reaches the caller", () => {
     const a = session({ env: envFor(), socket: uniqueName() });
     expect(() => a.rt.setLedges(null)).not.toThrow();

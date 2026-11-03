@@ -485,6 +485,9 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     },
     // this window's text grid on the desktop, or null
     grid: () => win?.grid ?? null,
+    // a background session's attached terminal: { kitty: whether it shows kitty graphics,
+    // generation: which attach }; null for a session in its own terminal
+    attached: () => (attach ? { kitty: attach.attached() && Boolean(attach.kitty?.()), generation: attach.generation?.() ?? 0 } : null),
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);

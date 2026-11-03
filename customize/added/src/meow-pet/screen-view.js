@@ -165,6 +165,7 @@ let runtime = null;
 let kitty = false; // the last catOutput drew the kitty cat
 let kittyView = null;
 let kittyImages = null; // the allocator kittyView was made with
+let kittyAttach = 0; // the attach kittyView uploaded to (a background session's: a new terminal each time)
 let placed = false; // kittyView has placements on screen
 let top = 0; // the terminal row of the last frame's first row
 let frameRows = null; // the last frame's height
@@ -293,8 +294,11 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 // the frame, or "" (the text cat, or no cat). kitty: whether the terminal shows kitty graphics;
 // images: upstream's image id allocator; pos(col, row): the sequence moving the cursor to a cell
 // of the frame; top: the frame's first row on the terminal for this frame (default: catFrame's, from
-// the last one). After the cat leaves this window its paw prints are placed for a minute; when
-// there is nothing left to show (or the text cat takes over) the placements are cleared once.
+// the last one). A background session never asks its terminal (upstream's kitty is false there):
+// the runtime says whether the terminal attached to it shows kitty graphics, and each attach is a
+// new terminal, without the pictures uploaded to the last. After the cat leaves this window its
+// paw prints are placed for a minute; when there is nothing left to show (or the text cat takes
+// over) the placements are cleared once.
 // A switch between the two cats asks for a frame at once, so neither lingers a frame. When the
 // cat is turned off (a throw) with placements on screen, they are cleared once. exiting: this is
 // the last frame (upstream draws one while it unmounts): the placements and pictures are deleted,
@@ -303,14 +307,17 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting
   if (off || exiting) return clearPlaced();
   try {
     const was = kitty;
-    kitty = Boolean(graphics && look?.palette && runtime);
+    const attached = runtime?.attached?.() ?? null;
+    kitty = Boolean((graphics || attached?.kitty) && look?.palette && runtime);
     if (kitty !== was) requestFrame?.();
     let out = "";
-    if (kitty && kittyImages !== images) {
-      // the old allocator's placements go with its view
+    const attach = attached?.generation ?? 0;
+    if (kitty && (kittyImages !== images || kittyAttach !== attach)) {
+      // the old allocator's (or terminal's) placements go with its view
       if (placed) out += kittyView.clear();
       kittyView = createKittyView({ images });
       kittyImages = images;
+      kittyAttach = attach;
       kittyView.setPalette(look.palette);
       placed = false;
     }
