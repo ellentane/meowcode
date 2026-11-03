@@ -67,9 +67,11 @@ enter); if the keeper's window closes, another session takes over from where the
 older Meowcode keeps its own cat too, until it restarts. Each window is a room of its own. On
 Hyprland, where two windows on a visible workspace sit side by side, the cat walks off the side of
 one and into the next (half in each while it crosses) and hops the gap between them, terminal
-margins included, and a session that needs you (a permission question) pulls it over to sit by
-that prompt with `?`. The window it left shows paw prints toward where it went for a minute. A
-window it can't walk to (another workspace, or no Hyprland) gets it through the door: focus that
+margins included. Where one window sits right on top of another, it drops through the upper one's
+floor and falls in through the lower one's top, and climbs back up a side of the lower one (or up
+the middle, where the two only overlap there) into the upper one. A session that needs you (a
+permission question) pulls it over to sit by that prompt with `?`. The window it left by a side
+shows paw prints toward where it went for a minute. A window it can't walk or climb to (another workspace, or no Hyprland) gets it through the door: focus that
 window for a few seconds and the cat leaves the old one and comes in at the side nearest it;
 `/cat come` calls it from either. Switching to another workspace leaves the cat where it was until
 you come back or call it. Each session finds its window by setting its terminal title to a token
