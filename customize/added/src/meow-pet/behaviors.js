@@ -52,6 +52,17 @@ const every = (ctx, key, seconds) => {
   }
   return false;
 };
+const VISIT_S = 25; // a visit that hasn't got there by then gives up (the door still brings it)
+// Where the cat drops to the window below: the nearest point of the span, a little inside it.
+const dropSpot = (ctx, span) => Math.min(Math.max(midOf(ctx), span.x0 + 3), span.x1 - 3);
+// Where it climbs to the window above: against the nearer side the span reaches, else the nearer
+// end of the span.
+function climbSpot(ctx, span) {
+  const m = midOf(ctx);
+  const sides = [MID, ctx.world.width - MID].filter((x) => x >= span.x0 && x <= span.x1);
+  const spots = sides.length ? sides : [span.x0 + 3, span.x1 - 3];
+  return spots.reduce((a, b) => (Math.abs(b - m) < Math.abs(a - m) ? b : a));
+}
 const typingOrWorking = (ctx) => ctx.snap.typing || ctx.snap.status === "working" || ctx.snap.status === "waiting";
 
 export const BEHAVIORS = [
@@ -318,7 +329,9 @@ export const BEHAVIORS = [
   },
   {
     // another window pulls it: one waiting for you hard, the focused one more with a higher bond.
-    // It walks off the edge on that side (the runtime hands it over there).
+    // It walks off the edge on that side (the runtime hands it over there), or to the window below
+    // drops through the floor over the span they share, or to the window above climbs out the top:
+    // up a side when the span reaches one, else up the middle of the span.
     name: "visit",
     priority: true,
     score: (ctx) => {
@@ -327,12 +340,20 @@ export const BEHAVIORS = [
       if (h?.focusedElsewhere?.side) return 0.3 + 0.5 * ctx.inner.bond;
       return 0;
     },
-    start: () => {},
+    start: timed(VISIT_S, VISIT_S),
     update: (ctx) => {
       const h = ctx.s.house;
       const side = h?.waitingElsewhere?.side ?? h?.focusedElsewhere?.side;
+      if (over(ctx)) return "done";
+      if (ctx.body.through && !ctx.body.grounded) return {}; // on its way through the floor or the top
       if (!side || ctx.noWalk) return "done";
-      return { walk: side === "right" ? 1 : -1, run: Boolean(h?.waitingElsewhere?.side) || ctx.inner.bond > 0.5 };
+      const run = Boolean(h?.waitingElsewhere?.side) || ctx.inner.bond > 0.5;
+      if (side === "left" || side === "right") return { walk: side === "right" ? 1 : -1, run };
+      const span = ctx.world.exits?.[side];
+      if (!span) return "done";
+      const go = walkTo(ctx, side === "down" ? dropSpot(ctx, span) : climbSpot(ctx, span), run);
+      if (!go.arrived) return go;
+      return side === "down" ? { drop: true, pose: "crouch" } : { climb: true };
     },
   },
   {

@@ -5,8 +5,11 @@
 //     passes) and cell writer (the function that writes a cell's char through
 //     `.setCell(<screen>.cells, `), and gets the frame's cursor, the renderer's scheduleRender
 //     to ask for frames when the cat moves, the terminal's cell in pixels (getTerminalInfo()'s
-//     cellPixels) and the frame's top row on the terminal (frameTop, from the rows scrolled out by
-//     the last frame, the latest the renderer knows at that point);
+//     cellPixels), askCell() asking the terminal for it (upstream's cell query, the function
+//     sending `createCellSizeQuery()`, through the app's querier: a background session never asks
+//     on its own, and each terminal attached to it may have another cell) and the frame's top row
+//     on the terminal (frameTop, from the rows scrolled out by the last frame, the latest the
+//     renderer knows at that point);
 //   - the frame write: right before the frame's image uploads are drained (the drain after the
 //     `this.terminalImages.placeIterm(` call, whose output is put ahead of the frame's), the kitty
 //     cat's escapes from catOutput(...) are added after the frame's own, so this frame's uploads
@@ -48,6 +51,9 @@ const EXITING_RE = /^ +isExiting = false;$/m;
 // the suspend handler, and upstream's write to the terminal in it
 const SUSPEND_RE = /^( *)handleSuspend = \(\) => \{\n/m;
 const SUSPEND_TTY_RE = /^( *)if \(([\w$.]+)\.isTTY\) \{\n/m;
+// upstream's cell query: `async function <f>(<querier>) {\n let [<cell>] = await Promise.all([<querier>.send(<createCellSizeQuery>()), ...`
+const ASK_CELL_RE = (query) => new RegExp(`^async function ([\\w$]+)\\(([\\w$]+)\\) \\{\\n *let \\[[\\w$]+\\] = await Promise\\.all\\(\\[\\2\\.send\\(${escapeRe(query)}\\(\\)\\)`, "m");
+const QUERIER = "this.appRef.current?.querier";
 
 const target = (tree) => fileWith(tree, "// meowcode: dialog scrim", "vendor/ink/screen-renderer.js");
 
@@ -123,7 +129,11 @@ function sites(text, file) {
   const { scrolledOut } = output;
   if (!/\bthis\.frontFrame\b/.test(text)) throw new AnchorMissing(`${file}: the rows scrolled out (this.log.scrolledOutRowsOf(frame)) or this.frontFrame`);
   const info = imported(text, "getTerminalInfo", file);
-  const ctx = `{ alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender, cell: ${info}().cellPixels, top: this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(this.frontFrame) ?? 0) }`;
+  const ask = ASK_CELL_RE(imported(text, "createCellSizeQuery", file)).exec(text)?.[1];
+  if (!ask) throw new AnchorMissing(`${file}: upstream's cell query (async function f(querier) { let [cell] = await Promise.all([querier.send(createCellSizeQuery()), ...`);
+  if (!text.includes(QUERIER)) throw new AnchorMissing(`${file}: the app's querier (${QUERIER})`);
+  const askCell = `() => { const q = ${QUERIER}; return q ? ${ask}(q) : undefined; }`;
+  const ctx = `{ alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender, cell: ${info}().cellPixels, askCell: ${askCell}, top: this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(this.frontFrame) ?? 0) }`;
   const frameLine = `${indent}catFrame(${frame}.screen, this.stylePool, ${cellAt}, ${writer[1]}, ${ctx}); ${MARK}\n`;
   const out = [{ at: scrim.index, text: frameLine }, { at: output.at, text: output.text }];
   // a frame with the cat in it is not scroll-copied: the copy would shift the cat's cells with it

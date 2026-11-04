@@ -51,9 +51,9 @@ export function frameTop(frame, scrolledOut = 0) {
 
 // The columns of the paw prints a trace ({ side, at }) leaves on a row `columns` wide at time now:
 // six of them, the nearest the side it left by first, each gone in turn from the farthest over the
-// trace's minute. None when it left through the door.
+// trace's minute. None when it left through the door, the floor or the top.
 export function tracePrints(trace, columns, now) {
-  if (!trace?.side) return [];
+  if (trace?.side !== "left" && trace?.side !== "right") return [];
   const left = Math.max(0, Math.ceil(PRINTS * (1 - Math.max(0, now - trace.at) / TRACE_MS)));
   const out = [];
   for (let i = 0; i < left; i++) {
@@ -165,10 +165,15 @@ let runtime = null;
 let kitty = false; // the last catOutput drew the kitty cat
 let kittyView = null;
 let kittyImages = null; // the allocator kittyView was made with
+let kittyAttach = 0; // the attach kittyView uploaded to (a background session's: a new terminal each time)
 let placed = false; // kittyView has placements on screen
 let top = 0; // the terminal row of the last frame's first row
 let frameRows = null; // the last frame's height
 let told = null; // the cell size last told to the runtime, as "<w>x<h>"
+let asked = null; // the attach and width the cell was last asked for (a background session's)
+let holdCell = false; // a new attach's terminal hasn't answered yet: upstream's cell is the last one's
+let askSeq = 0;
+const CELL_HOLD_MS = 1000; // the longest the cell is held back for a terminal's answer
 
 // The session's cat runtime, from the view that started it (null: no cat). A new runtime gets
 // the ledges afresh.
@@ -177,10 +182,16 @@ export function setScreenRuntime(rt) {
   unsubscribe?.();
   unsubscribe = null;
   runtime = rt;
+  // the runtime asks for a frame to learn whether this session's screen is still drawn
+  try {
+    rt?.wantFrames?.(() => requestFrame?.());
+  } catch {}
   rowHashes = null;
   top = 0;
   frameRows = null;
   told = null;
+  asked = null;
+  holdCell = false;
 }
 
 // the terminal's cell as upstream knows it ({ width, height } px) -> { w, h }, or null
@@ -240,7 +251,9 @@ function watch(rt) {
 // Called by the renderer after each frame is rendered (patch 71): screen is the frame's cell buffer,
 // cellAt/setCell the renderer's own accessors. ctx: { alt (fullscreen), cursor ({ x, y }),
 // schedule (asks the renderer for a frame), cell (the terminal's cell in pixels, { width, height },
-// once it is known), top (the terminal row of the frame's first row, frameTop) }.
+// once it is known), askCell() (asks the terminal for its cell: a background session never does on
+// its own, so it is asked for each terminal attached and again when the width changes, as a font
+// change does), top (the terminal row of the frame's first row, frameTop) }.
 export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
   if (off && !written.length) return;
   try {
@@ -250,9 +263,30 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     written = [];
     const rt = runtime;
     if (off || !rt) return;
+    rt.framed?.();
     if (!unsubscribe) watch(rt);
+    const attached = rt.attached?.();
+    if (attached?.on && ctx.askCell) {
+      const key = `${attached.generation}|${screen.width}`;
+      const asking = key !== asked ? ctx.askCell() : undefined; // undefined: no querier yet, asked next frame
+      if (asking !== undefined) {
+        // a new attach: upstream's cell is still the last terminal's until this one answers
+        if (asked?.split("|")[0] !== String(attached.generation)) {
+          told = null;
+          holdCell = true;
+        }
+        asked = key;
+        const seq = ++askSeq;
+        const answered = () => {
+          if (seq === askSeq) holdCell = false;
+          requestFrame?.(); // the answer is in upstream's cell: the next frame tells the runtime
+        };
+        const late = new Promise((r) => setTimeout(r, CELL_HOLD_MS).unref?.());
+        Promise.race([Promise.resolve(asking), late]).then(answered, answered);
+      }
+    }
     const cell = cellOf(ctx.cell);
-    if (cell && `${cell.w}x${cell.h}` !== told) {
+    if (cell && !holdCell && `${cell.w}x${cell.h}` !== told) {
       told = `${cell.w}x${cell.h}`;
       rt.setScreen({ cell });
     }
@@ -293,8 +327,11 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 // the frame, or "" (the text cat, or no cat). kitty: whether the terminal shows kitty graphics;
 // images: upstream's image id allocator; pos(col, row): the sequence moving the cursor to a cell
 // of the frame; top: the frame's first row on the terminal for this frame (default: catFrame's, from
-// the last one). After the cat leaves this window its paw prints are placed for a minute; when
-// there is nothing left to show (or the text cat takes over) the placements are cleared once.
+// the last one). A background session never asks its terminal (upstream's kitty is false there):
+// the runtime says whether the terminal attached to it shows kitty graphics, and each attach is a
+// new terminal, without the pictures uploaded to the last. After the cat leaves this window its
+// paw prints are placed for a minute; when there is nothing left to show (or the text cat takes
+// over) the placements are cleared once.
 // A switch between the two cats asks for a frame at once, so neither lingers a frame. When the
 // cat is turned off (a throw) with placements on screen, they are cleared once. exiting: this is
 // the last frame (upstream draws one while it unmounts): the placements and pictures are deleted,
@@ -303,14 +340,17 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting
   if (off || exiting) return clearPlaced();
   try {
     const was = kitty;
-    kitty = Boolean(graphics && look?.palette && runtime);
+    const attached = runtime?.attached?.() ?? null;
+    kitty = Boolean((graphics || attached?.kitty) && look?.palette && runtime);
     if (kitty !== was) requestFrame?.();
     let out = "";
-    if (kitty && kittyImages !== images) {
-      // the old allocator's placements go with its view
+    const attach = attached?.generation ?? 0;
+    if (kitty && (kittyImages !== images || kittyAttach !== attach)) {
+      // the old allocator's (or terminal's) placements go with its view
       if (placed) out += kittyView.clear();
       kittyView = createKittyView({ images });
       kittyImages = images;
+      kittyAttach = attach;
       kittyView.setPalette(look.palette);
       placed = false;
     }
@@ -349,9 +389,15 @@ function clearPlaced() {
 
 // Called by the renderer right before the session suspends (patch 71, ctrl+z): the escape
 // sequences deleting the kitty cat, written ahead of upstream's own, so a stopped session leaves no
-// cat on the terminal. The next frame after it resumes places the cat again.
+// cat on the terminal. The runtime takes the window out of the cat's rooms until the session
+// continues, so the cat isn't left where nobody draws it. The next frame after it resumes places
+// the cat again.
 export function catSuspend() {
-  return clearPlaced();
+  const out = clearPlaced();
+  try {
+    runtime?.suspend?.();
+  } catch {}
+  return out;
 }
 
 // Whether the last frame has the text cat in it: the renderer must not scroll-copy those cells

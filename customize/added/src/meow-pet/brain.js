@@ -35,6 +35,10 @@ const YARN_S = 20;
 const PRIORITY_OVER = 0.8;
 const DUST_S = 0.2;
 const MID = CAT_W / 2;
+// climbing: the neko clawing the side it is at, or running up where no side is (its own frames,
+// one or the other every CLAW_PX climbed)
+const CLIMB_FRAMES = { left: ["wallW1", "wallW2"], right: ["wallE1", "wallE2"], up: ["N1", "N2"] };
+const CLAW_PX = 12;
 
 // mulberry32
 export function rng(seed) {
@@ -45,6 +49,12 @@ export function rng(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+// the body without its way through a floor or a top (a trip that was cut short)
+function offTheWay(body) {
+  const { through, climb, ...rest } = body;
+  return rest;
 }
 
 const groundY = (world, x) => platformBelow(world, x, 0)?.y ?? Math.max(CAT_H, world.height);
@@ -253,9 +263,10 @@ function tick(s, dt, senses, moments, random) {
   s.inner = elapse(s.inner, dt, { asleep: s.behavior.name === "sleep", active: snap.status === "working" });
 
   if (s.held) {
-    // hanging from the pointer by the scruff: its middle under the pointer, the pointer on its face row
+    // hanging from the pointer by the scruff: its middle under the pointer, the pointer on its face
+    // row; picked up, it is no longer on its way through a floor or a top
     const x = s.held.x - MID;
-    s.body = clampIntoWorld({ ...s.body, x, y: s.held.y + UY, vx: 0, vy: 0, grounded: false }, s.world);
+    s.body = clampIntoWorld({ ...offTheWay(s.body), x, y: s.held.y + UY, vx: 0, vy: 0, grounded: false }, s.world);
     s.body.grounded = false;
     s.gait = newGait();
     s.stride = null;
@@ -282,7 +293,9 @@ function tick(s, dt, senses, moments, random) {
     intent = BEHAVIOR_BY_NAME[s.behavior.name].update(ctx, dt);
     if (intent === "done") intent = { pose: "sit" };
   }
-  const move = ctx.noWalk ? { walk: 0, run: false, jump: 0 } : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0 };
+  const move = ctx.noWalk
+    ? { walk: 0, run: false, jump: 0 }
+    : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0, drop: Boolean(intent.drop), climb: Boolean(intent.climb) };
   const left = ctx.noWalk || !Number.isFinite(intent.left) ? null : intent.left;
   const b = s.body;
   const gait = stepGait(s.gait, dt, { ...move, left, wall: Boolean(intent.wall), grounded: b.grounded, vy: b.vy, x: b.x });
@@ -292,6 +305,10 @@ function tick(s, dt, senses, moments, random) {
   // a jump takes off at the intent's own pace; otherwise the gait sets the ground speed
   s.body = stepBody(b, dt, s.world, move.jump > 0 || gait.vx === null ? move : { ...move, vx: gait.vx });
   if (!move.walk && intent.face) s.body = { ...s.body, facing: intent.face };
+  if (s.body.climb) {
+    const frames = CLIMB_FRAMES[s.body.climb] ?? CLIMB_FRAMES.up;
+    s.stride = { name: frames[Math.floor(s.body.y / CLAW_PX) & 1], rise: 0 };
+  }
 
   if (s.yarn) {
     const y = { ...s.yarn };
@@ -345,7 +362,7 @@ export function step(state, dt, senses, random) {
     s.inner = elapse(s.inner, dt, { asleep: true, active: false });
     s.t += dt;
     s.clock += dt * 1000;
-    s.body = clampIntoWorld({ ...s.body, vx: 0, vy: 0 }, s.world);
+    s.body = clampIntoWorld({ ...offTheWay(s.body), vx: 0, vy: 0 }, s.world); // any climb or drop is long over
     s.effects = [];
     s.gait = newGait();
     s.stride = null;

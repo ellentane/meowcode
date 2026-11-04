@@ -125,6 +125,88 @@ suite("the brain", () => {
     expect(behaviorsDuring(frames).has("visit")).toBe(true);
     expect(frames.some((f) => f.render.x > 560 - 64)).toBe(true);
   });
+  // the room the cat is in, tall, with a window below or above it over part of it
+  const tall = { width: 560, height: 400, platforms: [{ x0: 0, x1: 559, y: 400 }], props: [] };
+  const wants = (side) => [{ at: 1, moment: { type: "house", waitingElsewhere: { id: "b", side }, focusedElsewhere: null } }];
+  test("a window waiting below pulls it over the span they share and it drops through the floor", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: null, down: { x0: 400, x1: 500 } } };
+    const frames = run({}, 20, { world, moments: wants("down") });
+    expect(behaviorsDuring(frames).has("visit")).toBe(true);
+    const out = frames.find((f) => f.render.y - 32 >= 400);
+    expect(out).toBeDefined();
+    expect(out.render.x + 32).toBeGreaterThanOrEqual(400);
+    expect(out.render.x + 32).toBeLessThanOrEqual(500);
+  });
+  test("a window waiting above: it goes to the side the span reaches and claws up it", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 300 }, down: null } };
+    const frames = run({}, 30, { world, moments: wants("up") });
+    const climbing = frames.filter((f) => /^wall/.test(f.render.name));
+    expect(climbing.length).toBeGreaterThan(10);
+    expect(new Set(climbing.map((f) => f.render.name))).toEqual(new Set(["wallW1", "wallW2"]));
+    expect(climbing.every((f) => f.render.x === 0)).toBe(true);
+    // steadily up, and out of the top
+    const ys = climbing.map((f) => f.render.y);
+    expect(ys.every((y, i) => i === 0 || y <= ys[i - 1])).toBe(true);
+    expect(Math.min(...ys)).toBeLessThanOrEqual(32);
+    expect(FRAMES).toContain("wallW1");
+  });
+  test("a span away from both sides: it runs up the middle", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 200, x1: 300 }, down: null } };
+    const frames = run({}, 30, { world, moments: wants("up") });
+    const names = new Set(frames.filter((f) => f.render.y < 400 - 40).map((f) => f.render.name));
+    expect(names.has("N1") || names.has("N2")).toBe(true);
+  });
+  test("with reduced motion it neither drops nor climbs", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 528 }, down: { x0: 32, x1: 528 } } };
+    for (const side of ["up", "down"]) {
+      const frames = run({}, 15, { world, moments: wants(side), reducedMotion: true });
+      expect(frames.every((f) => f.render.y === 400)).toBe(true);
+    }
+  });
+  // Review of the climbing branch: a climb is never left hanging
+  const climbing = () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 300 }, down: null } };
+    const random = rng(1);
+    let s = createBrain({ inner: newInner(0), world, seed: 1, now: 0 });
+    const senses = (moments = []) => ({ snapshot: SNAP, moments, mode: "adaptive", reducedMotion: false });
+    s = step(s, 0.1, senses(wants("up")[0] ? [wants("up")[0].moment] : []), random).state;
+    for (let i = 0; i < 400 && !(s.body.climb && s.body.y < 300); i++) s = step(s, 0.1, senses(), random).state;
+    expect(s.body.climb).toBe("left");
+    // the window above stopped waiting: nothing pulls it up any more
+    s = step(s, 0.1, senses([{ type: "house", waitingElsewhere: null, focusedElsewhere: null }]), random).state;
+    return { s, random, senses, world };
+  };
+  test("1: back after more than a minute away mid-climb, it isn't left clinging to the side", () => {
+    let { s, random, senses } = climbing();
+    s = step(s, 61, senses(), random).state;
+    for (let i = 0; i < 50 && !s.body.grounded; i++) s = step(s, 0.1, senses(), random).state;
+    expect(s.body).toMatchObject({ grounded: true, y: 400 });
+    expect(s.body.climb).toBeUndefined();
+    expect(s.body.through).toBeUndefined();
+  });
+  test("2: picked up mid-climb and let go, it falls like any cat", () => {
+    let { s, random, senses } = climbing();
+    s = step(s, 0.1, senses([{ type: "interact", action: "hold", x: 300, y: 200 }]), random).state;
+    expect(s.body.climb).toBeUndefined();
+    expect(s.body.through).toBeUndefined();
+    s = step(s, 0.1, senses([{ type: "interact", action: "drop" }]), random).state;
+    for (let i = 0; i < 50 && !s.body.grounded; i++) s = step(s, 0.1, senses(), random).state;
+    expect(s.body).toMatchObject({ grounded: true, y: 400 });
+  });
+  test("3: a visit goes on once the cat stands, whatever its way through was", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 300 }, down: null } };
+    const random = rng(1);
+    let s = createBrain({ inner: newInner(0), world, seed: 1, now: 0 });
+    s = { ...s, body: { ...s.body, through: "down" } }; // left over from a trip cut short
+    const frames = [];
+    s = step(s, 0.1, { snapshot: SNAP, moments: [wants("up")[0].moment], mode: "adaptive" }, random).state;
+    for (let i = 0; i < 300; i++) {
+      const out = step(s, 0.1, { snapshot: SNAP, moments: [], mode: "adaptive" }, random);
+      s = out.state;
+      frames.push(out.render.name);
+    }
+    expect(frames.some((n) => /^wall/.test(n))).toBe(true);
+  });
   test("entering from the left it walks in from the edge", () => {
     let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: { land: 84 }, right: null } }, seed: 1, now: 0 });
     s = enter(s, { side: "left", y: 84 });

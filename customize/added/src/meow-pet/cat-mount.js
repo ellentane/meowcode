@@ -1,7 +1,8 @@
 // The cat's mount in the session (patch 69 puts it with the live status rows). It draws nothing:
 // in both renderers the renderer draws the cat (screen-view.js) with the runtime and the looks
 // this component hands it. It tells the runtime what it knows: the terminal's size and cell,
-// focus and reduced motion. With a screen reader there is no cat. Anything that throws in it hides
+// focus, reduced motion, and that the session's screen is drawn at all (while it is mounted). With
+// a screen reader there is no cat. Anything that throws in it hides
 // it for the session instead of reaching the session.
 
 import { jsx } from "../vendor/react/jsx-runtime.js";
@@ -39,6 +40,9 @@ function Mount() {
   useEffect(() => {
     if (focused !== undefined) emit({ type: "focus", focused: focused !== false, known: focusState !== "unknown" });
   }, [focused, focusState]);
+  // while this is mounted the session's screen is drawn: when it goes (the screen was handed to
+  // another session) the window stops being one of the cat's rooms
+  useEffect(() => rt?.mount?.(), [rt]);
   useEffect(() => {
     // the cell once the terminal has told it (the renderer tells the runtime when it changes)
     const cell = cellOf(getTerminalInfo().cellPixels);

@@ -3,6 +3,7 @@
 // abstract name per test; time is real unless a test fakes it through `now` and `schedule`.
 // Imports the generated tree (MEOWCODE_SRC=<the customized tree>).
 import { afterEach, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -438,6 +439,248 @@ suite("startCat", () => {
     a.hub.feed({ type: "focus", focused: true });
     await clock.pass(300);
     expect(heard.some((m) => m.type === "returned")).toBe(true);
+  });
+
+  // A view that can't draw the cat (its screen replaced, the session stopped, a background session
+  // nobody is attached to) is no room: the keeper would put the cat there and nobody would see it.
+  test("a view whose screen is gone for a second leaves the keeper, and comes back when it is drawn again", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const here = () => keeper.views().some((v) => v.id !== "keeper");
+    const a = session({ env, socket, now: clock.now, schedule: clock.schedule });
+    await until(here);
+    // a quick remount (React replacing the rows) keeps it
+    a.rt.mount()();
+    clock.advance(500);
+    const again = a.rt.mount();
+    clock.advance(2000);
+    await sleep(30);
+    expect(here()).toBe(true);
+    again();
+    clock.advance(1000);
+    await until(() => !here());
+    expect(a.rt.render()).toBe(null);
+    a.rt.mount();
+    await until(here);
+  });
+
+  test("a view whose rows unmount while its frames are still drawn (the transcript view) stays a room", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const here = () => keeper.views().some((v) => v.id !== "keeper");
+    const a = session({ env, socket, now: clock.now, schedule: clock.schedule });
+    let drawing = true;
+    let asked = 0;
+    a.rt.wantFrames(() => (asked++, drawing && a.rt.framed()));
+    await until(here);
+    a.rt.mount()();
+    clock.advance(5000);
+    await sleep(30);
+    expect(here()).toBe(true);
+    expect(asked).toBeGreaterThan(1);
+    // the screen was handed away: no frame comes when asked
+    drawing = false;
+    clock.advance(2100);
+    await until(() => !here());
+    // drawn again, and watched again: no frame for a second more and it is gone
+    a.rt.framed();
+    await until(here);
+    clock.advance(2100);
+    await until(() => !here());
+  });
+
+  test("a session stopped with ctrl+z leaves at once and comes back when it continues; a keeper stopped so hands the cat over", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const signals = new EventEmitter();
+    const a = session({ env, socket, signals });
+    await until(() => a.rt.render());
+    const b = session({ env, socket });
+    b.hub.feed({ type: "focus", focused: false });
+    await until(() => b.rt.status().room);
+    a.rt.suspend();
+    expect(a.rt.render()).toBe(null);
+    // a ran the keeper: b takes it over and the cat comes to b's window, the only one left
+    b.hub.feed({ type: "focus", focused: true });
+    await until(() => b.rt.render(), 3000);
+    signals.emit("SIGCONT");
+    await until(() => a.rt.status().room);
+    expect(signals.listenerCount("SIGCONT")).toBe(0);
+  });
+
+  test("a background session is a room only while a terminal is attached to it", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const here = () => keeper.views().some((v) => v.id !== "keeper");
+    let attached = false;
+    const subs = new Set();
+    const tell = () => subs.forEach((fn) => fn());
+    const attach = { attached: () => attached, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    session({ env, socket, attach });
+    await sleep(60);
+    expect(here()).toBe(false);
+    attached = true;
+    tell();
+    await until(here);
+    attached = false;
+    tell();
+    await until(() => !here());
+  });
+
+  test("under Hyprland a window not found yet is no room, and attaching looks for the window again", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const mine = () => keeper.views().find((v) => v.id !== "keeper");
+    let client = null;
+    let finds = 0;
+    const hypr = { window: () => client, monitors: () => [], find: () => finds++ };
+    let attached = true;
+    const subs = new Set();
+    const tell = () => subs.forEach((fn) => fn());
+    const attach = { attached: () => attached, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    const a = session({ env, socket, hypr, attach });
+    await until(mine);
+    await sleep(30);
+    expect(mine()).toMatchObject({ shown: false, room: false });
+    client = { address: "0xabc", at: [0, 0], size: [1260, 1540], workspace: { id: 1 }, mapped: true, hidden: false };
+    a.rt.setScreen(SCREEN);
+    await until(() => mine()?.room);
+    expect(mine().address).toBe("0xabc");
+    // the window it had goes: no room again, not one somewhere else
+    client = null;
+    a.rt.setScreen(SCREEN);
+    await until(() => !mine()?.room);
+    expect(finds).toBe(0);
+    attached = false;
+    tell();
+    tell(); // a change of the caps while detached is no attach
+    attached = true;
+    tell();
+    tell(); // nor one while attached
+    expect(finds).toBe(1);
+  });
+
+  test("under Hyprland too, a window waits a moment for the terminal's cell each time it joins before it guesses one", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const clock = fakeTime();
+    const mine = () => keeper.views().find((v) => v.id !== "keeper");
+    const client = { address: "0xabc", at: [0, 0], size: [1260, 1540], workspace: { id: 1 }, mapped: true, hidden: false };
+    const hypr = { window: () => client, monitors: () => [], find: () => {} };
+    let attached = true;
+    const subs = new Set();
+    const tell = () => subs.forEach((fn) => fn());
+    const attach = { attached: () => attached, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    const a = startCat({ env, socket, interactive: true, config: {}, hypr, attach, seed: 1, step: faller, hub: createSenseHub(), now: clock.now, schedule: clock.schedule });
+    running.push(a);
+    a.setScreen({ columns: 126, rows: 77, renderer: "default", reducedMotion: false });
+    a.setLedges(LEDGES);
+    await until(mine);
+    await clock.pass(1000);
+    expect(mine().room).toBe(false);
+    await clock.pass(700);
+    await until(() => mine()?.room); // the guess: the window over its columns and rows
+    expect(a.grid().cell).toEqual({ w: 10, h: 20 });
+    // detached for a long while, then attached: it waits for this terminal's cell again
+    attached = false;
+    tell();
+    await until(() => !mine());
+    clock.advance(60_000);
+    attached = true;
+    tell();
+    await until(mine);
+    await clock.pass(1000);
+    expect(mine().room).toBe(false);
+    a.setScreen({ cell: { w: 9, h: 20 } });
+    await until(() => mine()?.room);
+    expect(a.grid().cell).toEqual({ w: 9, h: 20 });
+  });
+
+  test("a window Hyprland can't find is placed far from the others, shown only while it has focus", async () => {
+    const env = envFor();
+    const socket = uniqueName();
+    const { keeper } = await watchedKeeper(socket, env);
+    const mine = () => keeper.views().find((v) => v.id !== "keeper");
+    const hypr = { window: () => null, monitors: () => [], find: () => {}, lost: () => true };
+    const a = session({ env, socket, hypr });
+    await until(() => mine()?.room);
+    a.hub.feed({ type: "focus", focused: false });
+    await until(() => !mine()?.shown);
+    a.hub.feed({ type: "focus", focused: true });
+    await until(() => mine()?.shown);
+  });
+
+  test("a change of the terminal's size or cell reads the window's geometry again", () => {
+    let refreshes = 0;
+    const hypr = { window: () => null, monitors: () => [], find: () => {}, refresh: () => refreshes++ };
+    const a = session({ env: envFor(), socket: uniqueName(), hypr });
+    const after = refreshes;
+    a.rt.setScreen({ columns: 100 });
+    a.rt.setScreen({ columns: 100 });
+    expect(refreshes).toBe(after + 1);
+    a.rt.setScreen({ cell: { w: 9, h: 20 } });
+    expect(refreshes).toBe(after + 2);
+    a.rt.setScreen({ reducedMotion: true });
+    expect(refreshes).toBe(after + 2);
+  });
+
+  test("a cat waiting in a window on a hidden workspace is not drawn by a window where it was", async () => {
+    const socket = uniqueName();
+    const sent = [];
+    const server = net.createServer((c) => {
+      c.on("error", () => {});
+      sent.push(c);
+    });
+    await new Promise((r) => server.listen(socket, r));
+    try {
+      const a = session({ env: envFor(), socket });
+      await until(() => sent.length && a.rt.grid());
+      const g = a.rt.grid();
+      const cat = { type: "cat", seq: 1, room: "elsewhere", x: g.x + 100, y: g.y + 200, name: "idle", edits: {}, rise: 0, pose: "sit", facing: "right", effects: [], props: [], dust: [] };
+      sent[0].write(`${JSON.stringify(cat)}\n`);
+      await until(() => a.rt.render());
+      sent[0].write(`${JSON.stringify({ ...cat, seq: 2, away: true })}\n`);
+      await until(() => !a.rt.render());
+    } finally {
+      server.close();
+    }
+  });
+
+  test("another terminal attaching forgets the last one's cell and looks for the window again", () => {
+    let gen = 1;
+    let finds = 0;
+    const subs = new Set();
+    const attach = { attached: () => true, kitty: () => true, generation: () => gen, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) };
+    const client = { address: "0xabc", at: [0, 0], size: [1260, 1540], workspace: { id: 1 }, mapped: true, hidden: false };
+    const hypr = { window: () => client, monitors: () => [], find: () => finds++, refresh: () => {} };
+    const a = session({ env: envFor(), socket: uniqueName(), attach, hypr });
+    a.rt.setScreen({ cell: { w: 9, h: 20 } });
+    expect(a.rt.grid().cell).toEqual({ w: 9, h: 20 });
+    gen = 2;
+    subs.forEach((fn) => fn());
+    expect(finds).toBe(1);
+    subs.forEach((fn) => fn()); // the same attach again
+    expect(finds).toBe(1);
+    // the window waits for this terminal's cell, it doesn't use the last one's
+    expect(a.rt.grid()).toBe(null);
+  });
+
+  test("what the renderer is told of the terminal attached to a background session", () => {
+    let attached = false;
+    const attach = { attached: () => attached, kitty: () => true, generation: () => 3, subscribe: () => () => {} };
+    const bg = session({ env: envFor(), socket: uniqueName(), attach });
+    expect(bg.rt.attached()).toEqual({ on: false, kitty: false, generation: 3 });
+    attached = true;
+    expect(bg.rt.attached()).toEqual({ on: true, kitty: true, generation: 3 });
+    const own = session({ env: envFor(), socket: uniqueName() });
+    expect(own.rt.attached()).toBe(null);
   });
 
   test("an exception in a call never reaches the caller", () => {

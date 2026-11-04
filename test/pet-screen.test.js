@@ -76,7 +76,7 @@ const GRID = { x: 100, y: 50, cols: 40, rows: 12, cell: { w: 10, h: 20 } };
 // a runtime as the session's facade: the cat (desktop px) in this window or null, its paw prints,
 // the grid, and what the renderer told it
 function fakeRuntime(grid = GRID) {
-  const told = { ledges: [], interact: [], screen: [] };
+  const told = { ledges: [], interact: [], screen: [], suspends: 0, frames: 0, asker: null };
   const subs = new Set();
   let cat = null;
   let trace = null;
@@ -103,6 +103,9 @@ function fakeRuntime(grid = GRID) {
     setScreen: (s) => told.screen.push(s),
     setLedges: (l) => told.ledges.push(l),
     interact: (...args) => (told.interact.push(args), true),
+    suspend: () => told.suspends++,
+    framed: () => told.frames++,
+    wantFrames: (fn) => (told.asker = fn),
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);
@@ -295,6 +298,9 @@ suite("paw prints", () => {
   test("tracePrints: six prints leading off the side it left, the farthest gone first, over a minute", () => {
     expect(tracePrints({ side: "right", at: 0 }, 40, 0)).toEqual([38, 34, 30, 26, 22, 18]);
     expect(tracePrints({ side: "left", at: 0 }, 40, 0)).toEqual([1, 5, 9, 13, 17, 21]);
+    // through the floor or the top: no way along the floor to show
+    expect(tracePrints({ side: "down", at: 0 }, 40, 0)).toEqual([]);
+    expect(tracePrints({ side: "up", at: 0 }, 40, 0)).toEqual([]);
     expect(tracePrints({ side: "right", at: 0 }, 40, 10_001)).toEqual([38, 34, 30, 26, 22]);
     expect(tracePrints({ side: "right", at: 0 }, 40, 59_999)).toEqual([38]);
     expect(tracePrints({ side: "right", at: 0 }, 40, 60_000)).toEqual([]);
@@ -547,6 +553,121 @@ suite("exit and suspend", () => {
     catOutput({ alt: true, pos, images, kitty: true });
     catOutput({ alt: true, pos, images, kitty: false });
     setScreenRuntime(null);
+  });
+  test("an attached background session draws the kitty cat when the attached terminal shows kitty graphics, and uploads anew on each attach", () => {
+    const rt = fakeRuntime();
+    let gen = 1;
+    let kittyThere = true;
+    rt.attached = () => ({ on: true, kitty: kittyThere, generation: gen });
+    setScreenRuntime(rt);
+    setCatLook({ ...textLook, palette: palette(theme) });
+    const images = liveImages();
+    let uploads = 0;
+    const counted = { ...images, allocate: (...a) => (uploads++, images.allocate(...a)) };
+    rt.show(catAt(4, 2));
+    // upstream says no kitty graphics (a background session never asks): the attached terminal does
+    const first = catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(commands(first).filter((c) => c.a === "p").map((c) => c.p)).toEqual(["1"]);
+    expect(uploads).toBe(1);
+    catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(uploads).toBe(1);
+    // attached again: the new terminal has none of the pictures
+    gen = 2;
+    const again = catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(commands(again).filter((c) => c.a === "p").map((c) => c.p)).toEqual(["1"]);
+    expect(uploads).toBe(2);
+    // a terminal without kitty graphics attached: the text cat
+    kittyThere = false;
+    const text = catOutput({ alt: true, pos, images: counted, kitty: false });
+    expect(commands(text).filter((c) => c.a === "p")).toEqual([]);
+    rt.show(null);
+    catOutput({ alt: true, pos, images: counted, kitty: false });
+    setScreenRuntime(null);
+  });
+  test("an attached background session asks its terminal for the cell, once per attach and width", async () => {
+    const rt = fakeRuntime();
+    let gen = 1;
+    let on = true;
+    rt.attached = () => ({ on, kitty: true, generation: gen });
+    setScreenRuntime(rt);
+    let asks = 0;
+    let frames = 0;
+    const askCell = () => (asks++, Promise.resolve());
+    const f = frameFrom(["hello", "", "x"]);
+    draw(f, stylePool(), { askCell, schedule: () => frames++ });
+    draw(f, stylePool(), { askCell, schedule: () => frames++ });
+    expect(asks).toBe(1);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(frames).toBeGreaterThan(0); // the answer is read by the next frame
+    gen = 2;
+    draw(f, stylePool(), { askCell });
+    expect(asks).toBe(2);
+    draw(frameFrom(["hello", "", "x"], 60), stylePool(), { askCell });
+    expect(asks).toBe(3);
+    // no querier yet: not asked, so the next frame asks
+    draw(frameFrom(["hello", "", "x"], 70), stylePool(), { askCell: () => undefined });
+    draw(frameFrom(["hello", "", "x"], 70), stylePool(), { askCell });
+    expect(asks).toBe(4);
+    on = false;
+    gen = 3;
+    draw(f, stylePool(), { askCell });
+    expect(asks).toBe(4); // nobody to answer
+    // a session in its own terminal asked when it started
+    rt.attached = () => null;
+    gen = 4;
+    draw(f, stylePool(), { askCell });
+    expect(asks).toBe(4);
+    setScreenRuntime(null);
+  });
+
+  test("a new attach's cell is told only once its terminal answers, not the last terminal's", async () => {
+    const rt = fakeRuntime();
+    let gen = 1;
+    rt.attached = () => ({ on: true, kitty: true, generation: gen });
+    setScreenRuntime(rt);
+    let answer = null;
+    const askCell = () => new Promise((r) => (answer = r));
+    const f = frameFrom(["hello", "", "x"]);
+    const cell = { width: 9, height: 20 };
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen).toEqual([]); // asked: waits for this terminal's answer
+    answer();
+    await new Promise((r) => setTimeout(r, 5));
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen).toEqual([{ cell: { w: 9, h: 20 } }]);
+    // attached again: the same size is told again, once the new terminal answered
+    gen = 2;
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen.length).toBe(1);
+    answer();
+    await new Promise((r) => setTimeout(r, 5));
+    draw(f, stylePool(), { askCell, cell });
+    expect(rt.told.screen).toEqual([{ cell: { w: 9, h: 20 } }, { cell: { w: 9, h: 20 } }]);
+    setScreenRuntime(null);
+  });
+  test("each frame is told to the runtime, and the runtime can ask for one", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    let asked = 0;
+    const f = frameFrom(["hello", "", "x"]);
+    draw(f, stylePool(), { schedule: () => asked++ });
+    draw(f, stylePool(), { schedule: () => asked++ });
+    expect(rt.told.frames).toBe(2);
+    rt.told.asker();
+    expect(asked).toBe(1);
+    setScreenRuntime(null);
+  });
+
+  test("a suspend takes this window out of the cat's rooms, whichever cat it draws", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook(textLook);
+    rt.show(catAt(4, 2));
+    catSuspend();
+    expect(rt.told.suspends).toBe(1);
+    rt.show(null);
+    setScreenRuntime(null);
+    expect(() => catSuspend()).not.toThrow();
   });
   test("with the text cat, exit and suspend have nothing to delete", () => {
     const rt = fakeRuntime();
@@ -815,6 +936,13 @@ import patch71 from "../customize/patches/71-cat-screen.js";
 const RENDERER = `import { env } from "../../platform/host-info.js";
 import { TERMINAL_CAPABILITY_NAMES, getTerminalInfo, getTerminalCapabilities, setTerminalVersionName } from "../../ink/terminal/terminal-capabilities.js";
 import { scrimFrameStart, scrimFrame } from "../../meow-scrim.js";
+import { createModeQuery, createCellSizeQuery, TerminalQueryManager } from "../../ink/terminal/terminal-query-manager.js";
+async function queryCellPixels(querier) {
+  let [cellPixels] = await Promise.all([querier.send(createCellSizeQuery()), querier.flush()]);
+  if (cellPixels) {
+    setCellPixels(cellPixels);
+  }
+}
 function setScreenCell(screen, x2, y2, cell) {
   if (x2 < 0 || y2 < 0 || x2 >= screen.width || y2 >= screen.height) {
     return;
@@ -842,6 +970,9 @@ class App {
 }
 class Ink {
   isExiting = false;
+  resync() {
+    let querier = this.appRef.current?.querier;
+  }
   onRender() {
     let {
       columns,
@@ -928,7 +1059,7 @@ describe("patch 71: cat screen", () => {
     const t = rtree();
     await patch71.apply(t);
     const s = t.read("vendor/ink/screen-renderer.js");
-    expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender, cell: getTerminalInfo().cellPixels, top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0) }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
+    expect(s).toContain('    catFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCell, { alt: this.altScreenActive, cursor: renderedFrame.cursor, schedule: this.scheduleRender, cell: getTerminalInfo().cellPixels, askCell: () => { const q = this.appRef.current?.querier; return q ? queryCellPixels(q) : undefined; }, top: this.altScreenActive ? 0 : frameTop(renderedFrame, this.log.scrolledOutRowsOf(this.frontFrame) ?? 0) }); // meowcode: the cat\n    scrimFrame(renderedFrame.screen, this.stylePool, getScreenCellByIndex, setScreenCellStyle); // meowcode: dialog scrim\n');
     expect(s).toContain('import { catFrame, catOutput, catPointer, catClick, catOverlay, catSuspend, frameTop } from "../../meow-pet/screen-view.js";');
   });
   test("the kitty cat's output goes in right before the frame's image uploads are drained, with placeIterm's own positions", async () => {
@@ -995,6 +1126,9 @@ describe("patch 71: cat screen", () => {
       RENDERER.replace(", getTerminalCapabilities,", ","),
       RENDERER.replace('import { env } from "../../platform/host-info.js";\n', ""),
       RENDERER.replace("this.log.scrolledOutRowsOf(renderedFrame)", "this.log.rowsOutOf(renderedFrame)"),
+      // the cell query a background session's cat asks with, and the querier it goes through
+      RENDERER.replace("querier.send(createCellSizeQuery())", "querier.send(createModeQuery(1016))"),
+      RENDERER.replace("this.appRef.current?.querier", "this.appRef.current?.asker"),
     ];
     for (const text of without) await expect(patch71.apply(rtree(text))).rejects.toBeInstanceOf(AnchorMissing);
   });

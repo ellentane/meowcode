@@ -7,9 +7,16 @@
 // at import), only in interactive sessions with the cat on.
 //
 // What it tells the keeper: who it is (hello), where its window is on the desktop (window: from
-// Hyprland when there is one, else a place far from every other window, so the cat comes and goes
-// only through the door), the window's ledges, focus, whether the session waits for you, the sense
+// Hyprland when there is one, and no window until Hyprland has found it; else, or when Hyprland
+// can't find it, a place far from every other window, so the cat comes and goes only through the
+// door), the window's ledges, focus, whether the session waits for you, the sense
 // hub's snapshot and each moment it drained, the pointer in desktop pixels, and /cat's commands.
+//
+// Only a session that can draw the cat is a view: one whose screen went away (its view unmounted
+// and no frame comes when asked for a second: the screen was handed to another session; the
+// transcript view unmounts it too, but its frames go on), one stopped with ctrl+z (until it
+// continues) and a background session nobody is attached to (attach.js) close their link, so the
+// keeper never puts the cat where nobody sees it, and a keeper running there hands it over.
 //
 // The setting is read every two seconds: off in /config closes the link, on opens it again. A
 // session with nowhere to meet the others (no $XDG_RUNTIME_DIR, no socket) keeps a cat of its own
@@ -35,17 +42,21 @@ import { gridOf } from "./world.js";
 import { CAT_W, CAT_H } from "./body.js";
 import { hyprAvailable, liveHypr, cellSize } from "./hypr.js";
 import { catMode, readCatMode } from "./settings.js";
+import { attachState } from "./attach.js";
 
 const BEAT_MS = 2000; // how often the setting is read again
+const UNMOUNTED_MS = 1000; // how long the views may be gone, no frame drawn, before the window is no room (a remount is quicker)
 const AWAY_MS = 10 * 60 * 1000;
 const TRACE_MS = 60_000; // paw prints in the window it left
 const PRINTS = 6; // they fade one at a time (screen-view.js), a redraw for each
 const DEFAULT_CELL = { w: 10, h: 20 }; // when the terminal never tells its cell
-// How long a window without Hyprland waits for the terminal's cell before it guesses one: the cat
-// is placed in the window as soon as it is sent, and a guess that turns out wrong moves every
-// surface under it.
+// How long a window waits for the terminal's cell, each time its link opens, before it guesses one
+// (the window over its columns and rows with Hyprland, which counts the terminal's margins in):
+// the cat is placed in the window as soon as it is sent, and a guess that turns out wrong moves
+// every surface under it. A background session's terminal answers only once it is attached.
 const CELL_WAIT_MS = 1500;
 const FAR = 100_000; // px between windows placed without Hyprland
+const NO_WINDOW = { grid: null, address: null, workspace: null, shown: false };
 const POINTER = new Set(["pet", "hold", "drop", "bat", "spot"]);
 const COMMANDS = new Set(["play", "treat", "nap", "wake"]);
 
@@ -90,7 +101,10 @@ function farX(id) {
 // sense hub (tests give each session its own); `hypr` the window geometry ({ window(), monitors() },
 // null for none; Hyprland's when left out); `socket` the shared socket's name (wire.js's by
 // default). `step` replaces the brain and `seed` its randomness in a keeper this session runs.
-export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step, seed, hub = defaultHub, hypr, socket } = {}) {
+// `signals` says when a stopped session continues (SIGCONT; the process by default); `attach`
+// whether a terminal is attached ({ attached(), subscribe(fn) }, attach.js's by default: null, always,
+// for a session in its own terminal).
+export function startCat({ env = process.env, now = Date.now, schedule = realSchedule, interactive = false, config, step, seed, hub = defaultHub, hypr, socket, signals = process, attach } = {}) {
   const { subscribe: listen, snapshot, drain, feed, setScripted, setNameForSenses } = hub;
   const readMode = () => (config === undefined ? readCatMode(env) : catMode(env, typeof config === "function" ? config() : config));
   let mode = readMode();
@@ -116,7 +130,15 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   let stopped = false;
   let wasOff = false; // the setting was off at a beat: on again lifts a stop
   let beatCancel = null;
-  const startedAt = now();
+  let mounts = 0; // the views mounted now (the first one started this runtime before it counted)
+  let unmounted = false; // no view, and no frame drawn when asked, for UNMOUNTED_MS
+  let framedAt = -Infinity; // when the renderer last drew a frame
+  let askFrame = null; // asks the renderer for one
+  let unmountCancel = null;
+  let suspended = false; // stopped with ctrl+z, until SIGCONT
+  if (attach === undefined) attach = attachState(env);
+  let joinedAt = now(); // when the link last opened: the wait for the cell counts from it
+  let cellWaitCancel = null;
   const timers = new Set(); // the script's lines
   const fades = new Set(); // the paw prints' redraws
   const subs = new Set();
@@ -132,10 +154,12 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
   function teardown() {
     beatCancel?.();
+    unmountCancel?.();
+    cellWaitCancel?.();
     for (const c of [...timers, ...fades]) c();
     timers.clear();
     fades.clear();
-    for (const quiet of [() => unlisten(), () => closeLink(), () => hypr?.stop?.(), () => script && setScripted(false)])
+    for (const quiet of [() => unlisten(), () => unattach?.(), () => signals.removeListener?.("SIGCONT", continued), () => closeLink(), () => hypr?.stop?.(), () => script && setScripted(false)])
       try {
         quiet();
       } catch {}
@@ -173,7 +197,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   const here = () => (cat?.room ?? lastStatus?.room?.id) === id;
   // the cat's box (x the left, y the foot line) over this window's grid, in desktop px
   const over = (c, g) => Boolean(g) && c.x < g.x + g.cols * g.cell.w && c.x + CAT_W > g.x && c.y - CAT_H < g.y + g.rows * g.cell.h && c.y > g.y;
-  const mine = () => (dead || hidden || stopped || !cat || (cat.room !== id && !over(cat, win?.grid)) ? null : cat);
+  // another window's cat: only while it is over this one and that window is shown (not `away`)
+  const mine = () => (dead || hidden || stopped || !cat || (cat.room !== id && (cat.away || !over(cat, win?.grid))) ? null : cat);
 
   // ---------------------------------------------------------------- what the keeper hears
 
@@ -193,12 +218,18 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   };
 
   // The window message: the client's rectangle on the desktop, its grid in desktop px, and
-  // whether its workspace is shown on a monitor. Null until the view says the terminal's size and,
-  // without Hyprland, its cell (or CELL_WAIT_MS has passed).
+  // whether its workspace is shown on a monitor. Null until the view says the terminal's size and
+  // its cell (or CELL_WAIT_MS has passed since the link opened); with Hyprland, until the window is
+  // found, or lost (Hyprland can't find it: then a place far from the others, shown only while the
+  // session has focus, since its workspace is unknown).
   function windowNow() {
     const { columns, rows } = screen;
     if (!(columns > 0 && rows > 0)) return null;
+    if (!screen.cell && now() - joinedAt < CELL_WAIT_MS) return null;
     const client = me();
+    // Hyprland can't find it (the terminal ignores the title): placed as without Hyprland
+    const lost = Boolean(hypr && !client && hypr.lost?.());
+    if (hypr && !client && !lost) return null;
     if (client?.at && client?.size) {
       const all = monitors();
       const scale = all.find((m) => m.id === client.monitor)?.scale;
@@ -207,19 +238,22 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       const cell = screen.cell ?? (c && { w: c.w * s, h: c.h * s });
       const shown = client.mapped !== false && !client.hidden && (!all.length || all.some((m) => m.activeWorkspace?.id === client.workspace?.id));
       const rect = { at: client.at, size: client.size };
-      return { rect, grid: gridOf(rect, s, { columns, rows, cell }), address: client.address, workspace: client.workspace?.id ?? null, shown };
+      // the window's own sides, around the text: where it meets its neighbours
+      const frame = { x0: rect.at[0] * s, x1: (rect.at[0] + rect.size[0]) * s - 1, y0: rect.at[1] * s, y1: (rect.at[1] + rect.size[1]) * s - 1 };
+      return { rect, frame, grid: gridOf(rect, s, { columns, rows, cell }), address: client.address, workspace: client.workspace?.id ?? null, shown };
     }
-    if (!screen.cell && now() - startedAt < CELL_WAIT_MS) return null;
     const cell = screen.cell ?? DEFAULT_CELL;
     const rect = { at: [farX(id), 0], size: [columns * cell.w, rows * cell.h] };
-    return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: true };
+    // with Hyprland its workspace is unknown: shown while it has focus, so the cat never waits in it unseen
+    return { rect, grid: gridOf(rect, 1, { columns, rows, cell }), address: id, workspace: null, shown: !lost || focused };
   }
   function sendWindow() {
+    const was = win;
     win = windowNow();
     if (win) link?.send("window", win);
+    else if (was) link?.send("window", NO_WINDOW); // its window is gone: no room until it is found
   }
   const guardedWindow = guard(sendWindow);
-  timers.add(schedule(guardedWindow, CELL_WAIT_MS + 10)); // the wait for the cell is over
 
   const sendHello = () =>
     link?.send("hello", { id, title, renderer: screen.renderer, cell: screen.cell ?? win?.grid.cell ?? null, reducedMotion: Boolean(screen.reducedMotion) });
@@ -245,6 +279,9 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   const alone = Boolean(script) || !shared || !env.XDG_RUNTIME_DIR;
 
   function openLink() {
+    joinedAt = now();
+    cellWaitCancel?.();
+    cellWaitCancel = schedule(guardedWindow, CELL_WAIT_MS + 10); // the wait for the cell is over
     let keeperEnv = env;
     let where = shared;
     if (alone) {
@@ -320,20 +357,46 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
 
   // ---------------------------------------------------------------- the session
 
+  // whether this session can draw the cat now
+  const present = () => !unmounted && !suspended && (!attach || attach.attached());
+
+  // the link open while the cat is on, not stopped for the login, and this session can draw it
+  function reconcile() {
+    if (mode === "off" || (!alone && catStopped(env)) || !present()) closeLink();
+    else if (!link) openLink();
+  }
+  const guardedReconcile = guard(reconcile);
+  // attached again (maybe in another window): which window is it in now?
+  // A new terminal has its own cell: the last one's is forgotten and the window waits for this one's.
+  let wasAttached = attach?.attached() ?? true;
+  let lastAttach = attach?.generation?.() ?? 0;
+  const unattach = attach?.subscribe(
+    guard(() => {
+      const on = attach.attached();
+      const gen = attach.generation?.() ?? 0;
+      if (on && (!wasAttached || gen !== lastAttach)) {
+        screen = { ...screen, cell: null };
+        joinedAt = now();
+        cellWaitCancel?.();
+        cellWaitCancel = schedule(guardedWindow, CELL_WAIT_MS + 10);
+        hypr?.find?.();
+        sendWindow();
+      }
+      wasAttached = on;
+      lastAttach = gen;
+      reconcile();
+    }),
+  );
+
   function beat() {
     const t = now();
     mode = readMode();
-    if (mode === "off") {
-      closeLink();
-      wasOff = true;
-    } else {
-      if (wasOff) {
-        wasOff = false;
-        if (!alone) clearCatStop(env);
-      }
-      if (!alone && catStopped(env)) closeLink();
-      else if (!link) openLink();
+    if (mode === "off") wasOff = true;
+    else if (wasOff) {
+      wasOff = false;
+      if (!alone) clearCatStop(env);
     }
+    reconcile();
     if (!away && !focused && t - lastActive >= AWAY_MS) {
       away = true;
       feed({ type: "away", away: true });
@@ -349,6 +412,7 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       if (event.type === "focus") {
         if (focused && !event.focused) lastActive = t;
         focused = Boolean(event.focused);
+        if (hypr?.lost?.()) sendWindow();
       }
       if (away && (event.type === "typing" || event.type === "submit" || (event.type === "focus" && event.focused))) {
         away = false;
@@ -380,6 +444,31 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     return { x: g.x + (a.x + 0.5) * g.cell.w, y: g.y + (a.y + 1) * g.cell.h };
   }
 
+  // With no view mounted the window is still drawn while frames come when asked for (the transcript
+  // view); once none comes for UNMOUNTED_MS it is gone (the screen was handed away).
+  function watchFrames() {
+    const since = now();
+    askFrame?.();
+    unmountCancel?.();
+    unmountCancel = schedule(
+      guard(() => {
+        unmountCancel = null;
+        if (mounts) return;
+        if (framedAt >= since) return watchFrames();
+        unmounted = true;
+        reconcile();
+      }),
+      UNMOUNTED_MS,
+    );
+  }
+
+  // the session continued after ctrl+z
+  function continued() {
+    if (!suspended) return;
+    suspended = false;
+    guardedReconcile();
+  }
+
   function setLedges({ ledges: list, keepOut = [], scrolled, prompt, floor }) {
     ledges = { ledges: list, keepOut, ...(prompt ? { prompt } : {}), ...(num(floor) && floor > 0 ? { floor } : {}) };
     // a scroll happens once: the ledges go again without it, so a reconnect doesn't repeat it
@@ -390,9 +479,50 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
   const runtime = {
     // what the view knows about the terminal: { columns, rows, renderer, reducedMotion, cell }
     setScreen: guard((s) => {
+      const was = screen;
       screen = { ...screen, ...s };
+      // the terminal changed size: so did its window, which Hyprland doesn't say
+      if (was.columns !== screen.columns || was.rows !== screen.rows || was.cell?.w !== screen.cell?.w || was.cell?.h !== screen.cell?.h) hypr?.refresh?.();
       sendWindow();
       sendHello();
+    }),
+    // a view drawing this session's screen mounted: -> its unmount. With none for UNMOUNTED_MS the
+    // window is no room, until one mounts again.
+    mount: guard(() => {
+      mounts++;
+      unmountCancel?.();
+      unmountCancel = null;
+      if (unmounted) {
+        unmounted = false;
+        reconcile();
+      }
+      let done = false;
+      return guard(() => {
+        if (done) return;
+        done = true;
+        if (--mounts > 0) return;
+        watchFrames();
+      });
+    }, () => {}),
+    // the renderer drew a frame: a window that was gone is drawn again
+    framed: guard(() => {
+      framedAt = now();
+      if (unmounted && !mounts) {
+        unmounted = false;
+        reconcile();
+        watchFrames();
+      }
+    }),
+    // how to ask the renderer for a frame (screen-view.js)
+    wantFrames: guard((fn) => {
+      askFrame = typeof fn === "function" ? fn : null;
+    }),
+    // the session is about to stop (ctrl+z): out of every room at once, back when it continues
+    suspend: guard(() => {
+      if (suspended) return;
+      suspended = true;
+      closeLink();
+      signals.once?.("SIGCONT", continued);
     }),
     // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up;
     // prompt: { col } where the prompt's cursor is; floor: the first row under the frame, in the
@@ -409,6 +539,13 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
     },
     // this window's text grid on the desktop, or null
     grid: () => win?.grid ?? null,
+    // a background session's attached terminal: { on: whether one is attached, kitty: whether it
+    // shows kitty graphics, generation: which attach }; null for a session in its own terminal
+    attached: () => {
+      if (!attach) return null;
+      const on = attach.attached();
+      return { on, kitty: on && Boolean(attach.kitty?.()), generation: attach.generation?.() ?? 0 };
+    },
     subscribe(fn) {
       subs.add(fn);
       return () => subs.delete(fn);

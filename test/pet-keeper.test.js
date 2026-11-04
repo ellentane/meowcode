@@ -133,11 +133,11 @@ async function view(k, id) {
 }
 
 // a view of one window: hello, its window, its ledges and its focus
-async function windowView(k, id, client, { ledges = [], focused = false, address = client.address, grid = gridOf(client, 1, LAYOUT), shown = true, reducedMotion = false } = {}) {
+async function windowView(k, id, client, { ledges = [], focused = false, address = client.address, grid = gridOf(client, 1, LAYOUT), shown = true, reducedMotion = false, frame } = {}) {
   const v = await view(k, id);
   v.hello = { ...v.hello, reducedMotion };
   v.send(v.hello);
-  v.send({ type: "window", rect: { at: client.at, size: client.size }, grid, address, workspace: client.workspace.id, shown });
+  v.send({ type: "window", rect: { at: client.at, size: client.size }, grid, address, workspace: client.workspace.id, shown, ...(frame ? { frame } : {}) });
   v.send({ type: "ledges", ledges, keepOut: [] });
   v.send({ type: "focus", focused });
   await v.synced();
@@ -200,6 +200,27 @@ suite("the keeper", () => {
     clock.advance(1000);
     await until(() => b.last("cat").x > cat.x);
     expect(b.last("cat").room).toBe("b");
+  });
+
+  test("walks across into the neighbour window over the margins round the text (kitty's window_margin_width)", async () => {
+    const clock = fakeTime();
+    // 4 columns fewer: 20 px of margin each side, the text 59 px apart while the windows touch
+    const narrow = { ...LAYOUT, columns: 122 };
+    const [ga, gb] = [gridOf(winA, 1, narrow), gridOf(winB, 1, narrow)];
+    expect(gb.x - (ga.x + 122 * CELL.w)).toBeGreaterThan(40);
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+    const k = await keeperOn({ ...clock, step: runner, from: { room: "a", x: ga.x + 1060, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true, grid: ga, frame: frameOf(winA) });
+    const b = await windowView(k, "b", winB, { grid: gb, frame: frameOf(winB) });
+    clock.advance(6000);
+    await until(() => a.last("cat")?.room === "b");
+    expect(a.last("trace")).toMatchObject({ room: "a", side: "right" });
+    await b.flushed();
+    // the crossing step is drawn where it left A; the next is over the margin, half on B's text
+    const [left, inB] = b.all("cat").filter((c) => c.room === "b");
+    expect(left.x + 32).toBeGreaterThanOrEqual(ga.x + 122 * CELL.w - 1);
+    expect(inB.x + 32).toBeGreaterThan(gb.x);
+    expect(inB.x).toBeLessThan(gb.x);
   });
 
   test("Final review M4: walking across, the dust stays where it is on the desktop and the yarn stays behind", async () => {
@@ -369,10 +390,13 @@ suite("the keeper", () => {
     clock.advance(1000); // B can walk to A: no door
     await b.flushed();
     expect(b.last("cat").room).toBe("a");
-    // A's workspace is no longer shown
+    // A's workspace is no longer shown: the cat waits there until B has been focused for the door's wait
     a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: false });
     await a.synced();
     clock.advance(100);
+    await b.flushed();
+    expect(b.last("cat").room).toBe("a");
+    clock.advance(2400);
     await until(() => b.last("cat")?.room === "b");
     expect(b.last("trace")).toMatchObject({ room: "a", title: "b-title" });
     // A is shown again and focused; B's view goes away
@@ -387,6 +411,124 @@ suite("the keeper", () => {
     clock.advance(100);
     await until(() => a.last("cat")?.room === "a");
     expect(a.last("cat").x).toBe(gridA.x + 1260 - 64); // in by its right side, nearest B
+  });
+
+  test("a cat whose window's workspace is hidden waits there, and is where it was when it is shown again", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { focused: true });
+    const b = await windowView(k, "b", winB);
+    clock.advance(100);
+    await until(() => a.last("cat"));
+    const before = a.last("cat");
+    // another workspace, a window that isn't Meowcode focused: nothing calls the cat
+    a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: false });
+    await focus(a, false);
+    clock.advance(10_000);
+    await b.flushed();
+    expect(b.last("cat").room).toBe("a");
+    // a window where A was, on the workspace now shown, must not draw it: the cat is marked away
+    expect(b.last("cat").away).toBe(true);
+    expect(b.all("trace")).toEqual([]);
+    a.send({ type: "window", rect: { at: winA.at, size: winA.size }, grid: gridA, address: winA.address, workspace: 1, shown: true });
+    await focus(a, true);
+    clock.advance(1000);
+    await a.flushed();
+    expect(a.last("cat")).toMatchObject({ room: "a", x: before.x, y: before.y });
+    expect(a.last("cat").away).toBeUndefined();
+    expect(a.all("trace")).toEqual([]);
+  });
+
+  test("a keeper taking over waits for the cat's hidden window rather than sending it elsewhere", async () => {
+    const clock = fakeTime();
+    const k = await keeperOn({ ...clock, step: faller, from: { room: "a", x: 600, y: FLOOR } });
+    const a = await windowView(k, "a", winA, { shown: false });
+    const b = await windowView(k, "b", winB, { focused: true });
+    clock.advance(2000);
+    await b.flushed();
+    expect(b.all("trace")).toEqual([]);
+    expect(b.last("cat")?.room ?? "a").toBe("a");
+    clock.advance(1500); // B has been focused for the door's wait
+    await until(() => b.last("cat")?.room === "b");
+    expect(a.sock.destroyed).toBe(false);
+  });
+
+  test("with the real brain: drops into the waiting window below, then climbs back up when the one above waits", async () => {
+    const clock = fakeTime();
+    const layout = { columns: 120, rows: 29, cell: CELL };
+    const top = { ...winA, address: "0xtop", at: [0, 0], size: [1260, 620] };
+    const low = { ...winA, address: "0xlow", at: [0, 630], size: [1260, 620] };
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+    const [gt, gl] = [gridOf(top, 1, layout), gridOf(low, 1, layout)];
+    const k = await keeperOn({ ...clock, from: { room: "t", x: gt.x + 300, y: gt.y + 29 * CELL.h } });
+    const t = await windowView(k, "t", top, { focused: true, grid: gt, frame: frameOf(top) });
+    const b = await windowView(k, "b", low, { grid: gl, frame: frameOf(low) });
+    b.send({ type: "waiting", waiting: true });
+    await b.synced();
+    const until = async (room, seconds) => {
+      for (let i = 0; i < seconds * 10 && t.last("cat")?.room !== room; i++) {
+        clock.advance(100);
+        await sleep(1);
+      }
+      await t.flushed();
+      return t.last("cat")?.room;
+    };
+    expect(await until("b", 30)).toBe("b");
+    expect(t.last("trace")).toMatchObject({ room: "t", side: "down" });
+    // it came in falling through the low window's top, and is down on its floor
+    for (let i = 0; i < 30; i++) clock.advance(100);
+    await t.flushed();
+    expect(t.last("cat").y).toBe(gl.y + 29 * CELL.h);
+    // you look at the low window; the top one waits for you: up it goes, clawing a side
+    b.send({ type: "waiting", waiting: false });
+    await focus(t, false);
+    await focus(b, true);
+    t.send({ type: "waiting", waiting: true });
+    await t.synced();
+    const seen = t.all("cat").length;
+    expect(await until("t", 40)).toBe("t");
+    expect(t.last("trace")).toMatchObject({ room: "b", side: "up" });
+    expect(t.all("cat").slice(seen).some((c) => /^wall[EW][12]$/.test(c.name))).toBe(true);
+    // you come to the top window: it pulls itself up onto the floor and stays
+    t.send({ type: "waiting", waiting: false });
+    await focus(b, false);
+    await focus(t, true);
+    for (let i = 0; i < 30; i++) clock.advance(100);
+    await t.flushed();
+    expect(t.last("cat")).toMatchObject({ room: "t", y: gt.y + 29 * CELL.h });
+  });
+
+  // Review of the climbing branch: the same window below, another tab, so the same world
+  test("drops into the tab the window below shows now, not the one it showed before", async () => {
+    const clock = fakeTime();
+    const layout = { columns: 120, rows: 29, cell: CELL };
+    const top = { ...winA, address: "0xtop", at: [0, 0], size: [1260, 620] };
+    const low = { ...winA, address: "0xlow", at: [0, 630], size: [1260, 620] };
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+    const [gt, gl] = [gridOf(top, 1, layout), gridOf(low, 1, layout)];
+    let go = false;
+    const dropper = (state, dt) => {
+      const s = { ...state, body: stepBody(state.body, dt, state.world, { drop: go }) };
+      return { state: s, behavior: "visit", render: drawn(s) };
+    };
+    const k = await keeperOn({ ...clock, step: dropper, from: { room: "t", x: gt.x + 300, y: gt.y + 29 * CELL.h } });
+    const t = await windowView(k, "t", top, { focused: true, grid: gt, frame: frameOf(top) });
+    const b1 = await windowView(k, "b1", low, { grid: gl, frame: frameOf(low) });
+    const b2 = await windowView(k, "b2", low, { grid: gl, frame: frameOf(low) });
+    await focus(b1, true);
+    await focus(b1, false);
+    clock.advance(500);
+    await t.flushed();
+    expect(t.last("cat")).toMatchObject({ room: "t" });
+    // the window below shows its other tab
+    await focus(b2, true);
+    await focus(b2, false);
+    clock.advance(500);
+    go = true;
+    for (let i = 0; i < 30; i++) clock.advance(100);
+    await t.flushed();
+    expect(t.all("cat").some((c) => c.room === "b1")).toBe(false);
+    expect(t.last("cat")).toMatchObject({ room: "b2", y: gl.y + 29 * CELL.h });
   });
 
   test("rides a ledge up when the frame scrolls", async () => {
