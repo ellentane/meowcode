@@ -72,10 +72,11 @@ const RUN_IMPL_RE = (newMessages, abort, isMain, model, turnEffort) =>
 const ENDED_RE = (isMain) => new RegExp(`if \\(${escapeRe(isMain)} && (\\w+)\\.getState\\(\\)\\.endedByModel\\)`);
 const NOTE_MARK = "// meowcode: self-routing: the level this turn runs at";
 
-// the footer: the label function (by its text), the label, the waits flag and the waiting form,
-// and the notice built from them (it shows the waiting form, past the effect that re-posts it)
-const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, \w+ = false, \w+ = false\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  return `\$\{\w+ \? "effort:" : (\w+)\(\2\)\} \$\{\2\}/m;
-const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let (\\w+) = ${escapeRe(fn)}\\((\\w+), (\\w+), (\\w+)\\);\\n\\1let (\\w+) = [^\\n]*;\\n\\1let (\\w+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\6\\);\\n`, "m");
+// the footer: the label function (by its text: level, ultracode, prefix, waits, the level shown),
+// the label, the waits flag and the waiting form (both with the level shown), and the notice built
+// from them (it shows the waiting form, past the effect that re-posts it)
+const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, (\w+) = false, \w+ = false, \w+ = \2\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  let \w+ = \3 \? "effort:" : (\w+)\(\2\);\n/m;
+const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let (\\w+) = ${escapeRe(fn)}\\((\\w+), (\\w+), (\\w+), false, (\\w+)\\);\\n\\1let (\\w+) = [^\\n]*;\\n\\1let (\\w+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\7, \\6\\);\\n`, "m");
 const NOTICE_SPAN = 3000; // from the labels past the effect that re-posts the waiting form
 const NOTICE_RE = (shown, msg) => new RegExp(`kind: "feedback",\\n( *)text: ${escapeRe(shown)} \\?\\? ${escapeRe(msg)},\\n *priority: "high",\\n *timeoutMs: 1e4\\n`);
 
@@ -133,11 +134,11 @@ ${m}`);
 
     // the footer
     const fn = LABEL_FN_RE.exec(text);
-    if (!fn) throw new AnchorMissing(`${file}: the effort label function (level, ultracode, screenReader, waits: \`\${prefix ? "effort:" : icon(level)} \${level}...\`)`);
-    const [, labelFn, , iconFn] = fn;
+    if (!fn) throw new AnchorMissing(`${file}: the effort label function (level, ultracode, screenReader, waits, shownLevel = level: let head = prefix ? "effort:" : icon(level))`);
+    const [, labelFn, , , iconFn] = fn;
     const call = LABEL_CALL_RE(labelFn).exec(text);
-    if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader); let waits = ...; let shown = ${labelFn}(level, ultracode, screenReader, waits))`);
-    const [, ci, msg, level, , prefix, , shown] = call;
+    if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader, false, shownLevel); let waits = ...; let shown = ${labelFn}(level, ultracode, screenReader, waits, shownLevel))`);
+    const [, ci, msg, level, , prefix, , , shown] = call;
     const notice = NOTICE_RE(shown, msg).exec(text.slice(call.index, call.index + NOTICE_SPAN));
     if (!notice) throw new AnchorMissing(`${file}: the effort notice's notification (text: ${shown} ?? ${msg}, timeoutMs: 1e4)`);
     text = text.replace(call[0], () => `${call[0]}${ci}${MARK}: the routed level beside the user's while it is in force, folded into the text the
@@ -153,7 +154,7 @@ ${ci}${shown} = routedEffortLabel(${shown}, ${level}, meowRoutedEffort, ${prefix
 }
 
 // ---- the engine -------------------------------------------------------------------------------
-const engineFile = (tree) => fileWith(tree, "includes(PER_TURN_TIMING_BETA) ? formatLocalDateTime(", "meowcode-engine.js");
+const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
 const engineImport = (file) => `import { mainTurnEffort } from "${specifier(file, "meow-route.js")}";`;
 // patch 54's own turn effort, and the foreground main-session test, in the request builder
 const OWN_RE = /^( *)let meowOwnEffort = (\w+) === undefined \? undefined : ownTurnEffort\((\w+)\.agentId\);/m;

@@ -24,8 +24,9 @@ const sessionImport = (file) => `import { beginRouteTurn, endRouteTurn } from "$
 const RUN_START = "\n  run = async (";
 const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), /;
 const OVERRIDE_RE = /^( *)this\._turnModelOverride = /m;
-// the turn's end: `if (didStartTurn) { markTurnDone(); }`, then the guard is released
-const DONE_RE = /^( *)if \((\w+)\) \{\n *(\w+)\(\);\n *\}\n *let (\w+) = false;\n *let \w+ = \4 \|\| this\.guard\.end\(/m;
+// the turn's end: `if (didStartTurn) { markTurnDone(); }`, then the detached-turn test (and the
+// block that force-ends a detached turn), then the guard is released
+const DONE_RE = /^( *)if \((\w+)\) \{\n *(\w+)\(\);\n *\}\n *let (\w+) = [^\n]*;\n(?:[^\n]*\n){0,12}? *let \w+ = \4 \|\| this\.guard\.end\(/m;
 
 function runRange(text, file) {
   const at = text.indexOf(RUN_START);
@@ -170,7 +171,7 @@ export default {
     if (mark < 0 || begin < 0 || call < 0 || ov < 0 || call > ov || !/^\s*beginRouteTurn\(\);/.test(run.slice(begin + `if (${isMain}) {\n`.length))) throw new AnchorMissing(`${file}: run does not start the turn's log line as the turn starts`);
     if (reset < 0 || reset > begin) throw new AnchorMissing(`${file}: the turn's log starts before patch 62's reset`);
     // right after `if (started) { markTurnDone(); }`, before the guard is released
-    const logged = new RegExp(`^ *if \\((\\w+)\\) \\{\\n *\\w+\\(\\);\\n *\\}\\n *if \\(${escapeRe(isMain)} && \\1\\) \\{\\n *endRouteTurn\\(\\); [^\\n]*\\n *\\}\\n *let (\\w+) = false;\\n *let \\w+ = \\2 \\|\\| this\\.guard\\.end\\(`, "m");
+    const logged = new RegExp(`^ *if \\((\\w+)\\) \\{\\n *\\w+\\(\\);\\n *\\}\\n *if \\(${escapeRe(isMain)} && \\1\\) \\{\\n *endRouteTurn\\(\\); [^\\n]*\\n *\\}\\n *let (\\w+) = [^\\n]*;\\n(?:[^\\n]*\\n){0,12}? *let \\w+ = \\2 \\|\\| this\\.guard\\.end\\(`, "m");
     if (!logged.test(run)) throw new AnchorMissing(`${file}: run does not log the turn where it is marked done`);
 
     const ufile = usageFile(tree);

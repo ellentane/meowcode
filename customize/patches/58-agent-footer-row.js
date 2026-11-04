@@ -20,7 +20,7 @@ const TASK_RE = /^ *let \{\n *task(?:: (\w+))?,\n/m;
 // the description box: its box and text components, dim and bold flags
 const DESC_RE = /^( *)let (\w+);\n *if \([^\n]*\) \{\n *\2 = jsx\((\w+), \{\n *flexGrow: 1,\n *width: 0,\n *paddingLeft: 2,\n *children: jsx\((\w+), \{\n *dimColor: (\w+),\n *bold: (\w+),/m;
 const LET_RE = /^( *)let taskRowElement;\n/m;
-const CACHE_RE = /let \$ = c\((\d+)\);/;
+const CACHE_RE = /let \$ = ([\w$]+)\((\d+)\);/; // the compiler's memo cache hook, imported as c, c2, ...
 const GUARD_RE = /^( *)if \(([^\n]*)\) \{\n( *)taskRowElement = jsxs\(/m;
 const ROW_RE = /^( *)taskRowElement = jsxs\(\w+, \{\n( *)onClick: \w+,\n *onMouseEnter: \w+,\n *onMouseLeave: \w+,\n *children: \[(\w+), (\w+), (\w+), (\w+)\]\n/m;
 const ROW_CHILDREN = /children: \[(\w+), (\w+), meowFooterModelBox, (\w+), (\w+)\]/;
@@ -53,7 +53,7 @@ export default {
       const [, , descVar, boxC, textC] = desc;
       const [, , , c1, c2, c3, c4] = row;
       const di = declare[1];
-      const slot = Number(cache[1]); // the first free slot; the cache grows by one
+      const slot = Number(cache[2]); // the first free slot; the cache grows by one
       if (c3 !== descVar) throw new AnchorMissing(`${fn.file}: ${fn.name}: the description box is not the row's third child`);
       const si = summary[1];
       body = body
@@ -77,7 +77,7 @@ ${bi}    })
 ${bi}  });
 ${bi}}
 ${bi}taskRowElement = jsxs(`)
-        .replace(CACHE_RE, `let $ = c(${slot + 1});`)
+        .replace(CACHE_RE, `let $ = ${cache[1]}(${slot + 1});`)
         .replace(ROW_RE, (m) => m.replace(`children: [${c1}, ${c2}, ${c3}, ${c4}]`, `children: [${c1}, ${c2}, meowFooterModelBox, ${c3}, ${c4}]`));
       tree.write(fn.file, text.slice(0, fn.start) + body + text.slice(fn.end));
     }
@@ -91,10 +91,10 @@ ${bi}taskRowElement = jsxs(`)
     if (!/summaryText = (\w+)\.type === "local_agent" \? collapseWhitespace\(\1\.description\) \|\|/.test(body)) throw new AnchorMissing(`${fn.file}: a local agent's row does not show the description`);
     if (!/footerModelEffort\(\{ model: (\w+)\.model, effort: \1\.effort, displayName: \1\.model \? getModelName\(\1\.model\)/.test(body)) throw new AnchorMissing(`${fn.file}: the footer segment is not built from the task's model and effort`);
     if (!ROW_CHILDREN.test(body)) throw new AnchorMissing(`${fn.file}: the model box is not between the agent type and the description`);
-    const size = /let \$ = c\((\d+)\);/.exec(body);
+    const size = CACHE_RE.exec(body);
     const stored = /\|\| \$\[(\d+)\] !== meowFooterText\) \{\n *\/\/ [^\n]*\n *\$\[\1\] = meowFooterText;/.exec(body);
     if (!stored) throw new AnchorMissing(`${fn.file}: the memo guard does not compare and store the footer text`);
-    if (!size || Number(size[1]) !== Number(stored[1]) + 1) throw new AnchorMissing(`${fn.file}: the cache is not one slot larger than the footer text's slot`);
+    if (!size || Number(size[2]) !== Number(stored[1]) + 1) throw new AnchorMissing(`${fn.file}: the cache is not one slot larger than the footer text's slot`);
     if (body.indexOf("let meowFooterText") > body.indexOf(stored[0])) throw new AnchorMissing(`${fn.file}: the footer text is computed after the guard`);
     if (!/meowFooterModelBox = jsx\(\w+, \{\n *flexShrink: 0,[^]*?dimColor: true,/.test(body)) throw new AnchorMissing(`${fn.file}: the model box shrinks or is not dim`);
     if (!text.includes(importOf(fn.file))) throw new AnchorMissing(`${fn.file}: missing the footer import`);

@@ -19,9 +19,10 @@
 //     retries; for an agent whose marker carried its effort, the retry sends that effort
 //     top-level instead (spec: Error handling), not the parent's.
 // Anchored on the per-turn effort expression, the request's effort resolution, the rejection
-// retry, the fork's effort plumbing patch 52 wrote and the agent id, each matched inside its own
-// function; every local the inserted code uses is captured there, and module-level names are
-// checked to be bound at module level.
+// retry, the per-message effort beta (the one whose absence strips every marker on a retry), the
+// fork's effort plumbing patch 52 wrote and the agent id, each matched inside its own function;
+// every local the inserted code uses is captured there, and module-level names are checked to be
+// bound at module level.
 import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: a fork's own effort";
@@ -38,13 +39,19 @@ const ID_RE = /^( *)let (\w+) = generateAnonId\(\);\n( *)let \w+ = (\w+)\.agentI
 const TOOL_NAMES = ["stepEffortLevel", "getModelEffortLevel", "resolveSessionEffort", "setOwnTurnEffort"];
 
 // engine: all matched inside the request builder (the function holding the per-turn effort)
-const PER_TURN_RE = /^( *)let (\w+) = typeof (\w+) === "string" && !\((\w+)\.type === "disabled" && \4\.mechanical === true\) \? (\w+) : undefined;\n( *)let \w+ = (\w+)\.includes\(PER_TURN_TIMING_BETA\) \? formatLocalDateTime\(/m;
-// `carriedEffort` is a shorthand key there, so it names the binding unless renamed (`carriedEffort: x`)
-const RESOLVE_RE = (resolved) => new RegExp(`let ${escapeRe(resolved)} = (\\w+)\\(\\(\\) => resolveEffortLevel\\((\\w+), (\\w+)\\.effortValue, \\{\\n *turnEffort: \\3\\.turnEffort,\\n *hookEffortValue: \\3\\.hookEffortValue,\\n *carriedEffort(?:: (\\w+))?\\n *\\}\\)\\);\\n`);
+// (the betas list is the one the per-turn timestamp is gated on, a line or two below)
+const PER_TURN_RE = /^( *)let (\w+) = typeof (\w+) === "string" && !\((\w+)\.type === "disabled" && \4\.mechanical === true\) \? (\w+) : undefined;\n(?:[^\n]*\n)??( *)let \w+ = (\w+)\.includes\(\w+\) \? formatLocalDateTime\(new Date\(\), getSessionTimeZone\(\)\)/m;
+// `carriedEffort` is a shorthand key there, so it names the binding unless renamed (`carriedEffort: x`);
+// the resolved level is then capped by the model's ceiling for the query source
+// (`let resolvedEffort = cap(level, ceiling());`), a line or two below
+const RESOLVE_RE = (resolved) => new RegExp(`let (\\w+) = (\\w+)\\(\\(\\) => resolveEffortLevel\\((\\w+), (\\w+)\\.effortValue, \\{\\n *turnEffort: \\4\\.turnEffort,\\n *hookEffortValue: \\4\\.hookEffortValue,\\n *carriedEffort(?:: (\\w+))?\\n *\\}\\)\\);\\n(?:[^\\n]*\\n){0,3}? *let ${escapeRe(resolved)} = ([\\w$]+)\\(\\1, ([^\\n]*)\\);\\n`);
 const BODY_MODEL_RE = (options) => new RegExp(`^ *let (\\w+) = \\w+ \\?\\? ${escapeRe(options)}\\.model;\\n`, "m"); // `let bodyModel = mintModel ?? modelOptions.model;`
 // the per-message rejection: markers stripped (or the whole fallback body), then a retry
 const RETRY_RE = /^( *)(\w+) = (\w+)\((\w+) \? (\w+)\(\) : stripOutputConfig\(\2\), "error_recovery"\);\n( *)\5 = null;\n/m;
-const ENGINE_NAMES = ["resolveEffortLevel", "supportsEffort", "normalizeEffortLevel", "supportsPerTurnEffort", "resolveModelIdentity", "PER_MESSAGE_EFFORT_BETA", "ownTurnEffort"];
+// the per-message effort beta: the one whose absence strips every output_config on a retry
+// (`!betas.includes(PER_MESSAGE_EFFORT_BETA) ? stripOutputConfig(...) : !betas.includes(PER_TURN_TIMING_BETA) ? stripEmptyOutputConfig(...)`)
+const BETA_RE = /!(\w+)\.includes\((\w+)\) \? stripOutputConfig\(\w+\) : !\1\.includes\(\w+\) \? stripEmptyOutputConfig\(/;
+const ENGINE_NAMES = ["resolveEffortLevel", "supportsEffort", "normalizeEffortLevel", "supportsPerTurnEffort", "resolveModelIdentity", "ownTurnEffort"];
 
 // module-level names (imports, classes, functions) only; every local is captured
 const moduleBound = (text, name) =>
@@ -59,7 +66,7 @@ function enclosing(text, at, file, what) {
 }
 
 const toolFile = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
-const engineFile = (tree) => fileWith(tree, "includes(PER_TURN_TIMING_BETA) ? formatLocalDateTime(", "meowcode-engine.js");
+const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
 const toolImport = (file) => `import { setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
 const engineImport = (file) => `import { ownTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
 
@@ -111,12 +118,15 @@ function patchEngine(tree) {
     const pt = body.match(PER_TURN_RE);
     const [, i, perTurn, resolvedEffort, , normalized, , betas] = pt;
     const res = body.match(RESOLVE_RE(resolvedEffort));
-    if (!res) throw new AnchorMissing(`${file}: the request's effort resolution (resolveEffortLevel(..., effortValue, { turnEffort, hookEffortValue, carriedEffort }))`);
-    const [, wrap, model, options, carried = "carriedEffort"] = res;
+    if (!res) throw new AnchorMissing(`${file}: the request's effort resolution (resolveEffortLevel(..., effortValue, { turnEffort, hookEffortValue, carriedEffort }), then capped)`);
+    const [, , wrap, model, options, carried = "carriedEffort", cap, ceiling] = res;
     const bm = body.match(BODY_MODEL_RE(options));
     if (!bm) throw new AnchorMissing(`${file}: the request's body model (let bodyModel = ... ?? ${options}.model)`);
     const bodyModel = bm[1];
     if (!RETRY_RE.test(body)) throw new AnchorMissing(`${file}: the per-message rejection retry (stripOutputConfig, "error_recovery")`);
+    const beta = body.match(BETA_RE);
+    if (!beta) throw new AnchorMissing(`${file}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
+    const perMessageBeta = beta[2];
     const block = `${i}${MARK_REQ} (meow-turn-effort.js): it goes in the per-message marker, so the top-level effort
 ${i}// (and the cached prefix) stay; without per-message effort it goes top-level
 ${i}let meowOwnEffort = ${perTurn} === undefined ? undefined : ownTurnEffort(${options}.agentId);
@@ -124,14 +134,14 @@ ${i}let meowOwnResolved;
 ${i}let meowOwnLevel;
 ${i}let meowOwnMarked = false;
 ${i}if (meowOwnEffort !== undefined) {
-${i}  meowOwnResolved = ${wrap}(() => resolveEffortLevel(${model}, ${options}.effortValue, {
+${i}  meowOwnResolved = ${cap}(${wrap}(() => resolveEffortLevel(${model}, ${options}.effortValue, {
 ${i}    turnEffort: meowOwnEffort,
 ${i}    hookEffortValue: ${options}.hookEffortValue,
 ${i}    carriedEffort: ${carried}
-${i}  }));
+${i}  })), ${ceiling});
 ${i}  meowOwnLevel = ${wrap}(() => supportsEffort(${model}) && meowOwnResolved !== undefined ? normalizeEffortLevel(meowOwnResolved) : undefined);
 ${i}  if (meowOwnLevel !== undefined && meowOwnLevel !== ${perTurn}) {
-${i}    if (${betas}.includes(PER_MESSAGE_EFFORT_BETA) && supportsPerTurnEffort(${bodyModel}, resolveModelIdentity(${bodyModel}))) {
+${i}    if (${betas}.includes(${perMessageBeta}) && supportsPerTurnEffort(${bodyModel}, resolveModelIdentity(${bodyModel}))) {
 ${i}      ${perTurn} = meowOwnLevel;
 ${i}      meowOwnMarked = true;
 ${i}    } else {
@@ -182,6 +192,8 @@ export default {
     const use = etext.indexOf("\n    perTurnEffort,\n", at);
     if (set < 0 || set > at || use < 0) throw new AnchorMissing(`${engine}: the own turn effort is not between the per-turn effort and its use`);
     if (etext.indexOf("if (meowOwnMarked) {") < at) throw new AnchorMissing(`${engine}: the rejection retry does not see the own turn effort`);
-    for (const name of ENGINE_NAMES) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);
+    const beta = etext.match(BETA_RE);
+    if (!beta) throw new AnchorMissing(`${engine}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
+    for (const name of [...ENGINE_NAMES, beta[2]]) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);
   },
 };
