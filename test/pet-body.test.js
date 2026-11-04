@@ -264,4 +264,12 @@ suite("on the way through, after the review", () => {
     const b = stepBody({ x: 0, y: 300, vx: 0, vy: 0, facing: "left", grounded: false, through: "up", climb: "left" }, 0.1, world, {});
     expect(b.y).toBeCloseTo(300 - 11, 5);
   });
+  test("3: put down on the floor or a ledge by a world change, it is no longer on its way through", () => {
+    const down = clampIntoWorld({ x: 100, y: 450, vx: 0, vy: 300, facing: "left", grounded: false, through: "down" }, room);
+    expect(down).toMatchObject({ grounded: true, y: 400 });
+    expect(down.through).toBeUndefined();
+    const climbing = clampIntoWorld({ x: 0, y: 450, vx: 0, vy: -110, facing: "left", grounded: false, through: "up", climb: "left" }, room);
+    expect(climbing.through).toBeUndefined();
+    expect(climbing.climb).toBeUndefined();
+  });
 });

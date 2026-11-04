@@ -51,6 +51,12 @@ export function rng(seed) {
   };
 }
 
+// the body without its way through a floor or a top (a trip that was cut short)
+function offTheWay(body) {
+  const { through, climb, ...rest } = body;
+  return rest;
+}
+
 const groundY = (world, x) => platformBelow(world, x, 0)?.y ?? Math.max(CAT_H, world.height);
 
 export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
@@ -257,9 +263,10 @@ function tick(s, dt, senses, moments, random) {
   s.inner = elapse(s.inner, dt, { asleep: s.behavior.name === "sleep", active: snap.status === "working" });
 
   if (s.held) {
-    // hanging from the pointer by the scruff: its middle under the pointer, the pointer on its face row
+    // hanging from the pointer by the scruff: its middle under the pointer, the pointer on its face
+    // row; picked up, it is no longer on its way through a floor or a top
     const x = s.held.x - MID;
-    s.body = clampIntoWorld({ ...s.body, x, y: s.held.y + UY, vx: 0, vy: 0, grounded: false }, s.world);
+    s.body = clampIntoWorld({ ...offTheWay(s.body), x, y: s.held.y + UY, vx: 0, vy: 0, grounded: false }, s.world);
     s.body.grounded = false;
     s.gait = newGait();
     s.stride = null;
@@ -355,7 +362,7 @@ export function step(state, dt, senses, random) {
     s.inner = elapse(s.inner, dt, { asleep: true, active: false });
     s.t += dt;
     s.clock += dt * 1000;
-    s.body = clampIntoWorld({ ...s.body, vx: 0, vy: 0 }, s.world);
+    s.body = clampIntoWorld({ ...offTheWay(s.body), vx: 0, vy: 0 }, s.world); // any climb or drop is long over
     s.effects = [];
     s.gait = newGait();
     s.stride = null;

@@ -63,11 +63,8 @@ export function clampIntoWorld(body, world) {
     if (b.vy < 0) b.vy = 0;
   }
   if (underFloor) return b;
-  if (b.y >= floorY(world)) {
-    b.y = floorY(world);
-    b.grounded = true;
-    b.vy = 0;
-  } else if (b.grounded && platformBelow(world, b.x, b.y)?.y !== b.y) b.grounded = false;
+  if (b.y >= floorY(world)) land(b, floorY(world));
+  else if (b.grounded && platformBelow(world, b.x, b.y)?.y !== b.y) b.grounded = false;
   return b;
 }
 

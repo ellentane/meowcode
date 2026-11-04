@@ -163,6 +163,36 @@ suite("the brain", () => {
       expect(frames.every((f) => f.render.y === 400)).toBe(true);
     }
   });
+  // Review of the climbing branch: a climb is never left hanging
+  const climbing = () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 300 }, down: null } };
+    const random = rng(1);
+    let s = createBrain({ inner: newInner(0), world, seed: 1, now: 0 });
+    const senses = (moments = []) => ({ snapshot: SNAP, moments, mode: "adaptive", reducedMotion: false });
+    s = step(s, 0.1, senses(wants("up")[0] ? [wants("up")[0].moment] : []), random).state;
+    for (let i = 0; i < 400 && !(s.body.climb && s.body.y < 300); i++) s = step(s, 0.1, senses(), random).state;
+    expect(s.body.climb).toBe("left");
+    // the window above stopped waiting: nothing pulls it up any more
+    s = step(s, 0.1, senses([{ type: "house", waitingElsewhere: null, focusedElsewhere: null }]), random).state;
+    return { s, random, senses, world };
+  };
+  test("1: back after more than a minute away mid-climb, it isn't left clinging to the side", () => {
+    let { s, random, senses } = climbing();
+    s = step(s, 61, senses(), random).state;
+    for (let i = 0; i < 50 && !s.body.grounded; i++) s = step(s, 0.1, senses(), random).state;
+    expect(s.body).toMatchObject({ grounded: true, y: 400 });
+    expect(s.body.climb).toBeUndefined();
+    expect(s.body.through).toBeUndefined();
+  });
+  test("2: picked up mid-climb and let go, it falls like any cat", () => {
+    let { s, random, senses } = climbing();
+    s = step(s, 0.1, senses([{ type: "interact", action: "hold", x: 300, y: 200 }]), random).state;
+    expect(s.body.climb).toBeUndefined();
+    expect(s.body.through).toBeUndefined();
+    s = step(s, 0.1, senses([{ type: "interact", action: "drop" }]), random).state;
+    for (let i = 0; i < 50 && !s.body.grounded; i++) s = step(s, 0.1, senses(), random).state;
+    expect(s.body).toMatchObject({ grounded: true, y: 400 });
+  });
   test("entering from the left it walks in from the edge", () => {
     let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: { land: 84 }, right: null } }, seed: 1, now: 0 });
     s = enter(s, { side: "left", y: 84 });
