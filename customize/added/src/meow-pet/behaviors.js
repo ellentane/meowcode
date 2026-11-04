@@ -344,8 +344,9 @@ export const BEHAVIORS = [
     update: (ctx) => {
       const h = ctx.s.house;
       const side = h?.waitingElsewhere?.side ?? h?.focusedElsewhere?.side;
-      if (ctx.body.through) return {}; // on its way through the floor or the top
-      if (!side || ctx.noWalk || over(ctx)) return "done";
+      if (over(ctx)) return "done";
+      if (ctx.body.through && !ctx.body.grounded) return {}; // on its way through the floor or the top
+      if (!side || ctx.noWalk) return "done";
       const run = Boolean(h?.waitingElsewhere?.side) || ctx.inner.bond > 0.5;
       if (side === "left" || side === "right") return { walk: side === "right" ? 1 : -1, run };
       const span = ctx.world.exits?.[side];

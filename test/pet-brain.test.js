@@ -193,6 +193,20 @@ suite("the brain", () => {
     for (let i = 0; i < 50 && !s.body.grounded; i++) s = step(s, 0.1, senses(), random).state;
     expect(s.body).toMatchObject({ grounded: true, y: 400 });
   });
+  test("3: a visit goes on once the cat stands, whatever its way through was", () => {
+    const world = { ...tall, exits: { left: null, right: null, up: { x0: 32, x1: 300 }, down: null } };
+    const random = rng(1);
+    let s = createBrain({ inner: newInner(0), world, seed: 1, now: 0 });
+    s = { ...s, body: { ...s.body, through: "down" } }; // left over from a trip cut short
+    const frames = [];
+    s = step(s, 0.1, { snapshot: SNAP, moments: [wants("up")[0].moment], mode: "adaptive" }, random).state;
+    for (let i = 0; i < 300; i++) {
+      const out = step(s, 0.1, { snapshot: SNAP, moments: [], mode: "adaptive" }, random);
+      s = out.state;
+      frames.push(out.render.name);
+    }
+    expect(frames.some((n) => /^wall/.test(n))).toBe(true);
+  });
   test("entering from the left it walks in from the edge", () => {
     let s = createBrain({ inner: newInner(0), world: { ...floor, exits: { left: { land: 84 }, right: null } }, seed: 1, now: 0 });
     s = enter(s, { side: "left", y: 84 });
