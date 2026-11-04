@@ -498,6 +498,39 @@ suite("the keeper", () => {
     expect(t.last("cat")).toMatchObject({ room: "t", y: gt.y + 29 * CELL.h });
   });
 
+  // Review of the climbing branch: the same window below, another tab, so the same world
+  test("drops into the tab the window below shows now, not the one it showed before", async () => {
+    const clock = fakeTime();
+    const layout = { columns: 120, rows: 29, cell: CELL };
+    const top = { ...winA, address: "0xtop", at: [0, 0], size: [1260, 620] };
+    const low = { ...winA, address: "0xlow", at: [0, 630], size: [1260, 620] };
+    const frameOf = (w) => ({ x0: w.at[0], x1: w.at[0] + w.size[0] - 1, y0: w.at[1], y1: w.at[1] + w.size[1] - 1 });
+    const [gt, gl] = [gridOf(top, 1, layout), gridOf(low, 1, layout)];
+    let go = false;
+    const dropper = (state, dt) => {
+      const s = { ...state, body: stepBody(state.body, dt, state.world, { drop: go }) };
+      return { state: s, behavior: "visit", render: drawn(s) };
+    };
+    const k = await keeperOn({ ...clock, step: dropper, from: { room: "t", x: gt.x + 300, y: gt.y + 29 * CELL.h } });
+    const t = await windowView(k, "t", top, { focused: true, grid: gt, frame: frameOf(top) });
+    const b1 = await windowView(k, "b1", low, { grid: gl, frame: frameOf(low) });
+    const b2 = await windowView(k, "b2", low, { grid: gl, frame: frameOf(low) });
+    await focus(b1, true);
+    await focus(b1, false);
+    clock.advance(500);
+    await t.flushed();
+    expect(t.last("cat")).toMatchObject({ room: "t" });
+    // the window below shows its other tab
+    await focus(b2, true);
+    await focus(b2, false);
+    clock.advance(500);
+    go = true;
+    for (let i = 0; i < 30; i++) clock.advance(100);
+    await t.flushed();
+    expect(t.all("cat").some((c) => c.room === "b1")).toBe(false);
+    expect(t.last("cat")).toMatchObject({ room: "b2", y: gl.y + 29 * CELL.h });
+  });
+
   test("rides a ledge up when the frame scrolls", async () => {
     const clock = fakeTime();
     const y = gridA.y + 30 * CELL.h;

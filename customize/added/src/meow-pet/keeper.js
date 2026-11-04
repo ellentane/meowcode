@@ -140,7 +140,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   let comeTo = null; // the window that asked for the cat (/cat come)
   let moments = [];
   let houseNews = "";
-  let worldKey = "";
+  let worldKey = ""; // the brain's world and the ids of the rooms past its exits, as placed
   let seq = 0;
   let lastCat = null;
   let catKey = "";
@@ -210,7 +210,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   function place({ world, ids }) {
     brain = setWorld(brain, world);
     exitIds = ids;
-    worldKey = JSON.stringify(world);
+    worldKey = JSON.stringify({ world, ids });
   }
 
   const walks = (room) => curMode !== "calm" && !room.view.reducedMotion;
@@ -439,7 +439,8 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     lift = 0;
     exitFoot = brain.body.grounded || exitFoot === null ? brain.body.y + room.top : exitFoot;
     const w = worldFor(all, room, exitFoot);
-    if (JSON.stringify(w.world) !== worldKey) place(w);
+    // another room past an exit, the same world (another tab in the window below): placed again too
+    if (JSON.stringify({ world: w.world, ids: w.ids }) !== worldKey) place(w);
 
     const dt = lastTick === null ? MOVING_MS / 1000 : (t - lastTick) / 1000;
     lastTick = t;
