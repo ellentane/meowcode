@@ -255,3 +255,13 @@ suite("through the floor and the top", () => {
     expect(b.through).toBeUndefined();
   });
 });
+
+// Review of the climbing branch: a way through never outlives the trip
+suite("on the way through, after the review", () => {
+  const room = { width: 560, height: 400, platforms: [{ x0: 0, x1: 559, y: 400 }], props: [] };
+  test("1: a climb goes on at its own pace whatever speed it was left with", () => {
+    const world = { ...room, exits: { up: { x0: 32, x1: 528 } } };
+    const b = stepBody({ x: 0, y: 300, vx: 0, vy: 0, facing: "left", grounded: false, through: "up", climb: "left" }, 0.1, world, {});
+    expect(b.y).toBeCloseTo(300 - 11, 5);
+  });
+});

@@ -124,7 +124,8 @@ export function stepBody(body, dt, world, intent) {
   else if (world.exits?.left && mid(b.x) <= 0) b.exited = "left";
 
   if (b.climb) {
-    // climbing: straight up at its own pace
+    // climbing: straight up at its own pace, whatever speed it was left with
+    b.vy = -CLIMB;
     b.y += b.vy * dt;
     if (b.through !== "up") {
       if (b.y <= floorY(world)) land(b, floorY(world)); // up from the window below, onto the floor
