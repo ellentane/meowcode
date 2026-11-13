@@ -270,7 +270,7 @@ function tick(s, dt, senses, moments, random) {
     s.body.grounded = false;
     s.gait = newGait();
     s.stride = null;
-    s.pose = "stretch";
+    s.pose = "startled"; // wide-eyed, not yawning
     s.effects = s.effects.map((e) => ({ ...e, ttl: e.ttl - dt })).filter((e) => e.ttl > 0);
     s.dust = settle(s.dust, dt);
     return;
@@ -298,15 +298,17 @@ function tick(s, dt, senses, moments, random) {
     : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0, drop: Boolean(intent.drop), climb: Boolean(intent.climb) };
   const left = ctx.noWalk || !Number.isFinite(intent.left) ? null : intent.left;
   const b = s.body;
-  const gait = stepGait(s.gait, dt, { ...move, left, wall: Boolean(intent.wall), grounded: b.grounded, vy: b.vy, x: b.x });
+  const gait = stepGait(s.gait, dt, { ...move, left, wall: Boolean(intent.wall), grounded: b.grounded, vy: b.vy, vx: b.vx, x: b.x });
   s.gait = gait.g;
   s.stride = { name: gait.name, rise: gait.rise };
   s.dust = [...settle(s.dust, dt), ...gait.dust.map((d) => ({ x: d.x, y: b.y + d.y, vx: d.vx, ttl: DUST_S }))];
   // a jump takes off at the intent's own pace; otherwise the gait sets the ground speed
   s.body = stepBody(b, dt, s.world, move.jump > 0 || gait.vx === null ? move : { ...move, vx: gait.vx });
   if (!move.walk && intent.face) s.body = { ...s.body, facing: intent.face };
-  if (s.body.climb) {
-    const frames = CLIMB_FRAMES[s.body.climb] ?? CLIMB_FRAMES.up;
+  // climbing, or this step up on the floor (or let go): the climb's frame, not a moment of a jump's
+  const claws = s.body.climb ?? b.climb;
+  if (claws) {
+    const frames = CLIMB_FRAMES[claws] ?? CLIMB_FRAMES.up;
     s.stride = { name: frames[Math.floor(s.body.y / CLAW_PX) & 1], rise: 0 };
   }
 
@@ -336,13 +338,13 @@ const settle = (dust, dt) => dust.map((d) => ({ ...d, x: d.x + d.vx * dt, ttl: d
 function render(s) {
   // the gait's frame, except that a startled cat keeps its startled look in the air
   const named = s.stride?.name && s.pose !== "startled";
-  const { name, edits } = named ? { name: s.stride.name, edits: {} } : poseFrame(s.pose, { facing: s.body.facing, t: s.t, energy: s.inner.energy });
+  const { name, edits, rise } = named ? { name: s.stride.name, edits: {}, rise: s.stride.rise } : poseFrame(s.pose, { facing: s.body.facing, t: s.t, energy: s.inner.energy });
   return {
     x: Math.round(s.body.x),
     y: Math.round(s.body.y),
     name,
     edits,
-    rise: named ? s.stride.rise : 0,
+    rise,
     pose: s.pose,
     facing: s.body.facing,
     effects: s.effects.map(({ glyph, dx, dy, ttl }) => ({ glyph, dx, dy, ttl })),

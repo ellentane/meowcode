@@ -85,12 +85,21 @@ suite("the run", () => {
     for (const s of steady) expect(Math.abs(s.px - (s.name === "E1" ? 11 : 8))).toBeLessThan(0.6);
     expect(new Set(steady.map((s) => s.name))).toEqual(new Set(["E1", "E2"]));
   });
-  test("rise is S on flight, 0 on gather", () => {
+  test("at a run, rise is S on flight, 0 on gather", () => {
     const c = runFor(1, { walk: 1 });
     const run = c.trace.filter((s) => s.phase === "run");
-    expect(run.filter((s) => s.name === "E1").every((s) => s.rise === 2)).toBe(true);
+    // once it is past a walk's pace: it sets off with its feet down
+    const fast = run.filter((s) => s.vx > 36);
+    expect(fast.filter((s) => s.name === "E1").every((s) => s.rise === 2)).toBe(true);
     expect(run.filter((s) => s.name === "E2").every((s) => s.rise === 0)).toBe(true);
     expect(new Set(run.map((s) => s.rise))).toEqual(new Set([0, 2]));
+    expect(run.filter((s) => s.vx <= 36).every((s) => s.rise === 0)).toBe(true);
+  });
+  test("at a walk a foot is always down: no rise on either frame", () => {
+    const c = runFor(3, { walk: 1, run: false });
+    const walk = c.trace.filter((s) => s.phase === "run");
+    expect(new Set(walk.map((s) => s.name))).toEqual(new Set(["E1", "E2"]));
+    expect(walk.every((s) => s.rise === 0)).toBe(true);
   });
   test("eases in over 0.2 s and tops out at 70 px/s", () => {
     const c = runFor(1, { walk: 1 });
@@ -198,7 +207,9 @@ suite("the mark", () => {
     const scratch = c.trace.filter((s, i) => s.name?.startsWith("wall") && i > 0);
     const names = collapse(scratch.map((s) => s.name));
     expect(names.slice(0, 4)).toEqual(["wallE1", "wallE2", "wallE1", "wallE2"]);
-    expect(scratch.length / 60).toBeCloseTo(0.5, 1);
+    // long enough to read as scratching, at a pace you can follow: 5 strokes a second
+    expect(scratch.length / 60).toBeCloseTo(1.2, 1);
+    expect(names.length).toBeLessThanOrEqual(13);
     expect(scratch.every((s) => s.vx === 0)).toBe(true);
   });
   test("scratches the west wall with the west frames", () => {
@@ -267,7 +278,7 @@ suite("the mark", () => {
 });
 
 suite("turning", () => {
-  test("turns through SE1 and SW1", () => {
+  test("turns facing you, crouched, never on the diving frames", () => {
     const c = cat();
     for (let i = 0; i < 90; i++) c.drive(1 / 60, { walk: 1 });
     expect(c.g.phase).toBe("run");
@@ -275,19 +286,20 @@ suite("turning", () => {
     for (let i = 0; i < 120 && (c.trace.length === from || c.g.phase !== "run"); i++) c.drive(1 / 60, { walk: -1 });
     expect(c.g.phase).toBe("run");
     const after = c.trace.slice(from);
-    expect(collapse(after.map((s) => s.name)).slice(0, 4)).toEqual(["E2", "SE1", "SW1", "W2"]);
+    expect(collapse(after.map((s) => s.name)).slice(0, 3)).toEqual(["E2", "S2", "W2"]);
     expect(collapse(after.map((s) => s.phase)).slice(0, 4)).toEqual(["skid", "turn", "antic", "run"]);
-    const turn = after.filter((s) => s.name === "SE1" || s.name === "SW1");
+    expect(after.some((s) => /^[NS][EW]1$/.test(s.name ?? ""))).toBe(false);
+    const turn = after.filter((s) => s.name === "S2");
     expect(turn.length / 60).toBeCloseTo(0.24, 1);
     expect(turn.every((s) => s.vx === 0)).toBe(true);
     expect(c.g.dir).toBe(-1);
   });
-  test("turns through SW1 and SE1 the other way", () => {
+  test("turns the same way round from the west", () => {
     const c = cat();
     for (let i = 0; i < 90; i++) c.drive(1 / 60, { walk: -1 });
     const from = c.trace.length;
     for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 1 });
-    expect(collapse(c.trace.slice(from).map((s) => s.name)).slice(0, 4)).toEqual(["W2", "SW1", "SE1", "E2"]);
+    expect(collapse(c.trace.slice(from).map((s) => s.name)).slice(0, 3)).toEqual(["W2", "S2", "E2"]);
   });
   test("does not turn for a cat that was standing still", () => {
     const c = cat();
@@ -299,14 +311,50 @@ suite("turning", () => {
 });
 
 suite("in the air", () => {
-  test("airborne picks the diagonal frames", () => {
+  test("moving sideways it leaps and dives on the diagonal frames, the way it flies", () => {
     const c = cat();
-    const up = c.drive(1 / 60, { grounded: false, vy: -100 });
+    const up = c.drive(1 / 60, { grounded: false, vy: -100, vx: 70 });
     expect([up.name, up.vx]).toEqual(["NE1", null]);
-    const down = c.drive(1 / 60, { grounded: false, vy: 100 });
+    const down = c.drive(1 / 60, { grounded: false, vy: 100, vx: 70 });
     expect([down.name, down.vx]).toEqual(["SE1", null]);
-    expect(c.drive(1 / 60, { grounded: false, vy: -100, walk: -1 }).name).toBe("NW1");
-    expect(c.drive(1 / 60, { grounded: false, vy: 100, walk: -1 }).name).toBe("SW1");
+    expect(c.drive(1 / 60, { grounded: false, vy: -100, vx: -70 }).name).toBe("NW1");
+    expect(c.drive(1 / 60, { grounded: false, vy: 100, vx: -70 }).name).toBe("SW1");
+    // flying west while it wants east: it faces the way it flies
+    expect(c.drive(1 / 60, { grounded: false, vy: 100, vx: -70, walk: 1 }).name).toBe("SW1");
+  });
+  test("straight up a jump it meant reaches up the wall, and it falls on the frame coming toward you", () => {
+    const c = cat();
+    c.drive(1 / 60, { jump: 60 }); // the brain asks for the jump while the cat is still on the ground
+    expect(c.drive(1 / 60, { grounded: false, vy: -300, vx: 0 }).name).toBe("N1");
+    expect(c.drive(1 / 60, { grounded: false, vy: -20, vx: 0 }).name).toBe("N1");
+    expect(c.drive(1 / 60, { grounded: false, vy: 100, vx: 0 }).name).toBe("S1");
+    expect(c.drive(1 / 60, { grounded: false, vy: 100, vx: 0, walk: -1 }).name).toBe("S1");
+    // down again, the next hop is not a leap
+    c.drive(1 / 60, {});
+    expect(c.drive(1 / 60, { grounded: false, vy: -100, vx: 0 }).name).toBe("alert");
+  });
+  test("a hop it did not ask for (the one before a drop through the floor) is the alert frame", () => {
+    const c = cat();
+    expect(c.drive(1 / 60, { grounded: false, vy: -100, vx: 0 }).name).toBe("alert");
+    expect(c.drive(1 / 60, { grounded: false, vy: 100, vx: 0 }).name).toBe("S1");
+  });
+  test("running off onto a floor a few px lower is a step of the run, not a dive", () => {
+    const c = cat();
+    for (let i = 0; i < 60; i++) c.drive(1 / 60, { walk: 1 });
+    const names = [];
+    // 2 px down takes about 0.07 s
+    for (let i = 0; i < 4; i++) names.push(c.drive(1 / 60, { walk: 1, grounded: false, vy: 15 * (i + 1), vx: 70 }).name);
+    expect(names.every((n) => /^E[12]$/.test(n))).toBe(true);
+    expect(c.drive(1 / 60, { walk: 1 }).g.phase).toBe("run");
+    // a real fall dives once the step is over
+    for (let i = 0; i < 8; i++) names.push(c.drive(1 / 60, { walk: 1, grounded: false, vy: 15 * (i + 1), vx: 70 }).name);
+    expect(names.at(-1)).toBe("SE1");
+  });
+  test("a standing cat whose ledge went has a moment before it falls", () => {
+    const c = cat();
+    expect(c.drive(1 / 60, { grounded: false, vy: 15, vx: 0 }).name).toBe(null);
+    for (let i = 0; i < 6; i++) c.drive(1 / 60, { grounded: false, vy: 30 + 15 * i, vx: 0 });
+    expect(c.drive(1 / 60, { grounded: false, vy: 150, vx: 0 }).name).toBe("S1");
   });
   test("landing goes back to the run while walk is held, else stands", () => {
     const run = cat();

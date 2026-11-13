@@ -18,6 +18,7 @@ const POSES = {
   stand: { sextant: { face: OPEN, tail: "rest" }, quadrant: [EARS, `▐{${OPEN}}▌`, CHIN] },
   walk1: { sextant: { face: AHEAD, tail: "rest", feet: "left" }, quadrant: [EARS, `▐{${AHEAD}}▌`, " ▝▀▀▀▀▀  "] },
   walk2: { sextant: { face: AHEAD, tail: "up", feet: "right" }, quadrant: [EARS, `▐{${AHEAD}}▌`, "  ▀▀▀▀▀▘ "] },
+  spin: { sextant: { face: AHEAD, tail: "up", feet: "right" }, quadrant: [EARS, `▐{${AHEAD}}▌`, "  ▀▀▀▀▀▘ "] }, // chasing its tail: walk2, turned left and right by the brain
   sit: { sextant: { face: OPEN }, quadrant: [EARS, `▐{${OPEN}}▌`, " ▝▀▀▀▀▀▜▖"] },
   loaf: { sextant: { face: OPEN, crouch: true, curl: true }, quadrant: [LOW_EARS, `▐{${OPEN}}▌`, "▝▀▀▀▀▀▀▀▘"] },
   sleep: { sextant: { face: CLOSED, crouch: true, curl: true }, quadrant: [LOW_EARS, `▐{${CLOSED}}▌`, "▝▀▀▀▀▀▀▀▜"] },

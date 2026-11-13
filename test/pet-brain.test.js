@@ -109,6 +109,8 @@ suite("the brain", () => {
     const held = frames.find((f) => f.t >= 1.6 && f.t < 2);
     expect(held.render.x + 32).toBe(322);
     expect(held.render.y).toBe(105);
+    // wide-eyed in the hand, not yawning
+    expect(held.render).toMatchObject({ pose: "startled", name: "alert" });
     expect(frames.at(-1).render).toMatchObject({ y: 168 });
   });
   test("a click on the yarn sends it rolling", () => {
@@ -238,7 +240,9 @@ suite("the brain", () => {
     // it sits, sets off and runs on the neko's two frames, up a sprite pixel in flight
     expect(frames[0].render.name).toBe("idle");
     for (const n of ["E1", "E2"]) expect(names.has(n)).toBe(true);
-    expect(frames.filter((f) => f.render.name === "E1").every((f) => f.render.rise === 2)).toBe(true);
+    const flights = frames.filter((f) => f.render.name === "E1").map((f) => f.render.rise);
+    expect(flights.filter((r) => r === 2).length).toBeGreaterThan(flights.length / 2);
+    expect(flights.every((r) => r === 2 || r === 0)).toBe(true); // 0 as it sets off, still slow
     expect(frames.some((f) => f.render.dust.length > 0)).toBe(true);
   });
   test("a walk to a mark brakes and stops on it ±2 px", () => {
@@ -263,10 +267,40 @@ suite("the brain", () => {
     expect(after.length).toBe(9);
     for (const m of after) expect(Math.abs(m - 480)).toBeLessThanOrEqual(2);
   });
-  test("a walk to a mark against a closed side ends scratching the wall", () => {
+  test("a walk to a mark that ends at a closed side stops there without scratching the wall", () => {
     const frames = run({}, 8, { world: { ...floor, prompt: { x: 559 } }, inner: { ...newInner(0), bond: 0.9 }, moments: [{ at: 1, moment: { type: "returned" } }] });
-    expect(frames.some((f) => /^wallE[12]$/.test(f.render.name))).toBe(true);
-    expect(Math.max(...xs(frames))).toBe(560 - 64);
+    expect(frames.some((f) => /^wall/.test(f.render.name))).toBe(false);
+    expect(Math.max(...xs(frames))).toBeGreaterThanOrEqual(560 - 64 - 2);
+  });
+  test("it scratches a wall only on a wander it set out on for that wall, for a stroke you can see", () => {
+    const scratched = new Set();
+    let runs = 0;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const frames = run({}, 600, { mode: "lively", seed, inner: { ...newInner(0), energy: 0.9 }, world: { ...floor, width: 300, platforms: [{ x0: 0, x1: 299, y: 84 }] } });
+      frames.forEach((f, i) => {
+        if (!/^wall/.test(f.render.name)) return;
+        scratched.add(f.behavior);
+        if (!/^wall/.test(frames[i - 1]?.render.name ?? "")) runs++;
+      });
+      // each scratch lasts about a second (10 Hz frames)
+      const lengths = [];
+      let n = 0;
+      for (const f of frames) if (/^wall/.test(f.render.name)) n++; else if (n) (lengths.push(n), (n = 0));
+      for (const l of lengths) expect(l).toBeGreaterThanOrEqual(10);
+    }
+    expect(runs).toBeGreaterThan(0);
+    expect([...scratched]).toEqual(["wander"]);
+  });
+  test("grooming is one bout inside a sit, not a flicker in and out of it", () => {
+    for (const seed of [1, 2, 3]) {
+      const frames = run({}, 600, { mode: "calm", seed });
+      let starts = 0, behaviorStarts = 0;
+      frames.forEach((f, i) => {
+        if (/^groom/.test(f.render.name) && !/^groom/.test(frames[i - 1]?.render.name ?? "")) starts++;
+        if (f.behavior === "groom" && frames[i - 1]?.behavior !== "groom") behaviorStarts++;
+      });
+      expect(starts).toBeLessThanOrEqual(behaviorStarts);
+    }
   });
   test("calm mode never walks; lively mode walks while you type", () => {
     const calm = xs(run({ status: "working" }, 60, { mode: "calm" }));

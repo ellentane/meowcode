@@ -2,8 +2,10 @@
 // (senses, inner state, recent cues) and, while it runs, turns into an intent for the body:
 // { walk: -1|0|1, run, jump, left, wall, pose, face }. "done" hands the choice back to the brain.
 // Distances are room pixels: jump is px of apex, `left` the px to the mark the cat walks to (along
-// the way it goes) and `wall` that the mark is against a closed side, so the gait brakes on it and
-// scratches the wall. An effect's dx/dy are px from the cat's top-left.
+// the way it goes) and `wall` that the cat means to scratch the closed side its mark is against,
+// so the gait brakes on it and scratches. Only a wander that set out for a wall says so: a mark
+// that merely ends up at a side (the prompt, the yarn, a pace) stops there without scratching. An
+// effect's dx/dy are px from the cat's top-left.
 //
 // calm: allowed while you type or a reply streams (adaptive), and at all times in the calm
 // setting. priority: a reaction that may cut short the minimum hold of whatever runs (startle,
@@ -23,21 +25,26 @@ const between = (ctx, a, b) => a + ctx.random() * (b - a);
 const midOf = (ctx) => ctx.body.x + MID;
 const clampMid = (ctx, m) => Math.min(Math.max(m, MID), Math.max(MID, ctx.world.width - MID));
 
-// The mark at middle `m` as the gait reads it: `left`, the px to it along walk (along the way the
-// gait is going while walk is 0), and `wall`, whether it is within 2 px of a side with no exit.
-function toMark(ctx, m, walk) {
+// Whether middle `m` is within 2 px of a side with no exit.
+function atWall(ctx, m) {
   const exits = ctx.world.exits ?? {};
-  const wall = (!exits.left && m - MID <= 2) || (!exits.right && m + MID >= ctx.world.width - 2);
-  return { left: (m - midOf(ctx)) * (walk || ctx.s.gait?.dir || 1), wall };
+  return (!exits.left && m - MID <= 2) || (!exits.right && m + MID >= ctx.world.width - 2);
 }
 
-// An intent that walks the cat's middle to `target`; `arrived` once within 2 px. It keeps saying
-// where the mark is after it arrives, so the gait can finish its stop there.
-function walkTo(ctx, target, run = false) {
+// The mark at middle `m` as the gait reads it: `left`, the px to it along walk (along the way the
+// gait is going while walk is 0), and `wall`, whether it scratches there (`scratch` and at a wall).
+function toMark(ctx, m, walk, scratch = false) {
+  return { left: (m - midOf(ctx)) * (walk || ctx.s.gait?.dir || 1), wall: scratch && atWall(ctx, m) };
+}
+
+// An intent that walks the cat's middle to `target`; `arrived` once within 2 px (on it, when it is
+// to scratch the wall there: it runs right into it). It keeps saying where the mark is after it
+// arrives, so the gait can finish its stop there.
+function walkTo(ctx, target, run = false, scratch = false) {
   const m = clampMid(ctx, target);
   const d = m - midOf(ctx);
-  if (Math.abs(d) <= 2 || ctx.noWalk) return { walk: 0, arrived: true, ...toMark(ctx, m, 0) };
-  return { walk: Math.sign(d), run, ...toMark(ctx, m, Math.sign(d)) };
+  if (Math.abs(d) <= (scratch ? 0.5 : 2) || ctx.noWalk) return { walk: 0, arrived: true, ...toMark(ctx, m, 0, scratch) };
+  return { walk: Math.sign(d), run, ...toMark(ctx, m, Math.sign(d), scratch) };
 }
 const atMark = ({ left, wall }) => ({ left, wall });
 
@@ -52,6 +59,8 @@ const every = (ctx, key, seconds) => {
   }
   return false;
 };
+const WALL_CHANCE = 0.15; // a wander that runs to a wall to scratch it
+const GROOM_S = 1.5; // one bout of scratching behind the ear
 const VISIT_S = 25; // a visit that hasn't got there by then gives up (the door still brings it)
 // Where the cat drops to the window below: the nearest point of the span, a little inside it.
 const dropSpot = (ctx, span) => Math.min(Math.max(midOf(ctx), span.x0 + 3), span.x1 - 3);
@@ -84,15 +93,18 @@ export const BEHAVIORS = [
       const typing = ctx.snap.typing;
       if (!typing) return { pose: "look-up" };
       // faces the prompt, eyes on the cursor (room px)
-      return { pose: "sit", face: typing.cursor + 2 * UX > midOf(ctx) ? "right" : "left" };
+      return { pose: "stand", face: typing.cursor + 2 * UX > midOf(ctx) ? "right" : "left" };
     },
   },
   {
     name: "groom",
     calm: true,
-    score: () => 0.22,
-    start: timed(3, 5),
-    update: (ctx) => (over(ctx) ? "done" : { pose: Math.floor(ctx.t * 1.25) % 2 ? "groom" : "sit" }),
+    score: () => 0.15,
+    start: (ctx) => {
+      timed(4, 6)(ctx);
+      ctx.data.from = ctx.t + between(ctx, 1, 2);
+    },
+    update: (ctx) => (over(ctx) ? "done" : { pose: ctx.t >= ctx.data.from && ctx.t < ctx.data.from + GROOM_S ? "groom" : "sit" }),
   },
   {
     name: "look",
@@ -108,6 +120,7 @@ export const BEHAVIORS = [
       return { pose: "stand", face: Math.floor(ctx.t / 1.2) % 2 ? "left" : "right" };
     },
   },
+    // sits, scratches behind its ear once, sits again: one bout, never flicking in and out of it
   {
     name: "loaf",
     calm: true,
@@ -141,11 +154,19 @@ export const BEHAVIORS = [
     name: "wander",
     score: (ctx) => (ctx.inner.energy > 0.4 ? 0.3 : 0.1),
     start: (ctx) => {
-      ctx.data.target = between(ctx, MID, ctx.world.width - 1 - MID);
+      // now and then it runs to a wall on purpose and scratches it
+      const walls = [MID, ctx.world.width - MID].filter((m) => atWall(ctx, m));
+      ctx.data.scratch = walls.length > 0 && ctx.random() < WALL_CHANCE;
+      ctx.data.target = ctx.data.scratch ? walls[Math.floor(ctx.random() * walls.length)] : between(ctx, MID, ctx.world.width - 1 - MID);
       ctx.data.until = ctx.t + 12;
     },
     update: (ctx) => {
-      const go = walkTo(ctx, ctx.data.target);
+      const go = walkTo(ctx, ctx.data.target, ctx.data.scratch, ctx.data.scratch);
+      // at the wall it stays until the scratch is over
+      if (go.arrived && ctx.data.scratch && !over(ctx)) {
+        if (ctx.data.doneAt === undefined) ctx.data.doneAt = ctx.t + 1.6;
+        if (ctx.t < ctx.data.doneAt) return { ...atMark(go) };
+      }
       return go.arrived || over(ctx) ? "done" : go;
     },
   },
@@ -178,8 +199,7 @@ export const BEHAVIORS = [
     name: "chase-tail",
     score: (ctx) => (ctx.inner.mood > 0.3 && ctx.inner.energy > 0.5 ? 0.15 : 0.02),
     start: timed(1.5, 2.5),
-    update: (ctx) =>
-      over(ctx) ? "done" : { pose: Math.floor(ctx.t * 6) % 2 ? "walk1" : "walk2", face: Math.floor(ctx.t * 3) % 2 ? "left" : "right" },
+    update: (ctx) => (over(ctx) ? "done" : { pose: "spin", face: Math.floor(ctx.t * 3) % 2 ? "left" : "right" }),
   },
   {
     name: "bat-yarn",
@@ -195,6 +215,7 @@ export const BEHAVIORS = [
           const dir = ctx.random() < 0.7 ? Math.sign(d || 1) : -Math.sign(d || 1);
           yarn.vx = dir * between(ctx, 5 * UX, 10 * UX);
           ctx.data.batAt = undefined;
+    // spins round after its tail (the text cat, with one picture of it, turns left and right)
         }
         return { pose: "crouch", face: d >= 0 ? "right" : "left" };
       }
