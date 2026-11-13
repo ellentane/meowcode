@@ -10,7 +10,9 @@
 // last minute or so; the best one holds at least 3 s, except that a priority reaction scoring over
 // 0.8 cuts in. Adaptive mode allows only calm behaviors while you type or a reply streams; calm
 // mode only calm ones (and never walks); lively everything.
-// Reduced motion keeps every behavior but never walks or jumps.
+// Reduced motion keeps every behavior but never walks or jumps. A cat that walks follows you: the
+// keeper tells it which exit leads to the window you look at (or one waiting for you), and the
+// visit cuts in on whatever it was doing.
 //
 // A step over 0.25 s is split; one over 60 s is time away: elapse() as sleep, then a fresh start.
 
@@ -51,13 +53,11 @@ export function rng(seed) {
   };
 }
 
-// the body without its way through a floor or a top (a trip that was cut short)
+// the body without its way through a floor, a top or a side (a trip that was cut short)
 function offTheWay(body) {
-  const { through, climb, ...rest } = body;
+  const { through, climb, under, entering, ...rest } = body;
   return rest;
 }
-
-const groundY = (world, x) => platformBelow(world, x, 0)?.y ?? Math.max(CAT_H, world.height);
 
 export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
   const x = Math.max(0, Math.floor(world.width / 2 - CAT_W / 2));
@@ -65,7 +65,7 @@ export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
     seed,
     inner,
     world,
-    body: { x, y: groundY(world, x), vx: 0, vy: 0, facing: "right", grounded: true },
+    body: { x, y: Math.max(CAT_H, world.height), vx: 0, vy: 0, facing: "right", grounded: true },
     gait: newGait(),
     stride: null, // the gait's last frame: { name, rise }, name null when the pose decides
     dust: [],
@@ -89,20 +89,44 @@ export function createBrain({ inner, world, seed = 1, now = Date.now() }) {
   };
 }
 
-// The cat comes in from another window by its `side` edge ("left" | "right"; null: through the
-// door, at the left), its feet on line y (it drops to a ledge if that is mid-air), facing inward.
-export function enter(state, { side = null, y = null } = {}) {
+// The cat comes in from another window. By its `side` ("left" | "right"; null: at the left): at
+// that side, facing inward, its feet on line y (it drops to a ledge if that is mid-air), on the
+// floor with no y. By `way`, from a window right above or below, over x (this room's px): "above"
+// falls in through the top, "below" climbs in through the floor, as after a drop or a climb. A cat
+// that doesn't walk (`still`) stands where it comes in, whole inside the room: on the floor for a
+// `way`.
+export function enter(state, { side = null, y = null, way = null, x = null, still = false } = {}) {
   const world = state.world;
+  const floor = Math.max(CAT_H, world.height);
+  const started = { ...state, gait: newGait(), stride: null, dust: [], cues: { ...state.cues, arrive: state.t }, held: null };
+  if (way === "above" || way === "below") {
+    const at = Math.min(Math.max(Number.isFinite(x) ? x : 0, 0), Math.max(0, world.width - CAT_W));
+    const facing = state.body.facing;
+    const body = still
+      ? { x: at, y: floor, vx: 0, vy: 0, facing, grounded: true }
+      : way === "above"
+        ? { x: at, y: 0, vx: 0, vy: 0, facing, grounded: false, through: "from-above" }
+        : { x: at, y: floor + CAT_H, vx: 0, vy: 0, facing, grounded: false, through: "from-below", climb: "up" };
+    return { ...started, body, arriveSide: way };
+  }
   const from = side ?? "left";
-  const x = from === "left" ? (world.exits?.left ? -MID + 1 : 0) : world.exits?.right ? world.width - MID - 1 : Math.max(0, world.width - CAT_W);
-  const foot = Number.isFinite(y) ? Math.min(Math.max(y, CAT_H), Math.max(CAT_H, world.height)) : groundY(world, x);
-  const body = { x, y: foot, vx: 0, vy: 0, facing: from === "left" ? "right" : "left", grounded: foot === groundY(world, x) };
-  const s = { ...state, body, gait: newGait(), stride: null, dust: [], cues: { ...state.cues, arrive: state.t }, arriveSide: from, held: null };
-  return s;
+  // part way out of an open side, to walk in from it
+  const at = from === "left" ? (world.exits?.left && !still ? -MID + 1 : 0) : world.exits?.right && !still ? world.width - MID - 1 : Math.max(0, world.width - CAT_W);
+  const foot = Number.isFinite(y) ? Math.min(Math.max(y, CAT_H), floor) : floor;
+  const body = { x: at, y: foot, vx: 0, vy: 0, facing: from === "left" ? "right" : "left", grounded: foot >= floor || platformBelow(world, at, foot)?.y === foot };
+  return { ...started, body, arriveSide: from };
 }
 
-export function setWorld(state, world) {
-  const body = clampIntoWorld(state.body, world);
+// It came into this room through its `side` ("left" | "right"), walking: it goes on a little way in.
+export const cameIn = (state, side) => ({ ...state, cues: { ...state.cues, arrive: state.t }, arriveSide: side });
+
+// The world changed. `same`: it is still the room the cat was in (its frame was drawn anew), so a
+// cat standing on the floor stays on it wherever the floor went: the prompt box under it grows and
+// shrinks, and it neither jumps up to the floor nor falls after it.
+export function setWorld(state, world, { same = false } = {}) {
+  const floor = (w) => Math.max(CAT_H, w.height);
+  const rides = same && state.body.grounded && state.body.y === floor(state.world);
+  const body = clampIntoWorld(rides ? { ...state.body, y: floor(world) } : state.body, world);
   const yarn = state.yarn && { ...state.yarn, x: Math.min(Math.max(state.yarn.x, 0), Math.max(0, world.width - 1)) };
   return { ...state, world, body, yarn };
 }
@@ -141,7 +165,10 @@ function hear(s, m) {
       }
       break;
     case "house":
-      // where the other windows are and what they want: { waitingElsewhere, focusedElsewhere }
+      // where the other windows are and what they want: { waitingElsewhere, focusedElsewhere },
+      // each { id, side, hops, down } (the keeper's houseMoment); `looked`: since when you look
+      // at that other window
+      if (m.focusedElsewhere?.id && m.focusedElsewhere.id !== s.house?.focusedElsewhere?.id) s.cues.looked = t;
       s.house = { waitingElsewhere: m.waitingElsewhere ?? null, focusedElsewhere: m.focusedElsewhere ?? null };
       break;
     case "returned":
@@ -270,7 +297,7 @@ function tick(s, dt, senses, moments, random) {
     s.body.grounded = false;
     s.gait = newGait();
     s.stride = null;
-    s.pose = "stretch";
+    s.pose = "startled"; // wide-eyed, not yawning
     s.effects = s.effects.map((e) => ({ ...e, ttl: e.ttl - dt })).filter((e) => e.ttl > 0);
     s.dust = settle(s.dust, dt);
     return;
@@ -295,18 +322,28 @@ function tick(s, dt, senses, moments, random) {
   }
   const move = ctx.noWalk
     ? { walk: 0, run: false, jump: 0 }
-    : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0, drop: Boolean(intent.drop), climb: Boolean(intent.climb) };
+    : { walk: intent.walk ?? 0, run: Boolean(intent.run), jump: intent.jump ?? 0, drop: Boolean(intent.drop), climb: Boolean(intent.climb), down: Boolean(intent.down), out: Boolean(intent.out) };
   const left = ctx.noWalk || !Number.isFinite(intent.left) ? null : intent.left;
-  const b = s.body;
-  const gait = stepGait(s.gait, dt, { ...move, left, wall: Boolean(intent.wall), grounded: b.grounded, vy: b.vy, x: b.x });
+  let b = s.body;
+  if (b.entering) {
+    // just in from the room next door, part of it still past the side: whatever it is up to, it
+    // comes all the way in first (a cat that doesn't walk is put inside)
+    if (ctx.noWalk) {
+      const { entering, ...inside } = b;
+      b = inside;
+    } else if (!move.walk) move.walk = b.x < 0 ? 1 : -1;
+  }
+  const gait = stepGait(s.gait, dt, { ...move, left, wall: Boolean(intent.wall), grounded: b.grounded, vy: b.vy, vx: b.vx, x: b.x });
   s.gait = gait.g;
   s.stride = { name: gait.name, rise: gait.rise };
   s.dust = [...settle(s.dust, dt), ...gait.dust.map((d) => ({ x: d.x, y: b.y + d.y, vx: d.vx, ttl: DUST_S }))];
   // a jump takes off at the intent's own pace; otherwise the gait sets the ground speed
   s.body = stepBody(b, dt, s.world, move.jump > 0 || gait.vx === null ? move : { ...move, vx: gait.vx });
   if (!move.walk && intent.face) s.body = { ...s.body, facing: intent.face };
-  if (s.body.climb) {
-    const frames = CLIMB_FRAMES[s.body.climb] ?? CLIMB_FRAMES.up;
+  // climbing, or this step up on the floor (or let go): the climb's frame, not a moment of a jump's
+  const claws = s.body.climb ?? b.climb;
+  if (claws) {
+    const frames = CLIMB_FRAMES[claws] ?? CLIMB_FRAMES.up;
     s.stride = { name: frames[Math.floor(s.body.y / CLAW_PX) & 1], rise: 0 };
   }
 
@@ -336,13 +373,13 @@ const settle = (dust, dt) => dust.map((d) => ({ ...d, x: d.x + d.vx * dt, ttl: d
 function render(s) {
   // the gait's frame, except that a startled cat keeps its startled look in the air
   const named = s.stride?.name && s.pose !== "startled";
-  const { name, edits } = named ? { name: s.stride.name, edits: {} } : poseFrame(s.pose, { facing: s.body.facing, t: s.t, energy: s.inner.energy });
+  const { name, edits, rise } = named ? { name: s.stride.name, edits: {}, rise: s.stride.rise } : poseFrame(s.pose, { facing: s.body.facing, t: s.t, energy: s.inner.energy });
   return {
     x: Math.round(s.body.x),
     y: Math.round(s.body.y),
     name,
     edits,
-    rise: named ? s.stride.rise : 0,
+    rise,
     pose: s.pose,
     facing: s.body.facing,
     effects: s.effects.map(({ glyph, dx, dy, ttl }) => ({ glyph, dx, dy, ttl })),

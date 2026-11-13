@@ -25,7 +25,7 @@ export function cellCat(cat, grid) {
   const feet = (y) => Math.round((y - grid.y) / h) - 1;
   return {
     x: col(cat.x),
-    y: feet(cat.y - (cat.rise ?? 0)),
+    y: feet(cat.y - Math.max(0, cat.rise ?? 0)), // lifted by a hop; never lowered by a frame that hangs under the line
     pose: cat.pose,
     facing: cat.facing,
     effects: (cat.effects ?? []).map((e) => ({ glyph: e.glyph, x: Math.floor((e.x - grid.x) / w), y: Math.floor((e.y - grid.y) / h) })),

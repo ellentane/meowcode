@@ -11,7 +11,7 @@
 //   hello   { id, title, renderer, cell, reducedMotion }
 //   window  { rect, grid, address, workspace, shown }   grid in desktop px (world.js gridOf)
 //   ledges  { ledges, keepOut, scrolled?, prompt?, floor? }   ledges null: /cat off in that
-//                                window; floor: the first row under the default renderer's frame
+//                                window; floor: the row the cat's floor is on (the prompt's rule)
 //   focus   { focused }          waiting { waiting }
 //   senses  { snapshot }         the sense hub's snapshot
 //   moment  { moment }           one moment the sense hub drained

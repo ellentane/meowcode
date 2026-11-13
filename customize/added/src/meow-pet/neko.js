@@ -22,7 +22,7 @@ const FOOT = Object.fromEntries(Object.entries(SHEET).map(([name, g]) => [name, 
 export const foot = (name) => FOOT[name];
 
 // Where to put the image of frame `name` so that a cat whose box starts at x stands with its feet
-// on the line y, `rise` pixels up. x snaps to whole sprite pixels.
+// on the line y, `rise` pixels up (down, when negative). x snaps to whole sprite pixels.
 export function place(name, x, y, rise, scale = SCALE) {
   return { x: Math.round(x / scale) * scale, y: y - (FOOT[name] + 1) * scale - rise };
 }
@@ -46,8 +46,9 @@ const cells = (g, ...roles) => {
 
 // A fresh copy of a frame with edits applied: blink closes the eyes, shades puts dark glasses on
 // (yolo mode), tail 0-2 is the sitting cat's tail, ear twitches the right ear, look -1/1 moves the
-// eyes a pixel, knead 1/2 lifts a front paw, droop lowers the eyelids.
-export function frame(name, { blink = false, shades = false, tail = 0, ear = false, look = 0, knead = 0, droop = false } = {}) {
+// eyes a pixel sideways and up moves them a pixel up, knead 1/2 lifts a front paw, droop lowers
+// the eyelids.
+export function frame(name, { blink = false, shades = false, tail = 0, ear = false, look = 0, up = false, knead = 0, droop = false } = {}) {
   const g = SHEET[name].map((row) => row.slice());
   if (droop) {
     const tops = new Map();
@@ -58,10 +59,11 @@ export function frame(name, { blink = false, shades = false, tail = 0, ear = fal
     if (name === "idle" && TAIL[tail]) TAIL[tail].forEach((row, j) => [...row].forEach((ch, i) => { if (ch !== "-") g[22 + j][27 + i] = TAIL_CODE[ch]; }));
     if (ear) { g[3][20] = CLEAR; g[4][20] = INK; g[4][21] = CLEAR; }
     if (knead) for (const x of knead === 1 ? [13, 14] : [18, 19]) { g[28][x] = CLEAR; g[27][x] = INK; }
-    if (look) {
+    if (look || up) {
       const eyes = cells(g, EYE, SHINE);
+      const dy = up ? -1 : 0;
       for (const [x, y] of eyes) g[y][x] = FILL;
-      for (const [x, y, v] of eyes) if (g[y][x + look] === FILL) g[y][x + look] = v;
+      for (const [x, y, v] of eyes) if (g[y + dy]?.[x + look] === FILL) g[y + dy][x + look] = v;
     }
   }
   if (blink || shades) {
@@ -82,12 +84,28 @@ export function frame(name, { blink = false, shades = false, tail = 0, ear = fal
 // (sx, sy) in sprite pixels -> whether that pixel of the frame is drawn
 export const hitMask = (grid) => (sx, sy) => (grid[sy]?.[sx] ?? CLEAR) !== CLEAR;
 
-// The frame for a brain pose and the edits for its idle life. Poses not named here (walking and
-// running come from the gait) draw the idle frame.
+// the gather frames all the way round, from facing east clockwise as you see it: the cat
+// chasing its tail. Each stands on the row the side view's feet are on, as the sheet draws them:
+// what hangs lower in a frame (the back view's tail) hangs under the foot line, rather than
+// lifting the cat as it comes round.
+const SPIN = ["E2", "SE2", "S2", "SW2", "W2", "NW2", "N2", "NE2"];
+const SPIN_HZ = 10;
+const SPIN_FOOT = FOOT.E2;
+
+// The frame for a brain pose, the edits for its idle life and its rise (px up from the foot line;
+// negative: that much of the frame is under it). Poses not named here (walking and running come
+// from the gait) draw the idle frame. Standing it looks the way it faces; looking up
+// it sits with its eyes raised; petted over and over ("roll") it sits with its eyes shut, tail going.
 export function poseFrame(pose, { facing, t, energy }) {
   const west = facing === "left";
-  const calm = pose === "stand" || pose === "sit" || pose === "type";
+  const calm = pose === "stand" || pose === "sit" || pose === "type" || pose === "look-up";
   const edits = {};
+  if (pose === "stand") edits.look = west ? -1 : 1;
+  if (pose === "look-up") edits.up = true;
+  if (pose === "roll") {
+    edits.blink = true;
+    edits.tail = Math.floor(t / 0.25) % 3;
+  }
   if (calm) {
     edits.blink = t % 4.2 < 0.12;
     edits.ear = t % 7.3 < 0.15;
@@ -98,14 +116,13 @@ export function poseFrame(pose, { facing, t, energy }) {
   const name = {
     stretch: "tired",
     crouch: west ? "W2" : "E2",
-    roll: "S2",
-    "look-up": "N1",
     startled: "alert",
     loaf: "loaf",
     sleep: Math.floor(t / 0.6) % 2 ? "sleep2" : "sleep1",
     groom: `groom${1 + (Math.floor(t / 0.25) % 3)}`,
+    spin: SPIN[Math.floor(t * SPIN_HZ) % SPIN.length],
   }[pose] ?? "idle";
-  return { name, edits };
+  return { name, edits, rise: pose === "spin" ? (SPIN_FOOT - FOOT[name]) * SCALE : 0 };
 }
 
 // ---------------------------------------------------------------- colours

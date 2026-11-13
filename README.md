@@ -72,14 +72,19 @@ enter); if the keeper's window closes, another session takes over from where the
 `$XDG_RUNTIME_DIR` the sessions can't meet, and each keeps a cat of its own. A session still on an
 older Meowcode keeps its own cat too, until it restarts. Each window is a room of its own. On
 Hyprland, where two windows on a visible workspace sit side by side, the cat walks off the side of
-one and into the next (half in each while it crosses) and hops the gap between them, terminal
-margins included. Where one window sits right on top of another, it drops through the upper one's
+one and into the next (half in each while it crosses) and on over the gap between them, terminal
+margins included; where the next window's floor is too high to hop up to, it claws up the side
+and leaps across. Where one window sits right on top of another, it drops through the upper one's
 floor and falls in through the lower one's top, and climbs back up a side of the lower one (or up
 the middle, where the two only overlap there) into the upper one. A session that needs you (a
-permission question) pulls it over to sit by that prompt with `?`. The window it left by a side
-shows paw prints toward where it went for a minute. A window it can't walk or climb to (another workspace, or no Hyprland) gets it through the door: focus that
-window for a few seconds and the cat leaves the old one and comes in at the side nearest it;
-`/cat come` calls it from either. Switching to another workspace leaves the cat where it was until
+permission question) pulls it over to sit by that prompt with `?`, and it stays there until the
+session has its answer. Otherwise it follows you: look at another window for a second and it sets
+off for it, through the windows between when it is further away (asleep, it lets you look a few
+seconds more, then gets up with a stretch). The window it left by a side
+shows paw prints toward where it went for a minute. A window it can't walk or climb to (another
+workspace, or no Hyprland) gets it through the door: focus that window for a few seconds and the
+cat leaves the old one and comes in on the floor at the side nearest it (from a window above or
+below, down through the top or up through the floor); `/cat come` calls it from either. Switching to another workspace leaves the cat where it was until
 you come back or call it. Each session finds its window by setting its terminal title to a token
 for a moment, and again when that window closes or a terminal attaches to it. A window that can't
 show the cat is no room: a session stopped with ctrl+z, one whose screen was handed to a background

@@ -6,7 +6,7 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-pet/neko.js`);
 const suite = present ? describe : describe.skip;
-const { FRAMES, ROLE, N, frame, foot, place, palette, paint, paintPix, hitMask, poseFrame, PIX, GLYPH } = present ? await import(`${SRC}/meow-pet/neko.js`) : {};
+const { FRAMES, ROLE, N, SCALE, frame, foot, place, palette, paint, paintPix, hitMask, poseFrame, PIX, GLYPH } = present ? await import(`${SRC}/meow-pet/neko.js`) : {};
 
 const pal = () => palette({ meow_body: "rgb(226,112,214)" });
 const near = (a, b, d) => a.every((v, i) => Math.abs(v - b[i]) <= d);
@@ -131,14 +131,38 @@ suite("poseFrame", () => {
   const f = (pose, o = {}) => poseFrame(pose, { facing: "right", t: 1, energy: 1, ...o });
   test("maps the poses", () => {
     expect(f("stretch").name).toBe("tired");
-    expect(f("roll").name).toBe("S2");
+    // petted over and over it sits with its eyes shut, not on the frame it turns round on
+    expect(f("roll").name).toBe("idle");
+    expect(f("roll").edits.blink).toBe(true);
     expect(f("startled").name).toBe("alert");
-    expect(f("look-up").name).toBe("N1");
+    // looking up it sits with its eyes raised, not on a frame of running away
+    expect(f("look-up").name).toBe("idle");
+    expect(f("look-up").edits.up).toBe(true);
     expect(f("loaf").name).toBe("loaf");
     expect(f("crouch").name).toBe("E2");
     expect(f("crouch", { facing: "left" }).name).toBe("W2");
     expect(f("type").name).toBe("idle");
     expect(f("stand").name).toBe("idle");
+  });
+  test("standing it looks the way it faces", () => {
+    expect(f("stand").edits.look).toBe(1);
+    expect(f("stand", { facing: "left" }).edits.look).toBe(-1);
+    expect(f("sit").edits.look).toBeUndefined();
+  });
+  test("spinning, every frame stands on the same row of the sheet: the back view's tail hangs under the line, the cat doesn't bob", () => {
+    const turn = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7].map((t) => f("spin", { t: t + 0.01 }));
+    // the row of the sheet on the foot line is the side view's feet, for all eight
+    for (const fr of turn) expect(foot(fr.name) + fr.rise / SCALE).toBe(foot("E2"));
+    expect(turn.find((fr) => fr.name === "N2").rise).toBe(-3 * SCALE);
+    expect(turn.find((fr) => fr.name === "E2").rise).toBe(0);
+    // and placed, the top of each frame's cell is at one height
+    expect(new Set(turn.map((fr) => place(fr.name, 100, 500, fr.rise).y)).size).toBe(1);
+    // other poses stand on their own lowest row
+    expect(f("sit").rise).toBe(0);
+    expect(f("groom").rise).toBe(0);
+  });
+  test("chasing its tail it spins through the gather frames, clockwise from east", () => {
+    expect([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8].map((t) => f("spin", { t: t + 0.01 }).name)).toEqual(["E2", "SE2", "S2", "SW2", "W2", "NW2", "N2", "NE2", "E2"]);
   });
   test("sleep alternates every 0.6 s and grooming cycles every 0.25 s", () => {
     expect(f("sleep", { t: 0 }).name).toBe("sleep1");
@@ -155,7 +179,7 @@ suite("poseFrame", () => {
     expect(f("sit", { energy: 0.9 }).edits.droop).toBeFalsy();
   });
   test("every frame it names exists", () => {
-    for (const pose of ["stand", "sit", "loaf", "sleep", "stretch", "crouch", "groom", "type", "roll", "look-up", "startled", "walk1", "mystery"])
+    for (const pose of ["stand", "sit", "loaf", "sleep", "stretch", "crouch", "groom", "type", "roll", "look-up", "startled", "spin", "walk1", "mystery"])
       for (const facing of ["left", "right"]) for (const t of [0, 0.3, 0.7]) expect(FRAMES).toContain(f(pose, { facing, t }).name);
   });
 });

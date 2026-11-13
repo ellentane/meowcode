@@ -1,9 +1,13 @@
 // What the cat can do. Each behavior scores itself from the context the brain builds every step
 // (senses, inner state, recent cues) and, while it runs, turns into an intent for the body:
-// { walk: -1|0|1, run, jump, left, wall, pose, face }. "done" hands the choice back to the brain.
+// { walk: -1|0|1, run, jump, left, wall, pose, face, drop, climb, down, out }. "done" hands the
+// choice back to the brain. drop, climb and down take it through the floor, out the top and down
+// off a ledge; out says it means to leave by the side it walks to (body.js).
 // Distances are room pixels: jump is px of apex, `left` the px to the mark the cat walks to (along
-// the way it goes) and `wall` that the mark is against a closed side, so the gait brakes on it and
-// scratches the wall. An effect's dx/dy are px from the cat's top-left.
+// the way it goes) and `wall` that the cat means to scratch the closed side its mark is against,
+// so the gait brakes on it and scratches. Only a wander that set out for a wall says so: a mark
+// that merely ends up at a side (the prompt, the yarn, a pace) stops there without scratching. An
+// effect's dx/dy are px from the cat's top-left.
 //
 // calm: allowed while you type or a reply streams (adaptive), and at all times in the calm
 // setting. priority: a reaction that may cut short the minimum hold of whatever runs (startle,
@@ -13,7 +17,7 @@
 //        cued(name, seconds) -> boolean, effect(glyph, dx, dy, ttl) }
 // `data` belongs to the running behavior; `s` is the brain's working state (yarn, tool, spot).
 
-import { CAT_W, UX, UY } from "./body.js";
+import { CAT_W, UX, UY, WALK, RUN } from "./body.js";
 
 const MID = CAT_W / 2;
 const READS = new Set(["Read", "Grep", "Glob", "WebFetch", "WebSearch"]);
@@ -23,21 +27,26 @@ const between = (ctx, a, b) => a + ctx.random() * (b - a);
 const midOf = (ctx) => ctx.body.x + MID;
 const clampMid = (ctx, m) => Math.min(Math.max(m, MID), Math.max(MID, ctx.world.width - MID));
 
-// The mark at middle `m` as the gait reads it: `left`, the px to it along walk (along the way the
-// gait is going while walk is 0), and `wall`, whether it is within 2 px of a side with no exit.
-function toMark(ctx, m, walk) {
+// Whether middle `m` is within 2 px of a side with no exit.
+function atWall(ctx, m) {
   const exits = ctx.world.exits ?? {};
-  const wall = (!exits.left && m - MID <= 2) || (!exits.right && m + MID >= ctx.world.width - 2);
-  return { left: (m - midOf(ctx)) * (walk || ctx.s.gait?.dir || 1), wall };
+  return (!exits.left && m - MID <= 2) || (!exits.right && m + MID >= ctx.world.width - 2);
 }
 
-// An intent that walks the cat's middle to `target`; `arrived` once within 2 px. It keeps saying
-// where the mark is after it arrives, so the gait can finish its stop there.
-function walkTo(ctx, target, run = false) {
+// The mark at middle `m` as the gait reads it: `left`, the px to it along walk (along the way the
+// gait is going while walk is 0), and `wall`, whether it scratches there (`scratch` and at a wall).
+function toMark(ctx, m, walk, scratch = false) {
+  return { left: (m - midOf(ctx)) * (walk || ctx.s.gait?.dir || 1), wall: scratch && atWall(ctx, m) };
+}
+
+// An intent that walks the cat's middle to `target`; `arrived` once within 2 px (on it, when it is
+// to scratch the wall there: it runs right into it). It keeps saying where the mark is after it
+// arrives, so the gait can finish its stop there.
+function walkTo(ctx, target, run = false, scratch = false) {
   const m = clampMid(ctx, target);
   const d = m - midOf(ctx);
-  if (Math.abs(d) <= 2 || ctx.noWalk) return { walk: 0, arrived: true, ...toMark(ctx, m, 0) };
-  return { walk: Math.sign(d), run, ...toMark(ctx, m, Math.sign(d)) };
+  if (Math.abs(d) <= (scratch ? 0.5 : 2) || ctx.noWalk) return { walk: 0, arrived: true, ...toMark(ctx, m, 0, scratch) };
+  return { walk: Math.sign(d), run, ...toMark(ctx, m, Math.sign(d), scratch) };
 }
 const atMark = ({ left, wall }) => ({ left, wall });
 
@@ -52,7 +61,14 @@ const every = (ctx, key, seconds) => {
   }
   return false;
 };
-const VISIT_S = 25; // a visit that hasn't got there by then gives up (the door still brings it)
+const WALL_CHANCE = 0.15; // a wander that runs to a wall to scratch it
+const GROOM_S = 1.5; // one bout of scratching behind the ear
+const VISIT_S = 25; // a leg of a visit that hasn't got there by then, and the run across the room, gives up
+const STUCK_S = 20; // after giving up it doesn't set off again for this long (the door brings it)
+const STROLL = 3 * CAT_W; // the furthest it walks to another window; further, it runs
+const SLEEPY_S = 3; // how much longer a sleeping cat lets you look at another window before it gets up
+const WAKE_S = 1.2; // the stretch it gets up with
+const READY_S = 0.3; // gathered on a ledge before it lets itself down
 // Where the cat drops to the window below: the nearest point of the span, a little inside it.
 const dropSpot = (ctx, span) => Math.min(Math.max(midOf(ctx), span.x0 + 3), span.x1 - 3);
 // Where it climbs to the window above: against the nearer side the span reaches, else the nearer
@@ -62,6 +78,17 @@ function climbSpot(ctx, span) {
   const sides = [MID, ctx.world.width - MID].filter((x) => x >= span.x0 && x <= span.x1);
   const spots = sides.length ? sides : [span.x0 + 3, span.x1 - 3];
   return spots.reduce((a, b) => (Math.abs(b - m) < Math.abs(a - m) ? b : a));
+}
+// How hard another window pulls the cat: one waiting for you, else the one you look at, when the
+// keeper knows an exit to leave by; 0 for a cat that doesn't walk or has just given up getting there.
+// A sleeping cat lets you look a while longer before it gets up for it; a window that waits wakes it
+// at once.
+function pull(ctx) {
+  if (ctx.noWalk || ctx.cued("stuck", STUCK_S)) return 0;
+  const h = ctx.s.house;
+  if (h?.waitingElsewhere?.side) return 0.92;
+  if (!h?.focusedElsewhere?.side) return 0;
+  return ctx.s.behavior.name === "sleep" && ctx.cued("looked", SLEEPY_S) ? 0 : 0.85;
 }
 const typingOrWorking = (ctx) => ctx.snap.typing || ctx.snap.status === "working" || ctx.snap.status === "waiting";
 
@@ -84,15 +111,19 @@ export const BEHAVIORS = [
       const typing = ctx.snap.typing;
       if (!typing) return { pose: "look-up" };
       // faces the prompt, eyes on the cursor (room px)
-      return { pose: "sit", face: typing.cursor + 2 * UX > midOf(ctx) ? "right" : "left" };
+      return { pose: "stand", face: typing.cursor + 2 * UX > midOf(ctx) ? "right" : "left" };
     },
   },
   {
+    // sits, scratches behind its ear once, sits again: one bout, never flicking in and out of it
     name: "groom",
     calm: true,
-    score: () => 0.22,
-    start: timed(3, 5),
-    update: (ctx) => (over(ctx) ? "done" : { pose: Math.floor(ctx.t * 1.25) % 2 ? "groom" : "sit" }),
+    score: () => 0.15,
+    start: (ctx) => {
+      timed(4, 6)(ctx);
+      ctx.data.from = ctx.t + between(ctx, 1, 2);
+    },
+    update: (ctx) => (over(ctx) ? "done" : { pose: ctx.t >= ctx.data.from && ctx.t < ctx.data.from + GROOM_S ? "groom" : "sit" }),
   },
   {
     name: "look",
@@ -141,11 +172,19 @@ export const BEHAVIORS = [
     name: "wander",
     score: (ctx) => (ctx.inner.energy > 0.4 ? 0.3 : 0.1),
     start: (ctx) => {
-      ctx.data.target = between(ctx, MID, ctx.world.width - 1 - MID);
+      // now and then it runs to a wall on purpose and scratches it
+      const walls = [MID, ctx.world.width - MID].filter((m) => atWall(ctx, m));
+      ctx.data.scratch = walls.length > 0 && ctx.random() < WALL_CHANCE;
+      ctx.data.target = ctx.data.scratch ? walls[Math.floor(ctx.random() * walls.length)] : between(ctx, MID, ctx.world.width - 1 - MID);
       ctx.data.until = ctx.t + 12;
     },
     update: (ctx) => {
-      const go = walkTo(ctx, ctx.data.target);
+      const go = walkTo(ctx, ctx.data.target, ctx.data.scratch, ctx.data.scratch);
+      // at the wall it stays until the scratch is over
+      if (go.arrived && ctx.data.scratch && !over(ctx)) {
+        if (ctx.data.doneAt === undefined) ctx.data.doneAt = ctx.t + 1.6;
+        if (ctx.t < ctx.data.doneAt) return { ...atMark(go) };
+      }
       return go.arrived || over(ctx) ? "done" : go;
     },
   },
@@ -175,11 +214,11 @@ export const BEHAVIORS = [
     },
   },
   {
+    // spins round after its tail (the text cat, with one picture of it, turns left and right)
     name: "chase-tail",
     score: (ctx) => (ctx.inner.mood > 0.3 && ctx.inner.energy > 0.5 ? 0.15 : 0.02),
     start: timed(1.5, 2.5),
-    update: (ctx) =>
-      over(ctx) ? "done" : { pose: Math.floor(ctx.t * 6) % 2 ? "walk1" : "walk2", face: Math.floor(ctx.t * 3) % 2 ? "left" : "right" },
+    update: (ctx) => (over(ctx) ? "done" : { pose: "spin", face: Math.floor(ctx.t * 3) % 2 ? "left" : "right" }),
   },
   {
     name: "bat-yarn",
@@ -328,48 +367,82 @@ export const BEHAVIORS = [
     },
   },
   {
-    // another window pulls it: one waiting for you hard, the focused one more with a higher bond.
-    // It walks off the edge on that side (the runtime hands it over there), or to the window below
-    // drops through the floor over the span they share, or to the window above climbs out the top:
-    // up a side when the span reaches one, else up the middle of the span.
+    // another window pulls it: one waiting for you, else the one you look at (the keeper says so
+    // once you have looked at it a moment). Either cuts in on whatever it was doing; asleep, it
+    // lets you look a few seconds more, then gets up with a stretch. The keeper names the exit to
+    // leave by, the first of the way when the window is further than the next one: it walks off
+    // that side (the keeper hands it over there; where the neighbour stands too high to hop to,
+    // the body claws up the side and leaps across), or to the window below drops
+    // through the floor over the span they share, or to the window above climbs out the top: up a
+    // side when the span reaches one, else up the middle of the span. A short way it walks, unless
+    // the window waits or the bond is high; a long one it runs.
     name: "visit",
     priority: true,
-    score: (ctx) => {
-      const h = ctx.s.house;
-      if (h?.waitingElsewhere?.side) return 0.92;
-      if (h?.focusedElsewhere?.side) return 0.3 + 0.5 * ctx.inner.bond;
-      return 0;
+    score: pull,
+    start: (ctx) => {
+      // woken by your look (not by a window that waits): it stretches before it goes
+      ctx.data.woke = ctx.s.ended.sleep === ctx.t && !ctx.s.house?.waitingElsewhere?.side;
     },
-    start: timed(VISIT_S, VISIT_S),
     update: (ctx) => {
       const h = ctx.s.house;
-      const side = h?.waitingElsewhere?.side ?? h?.focusedElsewhere?.side;
-      if (over(ctx)) return "done";
-      if (ctx.body.through && !ctx.body.grounded) return {}; // on its way through the floor or the top
+      const to = h?.waitingElsewhere?.side ? h.waitingElsewhere : h?.focusedElsewhere;
+      if (ctx.body.through && !ctx.body.grounded) return {}; // on its way through a floor, a top or a ledge, or over a side
+      const side = to?.side;
       if (!side || ctx.noWalk) return "done";
-      const run = Boolean(h?.waitingElsewhere?.side) || ctx.inner.bond > 0.5;
-      if (side === "left" || side === "right") return { walk: side === "right" ? 1 : -1, run };
+      if (ctx.data.woke) {
+        if (ctx.data.stretched === undefined) ctx.data.stretched = ctx.t + WAKE_S;
+        if (ctx.t < ctx.data.stretched) return { pose: "stretch" };
+      }
+      // each leg of the way has its own time
+      const leg = `${side}:${to.hops ?? 1}:${to.down ? "down" : ""}`;
+      const fresh = ctx.data.leg !== leg;
+      if (fresh) {
+        ctx.data.leg = leg;
+        ctx.data.until = ctx.t + VISIT_S + ctx.world.width / RUN;
+      }
+      if (over(ctx)) {
+        ctx.s.cues.stuck = ctx.t;
+        return "done";
+      }
+      if (to.down) {
+        // up on a ledge no exit leads on from: gathered a moment, then down through it, ledge by
+        // ledge, to where the way starts
+        if (ctx.data.ledge !== ctx.body.y) Object.assign(ctx.data, { ledge: ctx.body.y, ready: ctx.t + READY_S });
+        return ctx.t < ctx.data.ready ? { pose: "crouch" } : { down: true, pose: "crouch" };
+      }
       const span = ctx.world.exits?.[side];
       if (!span) return "done";
-      const go = walkTo(ctx, side === "down" ? dropSpot(ctx, span) : climbSpot(ctx, span), run);
+      const sideways = side === "left" || side === "right";
+      const mark = sideways ? (side === "right" ? ctx.world.width : 0) : side === "down" ? dropSpot(ctx, span) : climbSpot(ctx, span);
+      // and its own pace
+      if (fresh) ctx.data.run = Boolean(h?.waitingElsewhere?.side) || ctx.inner.bond > 0.5 || Math.abs(mark - midOf(ctx)) > STROLL;
+      if (sideways) return { walk: side === "right" ? 1 : -1, run: ctx.data.run, out: true };
+      const go = walkTo(ctx, mark, ctx.data.run);
       if (!go.arrived) return go;
+      // at the mark, give or take: the last step into the span, when it came at it from outside
+      const m = midOf(ctx);
+      if (m < span.x0 || m > span.x1) return { walk: m < span.x0 ? 1 : -1 };
       return side === "down" ? { drop: true, pose: "crouch" } : { climb: true };
     },
   },
   {
-    // just came in from another window: it walks in from that edge
+    // just came in from another window: it walks in from that side, at the pace it came at, or
+    // lets its fall through the top or its climb through the floor end. Not on its way through to
+    // a window further on: the visit goes on.
     name: "arrive",
     priority: true,
-    score: (ctx) => (ctx.cued("arrive", 1) ? 0.97 : 0),
+    score: (ctx) => (ctx.cued("arrive", 1) && !pull(ctx) ? 0.97 : 0),
     start: (ctx) => {
       ctx.data.side = ctx.s.arriveSide;
+      ctx.data.run = Math.abs(ctx.body.vx) > WALK + 1;
       ctx.data.until = ctx.t + 4;
     },
     update: (ctx) => {
+      if (ctx.data.side === "above" || ctx.data.side === "below") return ctx.body.grounded || over(ctx) ? "done" : {};
       const x = ctx.body.x;
       const inside = ctx.data.side === "right" ? x <= ctx.world.width - CAT_W - 6 * UX : x >= 6 * UX;
       if (inside || over(ctx) || ctx.noWalk) return "done";
-      return { walk: ctx.data.side === "right" ? -1 : 1 };
+      return { walk: ctx.data.side === "right" ? -1 : 1, run: ctx.data.run };
     },
   },
 ];

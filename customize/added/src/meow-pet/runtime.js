@@ -525,8 +525,8 @@ export function startCat({ env = process.env, now = Date.now, schedule = realSch
       signals.once?.("SIGCONT", continued);
     }),
     // the window's ledges [{ c0, c1, row }] and rows kept out; scrolled: rows the frame moved up;
-    // prompt: { col } where the prompt's cursor is; floor: the first row under the frame, in the
-    // default renderer
+    // prompt: { col } where the prompt's cursor is; floor: the row the cat's floor is on top of: the
+    // prompt box's rule, else the first row under the frame in the default renderer
     setLedges: guard(setLedges),
     // the keeper's cat message (desktop px) while its box is over this window, else null
     render: () => mine(),
