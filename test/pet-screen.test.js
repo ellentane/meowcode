@@ -130,7 +130,7 @@ suite("ledges from the frame", () => {
     setScreenRuntime(rt);
     const f = frameFrom(["", TEXT, TEXT, TEXT, TEXT, "", TEXT, "❯ x"]);
     draw(f, stylePool(), { cursor: { x: 3, y: 7 } });
-    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }, { c0: 2, c1: 26, row: 6 }], keepOut: [{ y0: 7, y1: 7 }], scrolled: 0, prompt: { col: 3 }, floor: 8 }]);
+    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }, { c0: 2, c1: 26, row: 6 }], keepOut: [], scrolled: 0, prompt: { col: 3 }, floor: 8 }]);
     setScreenRuntime(null);
   });
   test("a ledge is at least the cat's width, 64 px in the terminal's cells", () => {
@@ -201,7 +201,7 @@ suite("the default renderer's rows", () => {
     setScreenRuntime(rt);
     // frame row 2 is the terminal's first: the ledge on frame row 1 is above it
     draw(frameFrom(["", TEXT, "", TEXT, "", "", "", "❯ x"]), stylePool(), { cursor: { x: 3, y: 7 }, top: -2 });
-    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }], keepOut: [{ y0: 5, y1: 5 }], scrolled: 0, prompt: { col: 3 }, floor: 6 }]);
+    expect(rt.told.ledges).toEqual([{ ledges: [{ c0: 2, c1: 26, row: 1 }], keepOut: [], scrolled: 0, prompt: { col: 3 }, floor: 6 }]);
     setScreenRuntime(null);
   });
   test("Final review C1: the default renderer tells the first row under its frame, fullscreen doesn't", () => {
@@ -359,11 +359,12 @@ suite("the prompt box", () => {
   test("Final review I1: the prompt box's top rule is a ledge across its width, the rows under it are kept out", () => {
     const rule = "─".repeat(40);
     const s = screenFrom(["", "", "", "  hello world, this is text  ", "", "", "", rule, "❯ a", "  b", "  c", "  longer line of text here", rule], 40, 13);
-    expect(promptBox(s, 8)).toEqual({ ledge: { c0: 0, c1: 39, row: 7 }, keepOut: [{ y0: 8, y1: 12 }] });
-    expect(promptKeepOut(s, 8)).toEqual([{ y0: 8, y1: 12 }]);
-    // a rule inset from the sides is a ledge where it is drawn
-    const inset = screenFrom(["text", "", "  " + "─".repeat(34), "❯ a"], 40, 4);
-    expect(promptBox(inset, 3).ledge).toEqual({ c0: 2, c1: 35, row: 2 });
+    expect(promptBox(s)).toEqual({ ledge: { c0: 0, c1: 39, row: 7 }, keepOut: [{ y0: 8, y1: 12 }] });
+    expect(promptKeepOut(s)).toEqual([{ y0: 8, y1: 12 }]);
+    // a rule a column in from each side is still the box's; one further in is the transcript's
+    const inset = (n) => screenFrom(["text", "", " ".repeat(n) + "─".repeat(40 - 2 * n), "❯ a"], 40, 4);
+    expect(promptBox(inset(1)).ledge).toEqual({ c0: 1, c1: 38, row: 2 });
+    expect(promptBox(inset(2)).ledge).toBe(null);
   });
   test("Final review I1: in fullscreen, with the cursor inside the box and text right above it, the rule is told as a ledge", () => {
     const rt = fakeRuntime();
@@ -376,10 +377,173 @@ suite("the prompt box", () => {
     expect(told.keepOut).toEqual([{ y0: 4, y1: 6 }]);
     setScreenRuntime(null);
   });
-  test("no rule above the cursor: from the cursor row down", () => {
+  test("the floor is the prompt's rule: the prompt and the status lines under it are no place for the cat", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    const rule = "─".repeat(40);
+    const lines = ["", "  hello world, this is text", "", rule, "❯ typing", rule, "  status line one", "  status line two"];
+    draw(frameFrom(lines), stylePool(), { cursor: { x: 9, y: 4 }, alt: false, top: -2 });
+    expect(rt.told.ledges.at(-1).floor).toBe(1); // frame row 3, terminal row 1
+    draw(frameFrom(lines), stylePool(), { cursor: { x: 9, y: 4 }, alt: true, top: 0 });
+    expect(rt.told.ledges.at(-1).floor).toBe(3);
+    setScreenRuntime(null);
+  });
+  test("a dialog in the prompt's place: the floor stays where the rule was above the frame's end", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    const rule = "─".repeat(40);
+    const prompt = ["", "  hello world, this is text", "", rule, "❯ typing", rule, "  status line one", "  status line two"];
+    const dialog = ["", "  hello world, this is text", "", "", "  Do you want to proceed?", "  1. Yes", "  2. No", "", "  esc to cancel"];
+    // fullscreen with no rule seen yet: no floor of its own (the grid's bottom)
+    draw(frameFrom(dialog), stylePool(), { cursor: { x: 0, y: 8 }, alt: true, top: 0 });
+    expect(rt.told.ledges.at(-1).floor).toBeUndefined();
+    draw(frameFrom(prompt), stylePool(), { cursor: { x: 9, y: 4 }, alt: true, top: 0 });
+    expect(rt.told.ledges.at(-1).floor).toBe(3);
+    // the dialog's frame is a row taller: five rows up from its end, as the rule was
+    draw(frameFrom(dialog), stylePool(), { cursor: { x: 0, y: 8 }, alt: true, top: 0 });
+    expect(rt.told.ledges.at(-1).floor).toBe(4);
+    draw(frameFrom(dialog), stylePool(), { cursor: { x: 0, y: 8 }, alt: false, top: -3 });
+    expect(rt.told.ledges.at(-1).floor).toBe(1);
+    setScreenRuntime(null);
+  });
+  test("the paw prints stand on the prompt's rule, not on the status lines", () => {
+    const rt = fakeRuntime();
+    setScreenRuntime(rt);
+    setCatLook(textLook);
+    const rule = "─".repeat(40);
+    const fr = frameFrom(["", "  some text here", "", rule, "❯ typing", rule, "  status line"]);
+    const pool = stylePool();
+    draw(fr, pool, { cursor: { x: 9, y: 4 } });
+    rt.leave({ room: "a", side: "left", at: Date.now(), title: "other", name: null });
+    draw(fr, pool, { cursor: { x: 9, y: 4 } });
+    expect([...fr.text()[2]].filter((ch) => ch === "·")).toHaveLength(6);
+    expect(fr.text()[6]).not.toContain("·");
+    rt.leave(null);
+    draw(fr, pool, { cursor: { x: 9, y: 4 } });
+    setScreenRuntime(null);
+  });
+  test("no rule on the frame: no box, and nothing kept out", () => {
     const s = screenFrom(["", "", "", "text text text text", "❯ x"], 40, 5);
-    expect(promptKeepOut(s, 4)).toEqual([{ y0: 4, y1: 4 }]);
-    expect(promptKeepOut(s, -1)).toEqual([]);
+    expect(promptBox(s)).toEqual({ ledge: null, keepOut: [] });
+    expect(promptKeepOut(s)).toEqual([]);
+  });
+
+  // Frames as Meowcode draws them, 60 columns wide. The renderer's cursor is not where you type:
+  // it is parked under the frame (the default renderer) or on its last row (fullscreen), so the
+  // box is found from the frame alone.
+  const W = 60;
+  const RULE = "─".repeat(W);
+  const said = ["⏺ Here is what changed in the gait:", "  the turn now goes through the frame facing you.", ""];
+  const status = ["  ? for shortcuts                         ◐ medium · /effort", "  ⏵⏵ accept edits on (shift+tab to cycle)"];
+  const prompt = (...typed) => [RULE, ...(typed.length ? typed : ["❯ "]).map((t, i) => (i ? `  ${t}` : `❯ ${t}`.trimEnd() || "❯")), RULE, ...status];
+  const topOf = (lines, opts) => promptBox(screenFrom(lines, W), opts).ledge?.row ?? null;
+  // what the renderer hands the cat as the cursor
+  const parked = (lines, alt) => ({ cursor: { x: 0, y: alt ? lines.length - 1 : lines.length }, alt, top: 0 });
+  const floorTold = (lines, alt) => {
+    const rt = fakeRuntime({ ...GRID, cols: W, rows: 40 });
+    setScreenRuntime(rt);
+    draw(frameFrom(lines, W), stylePool(), parked(lines, alt));
+    setScreenRuntime(null);
+    return rt.told.ledges.at(-1);
+  };
+
+  test("the idle prompt: the floor is its top rule in both renderers, wherever the renderer parks its cursor", () => {
+    const lines = [...said, ...prompt()];
+    expect(topOf(lines)).toBe(3);
+    for (const alt of [false, true]) {
+      const told = floorTold(lines, alt);
+      expect(told.floor).toBe(3);
+      expect(told.keepOut).toEqual([{ y0: 4, y1: lines.length - 1 }]);
+      expect(told.ledges.at(-1)).toEqual({ c0: 0, c1: W - 1, row: 3 });
+    }
+  });
+  test("the spinner and the todo list over the prompt are not the box", () => {
+    const working = ["⏺ Bash(bun test test/pet-gait.test.js)", "  ⎿  Running…", "", "✻ Cooking… (12s · ↓ 1.2k tokens · esc to interrupt)", "  ⎿  ☒ Read the gait", "     ☐ Fix the turn", "     ☐ Run the tests", ""];
+    expect(topOf([...working, ...prompt()])).toBe(working.length);
+  });
+  test("a prompt of many lines: the top rule, however far over the bottom one", () => {
+    const typed = Array.from({ length: 18 }, (_, i) => `line ${i + 1} of a long prompt`);
+    const lines = [...said, ...prompt(...typed)];
+    expect(topOf(lines)).toBe(3);
+    for (const alt of [false, true]) expect(floorTold(lines, alt).floor).toBe(3);
+  });
+  test("a title in the top rule, and the list of commands under the prompt", () => {
+    const titled = "─".repeat(8) + " plan mode " + "─".repeat(W - 19);
+    const list = ["  /cat      the cat: how it is and where", "  /clear    start a new conversation", "  /compact  keep a summary", "  /config   settings", "  /cost     this session's cost"];
+    const lines = [...said, titled, "❯ /c", RULE, ...list];
+    expect(topOf(lines)).toBe(3);
+  });
+  test("a permission dialog in the prompt's place: its top rule is the floor, its body is kept out", () => {
+    const dialog = [
+      "⏺ Bash(rm -rf build)",
+      "",
+      RULE,
+      " Bash command",
+      "",
+      "   rm -rf build",
+      "   Remove the build directory",
+      "",
+      " Do you want to proceed?",
+      " ❯ 1. Yes",
+      "   2. Yes, and don't ask again for rm commands in this project",
+      "   3. No, and tell Meow what to do differently (esc)",
+    ];
+    expect(promptBox(screenFrom(dialog, W))).toEqual({ ledge: { c0: 0, c1: W - 1, row: 2 }, keepOut: [{ y0: 3, y1: dialog.length - 1 }] });
+    for (const alt of [false, true]) expect(floorTold(dialog, alt).floor).toBe(2);
+  });
+  test("a dialog showing a plan with a rule and a table in it: still the dialog's own top rule", () => {
+    const plan = [
+      ...said,
+      RULE,
+      " Ready to code?",
+      "",
+      " Here is the plan:",
+      "   Fix the cat",
+      "   " + "─".repeat(W - 6),
+      "   ┌──────────┬──────────────┐",
+      "   │ file     │ change       │",
+      "   ├──────────┼──────────────┤",
+      "   │ gait.js  │ the turn     │",
+      "   └──────────┴──────────────┘",
+      "",
+      " Would you like to proceed?",
+      " ❯ 1. Yes, and auto-accept edits",
+      "   2. Yes, and manually approve edits",
+      "   3. No, keep planning",
+    ];
+    expect(topOf(plan)).toBe(3);
+  });
+  test("rules in the transcript are not the box: markdown's, a command's output, a box drawn all round", () => {
+    const transcript = [
+      "⏺ Two parts:",
+      "",
+      "  " + "─".repeat(W - 2),
+      "",
+      "  the second part",
+      "",
+      "⏺ Bash(printf '─%.0s' {1..60})",
+      "  ⎿  " + "─".repeat(W - 5),
+      "",
+      "⏺ " + "─".repeat(W - 2),
+      "",
+      "╭" + "─".repeat(W - 2) + "╮",
+      "│ a note in a box" + " ".repeat(W - 17) + "│",
+      "╰" + "─".repeat(W - 2) + "╯",
+      "",
+    ];
+    // on their own they are no box at all
+    expect(promptBox(screenFrom(transcript, W))).toEqual({ ledge: null, keepOut: [] });
+    // and right over the prompt they don't lift the floor off the prompt's rule
+    expect(topOf([...transcript, ...prompt()])).toBe(transcript.length);
+    expect(topOf([...transcript, RULE, " Do you want to proceed?", " ❯ 1. Yes", "   2. No"])).toBe(transcript.length);
+  });
+  test("only what the terminal shows counts: a rule scrolled off its top is not the box", () => {
+    const tall = [RULE, ...Array.from({ length: 30 }, (_, i) => `  row ${i}`)];
+    expect(topOf(tall)).toBe(0);
+    expect(topOf(tall, { rows: 24 })).toBe(null);
+    // nor one further up the frame than a prompt could be tall
+    const far = [RULE, ...Array.from({ length: 40 }, (_, i) => `  row ${i}`), ...prompt()];
+    expect(topOf(far)).toBe(41);
   });
 });
 
@@ -407,6 +571,8 @@ suite("the text cat in the frame", () => {
   test("cellCat: the box and the yarn snap to cell lines, a hop lifts the feet, an effect takes its cell", () => {
     expect(cellCat(catAt(4, 2, { x: GRID.x + 46 }), GRID)).toMatchObject({ x: 5, y: 2, pose: "sit", facing: "right" });
     expect(cellCat(catAt(4, 2, { rise: 20 }), GRID).y).toBe(1);
+    // a frame drawn a little under the foot line (the spin's back view) doesn't lower the text cat
+    expect(cellCat(catAt(4, 2, { rise: -12 }), GRID).y).toBe(2);
     const c = cellCat(catAt(4, 2, { effects: [{ glyph: "z", x: GRID.x + 59, y: GRID.y + 39 }], props: [{ kind: "yarn", x: GRID.x + 201, y: GRID.y + 60 }] }), GRID);
     expect(c.effects).toEqual([{ glyph: "z", x: 5, y: 1 }]);
     expect(c.props).toEqual([{ kind: "yarn", x: 20, y: 2 }]);

@@ -2,8 +2,8 @@
 // the transcript never re-renders for the cat and a cat frame costs no React work.
 //
 // Each frame, catFrame finds the window's ledges in it (world.js's scanLedges: the top of each
-// block of text at least the cat's width, and the prompt box's top rule; the rest of the prompt
-// box kept out) and tells the runtime, with how far the frame scrolled. The scan reruns only when
+// block of text at least the cat's width, and the top rule of the prompt box or of the dialog in
+// its place; the rest of that box kept out) and tells the runtime, with how far the frame scrolled. The scan reruns only when
 // a row's content changes or the frame moves on the terminal. Then the cat is drawn one of two ways: with kitty graphics (catOutput returns the
 // escape sequences, written after the frame) or as the text cat in the frame's cells
 // (cell-view.js). catOutput says which each frame; catFrame runs before it, so it goes by the last
@@ -15,7 +15,11 @@
 // once it is taller than the terminal). Everything told to the runtime or read from its grid is in
 // terminal rows; the frame's cells and the renderer's positions are in frame rows. The default
 // renderer's frame is often shorter than the terminal, and the renderer can't place anything below
-// it, so the runtime is told the first row under it (`floor`) and the cat's floor is there.
+// it. The cat's floor is the top rule of the box at the foot of the frame (promptBox): the prompt
+// and the status lines under it are no place for it, nor is a dialog's body. With no such rule on
+// the frame (a screen drawn another way) the floor stays as far above the frame's end as the rule
+// last was; before any rule was seen it is the first row under the frame, in the default renderer.
+// The runtime is told it as `floor`.
 //
 // The mouse: a press on the cat picks it up (a press and release without moving pets it; a drag
 // carries it and lets it drop); a click on the yarn knocks it along; a click on blank space is a
@@ -63,25 +67,47 @@ export function tracePrints(trace, columns, now) {
   return out;
 }
 
-// The prompt box: its top rule (the nearest row above the cursor that is mostly ─) is always a
-// ledge, across the rule's whole width, and the rows under it to the bottom of the screen are kept
-// out; with no rule, the rows from the cursor's down are. -> { ledge: { c0, c1, row } | null,
-// keepOut: [{ y0, y1 }] }
-export function promptBox(screen, cursorRow) {
-  if (!(cursorRow >= 0) || cursorRow >= screen.height) return { ledge: null, keepOut: [] };
-  for (let y = cursorRow - 1; y >= 0 && y >= cursorRow - 12; y--) {
-    let rule = 0, c0 = -1, c1 = -1;
-    for (let x = 0; x < screen.width; x++)
-      if (screen.at(x, y).char === "─") {
-        rule++;
-        if (c0 < 0) c0 = x;
-        c1 = x;
-      }
-    if (rule >= screen.width / 2) return { ledge: { c0, c1, row: y }, keepOut: [{ y0: y + 1, y1: screen.height - 1 }] };
+const BOX_GAP = 32; // the most rows from one rule of the box at the foot of the frame up to the next (a long prompt)
+
+// Row y as a rule across the frame, { c0, c1 }, or null: ─ from the first column (or the second) to
+// the last (or the one before it) with nothing else at its ends, over at least half the width (a
+// title may sit in it). That is how the renderer draws the top and bottom of the prompt box and the
+// top of a dialog; a rule in the transcript (markdown's, a table's, a command's output) starts
+// further in or behind a bullet, and a box drawn all round starts with its corner.
+function ruleAt(screen, y) {
+  let n = 0, c0 = -1, c1 = -1, first = -1, last = -1;
+  for (let x = 0; x < screen.width; x++) {
+    const ch = screen.at(x, y).char;
+    if (ch === "" || ch === " ") continue;
+    if (first < 0) first = x;
+    last = x;
+    if (ch !== "─") continue;
+    n++;
+    if (c0 < 0) c0 = x;
+    c1 = x;
   }
-  return { ledge: null, keepOut: [{ y0: cursorRow, y1: screen.height - 1 }] };
+  return n >= screen.width / 2 && c0 === first && c0 <= 1 && c1 === last && c1 >= screen.width - 2 ? { c0, c1 } : null;
 }
-export const promptKeepOut = (screen, cursorRow) => promptBox(screen, cursorRow).keepOut;
+
+// The box at the foot of the frame: the prompt (a rule over what you type and one under it, the
+// status lines below) or the dialog in its place (a rule over it only). Its top rule is always a
+// ledge, across the rule's width, and the rows under it to the frame's end are kept out. The top
+// rule is the highest of the rules found going up from the frame's end, each no more than BOX_GAP
+// rows over the one before, within the last `rows` rows (what the terminal shows; all of them
+// when not given). The frame says where nothing else: the renderer's cursor is parked at the
+// frame's end, not where you type. -> { ledge: { c0, c1, row } | null, keepOut: [{ y0, y1 }] }
+export function promptBox(screen, { rows } = {}) {
+  const from = rows > 0 ? Math.max(0, screen.height - rows) : 0;
+  let top = null;
+  for (let y = screen.height - 1; y >= from; y--) {
+    if (top && top.row - y > BOX_GAP) break;
+    const rule = ruleAt(screen, y);
+    if (rule) top = { ...rule, row: y };
+  }
+  if (!top) return { ledge: null, keepOut: [] };
+  return { ledge: top, keepOut: top.row + 1 < screen.height ? [{ y0: top.row + 1, y1: screen.height - 1 }] : [] };
+}
+export const promptKeepOut = (screen, opts) => promptBox(screen, opts).keepOut;
 
 // ---------------------------------------------------------------- colours
 
@@ -169,6 +195,8 @@ let kittyAttach = 0; // the attach kittyView uploaded to (a background session's
 let placed = false; // kittyView has placements on screen
 let top = 0; // the terminal row of the last frame's first row
 let frameRows = null; // the last frame's height
+let floorRow = null; // the frame row the cat's floor is on top of: the prompt's, else the frame's end
+let promptRows = null; // the rows from the prompt's rule to the frame's end, when a rule was last found
 let told = null; // the cell size last told to the runtime, as "<w>x<h>"
 let asked = null; // the attach and width the cell was last asked for (a background session's)
 let holdCell = false; // a new attach's terminal hasn't answered yet: upstream's cell is the last one's
@@ -189,6 +217,8 @@ export function setScreenRuntime(rt) {
   rowHashes = null;
   top = 0;
   frameRows = null;
+  floorRow = null;
+  promptRows = null;
   told = null;
   asked = null;
   holdCell = false;
@@ -299,7 +329,7 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
       const scrolled = rowHashes ? scrollShift(rowHashes, hashes) + wasTop - top : 0;
       rowHashes = hashes;
       const cursor = ctx.cursor;
-      const box = promptBox(s, Number.isInteger(cursor?.y) ? cursor.y : -1);
+      const box = promptBox(s, { rows: rt.grid()?.rows });
       const kept = box.keepOut;
       const minCols = Math.ceil(CAT_PX / (cell ?? rt.grid()?.cell ?? DEFAULT_CELL).w);
       // the scan leaves the rule's row to the rule's own ledge; a ledge on the terminal's first row
@@ -309,14 +339,19 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
         .map((l) => ({ ...l, row: l.row + top }))
         .filter((l) => l.row >= 1);
       const keepOut = kept.map((k) => ({ y0: k.y0 + top, y1: k.y1 + top }));
-      const floor = ctx.alt ? {} : { floor: top + screen.height };
+      // on the box's top rule; with none on this frame, where the rule last was above the frame's
+      // end, so a screen without one doesn't let the cat down among the status lines; before any
+      // rule, under the frame (the default renderer's; fullscreen's is the grid's)
+      if (box.ledge) promptRows = screen.height - box.ledge.row;
+      floorRow = box.ledge ? box.ledge.row : promptRows === null ? screen.height : Math.max(1, screen.height - promptRows);
+      const floor = floorRow < screen.height || !ctx.alt ? { floor: top + floorRow } : {};
       rt.setLedges({ ledges, keepOut, scrolled, ...(Number.isInteger(cursor?.x) ? { prompt: { col: cursor.x } } : {}), ...floor });
     }
     if (kitty || !look) return;
     const cat = cellCat(rt.render(), rt.grid());
     const style = { styleOf: (c) => styleFor(pool, c) };
     if (cat) written = paintCat(s, catCells(cat, look.sprite).map((c) => ({ ...c, y: c.y - top })), style);
-    else written = paintCat(s, printsNow(rt, screen.width).map((x) => ({ x, y: screen.height - 1, ch: "·", kind: "trace" })), style);
+    else written = paintCat(s, printsNow(rt, screen.width).map((x) => ({ x, y: Math.max(0, (floorRow ?? screen.height) - 1), ch: "·", kind: "trace" })), style);
   } catch {
     off = true; // the cat is gone for this session; the frame is left as the renderer drew it
     written = [];
@@ -358,9 +393,9 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting
     const rowOne = Number.isInteger(firstRow) ? firstRow : top;
     const cat = kitty ? runtime.render() : null;
     const grid = kitty ? runtime.grid() : null;
-    // the paws' 8 px stand on the line under the frame's last row (this frame's, on the terminal),
-    // the floor the runtime was told
-    const floor = grid && grid.y + Math.min(grid.rows, rowOne + (frameRows ?? grid.rows)) * grid.cell.h;
+    // the paws' 8 px stand on the floor the runtime was told: the prompt's rule, else the line under
+    // the frame's last row (this frame's, on the terminal)
+    const floor = grid && grid.y + Math.min(grid.rows, rowOne + (floorRow ?? frameRows ?? grid.rows)) * grid.cell.h;
     const prints = grid ? printsNow(runtime, grid.cols).map((col) => ({ x: grid.x + col * grid.cell.w, y: floor - PAW_H })) : [];
     if (cat || prints.length) {
       placed = true;
