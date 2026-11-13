@@ -27,6 +27,12 @@ bun fork rollback        back to the previous build (instant)
 bun fork doctor          launcher, current binary, store
 ```
 
+`/rewind` opens the normal checkpoint picker. `/rewind last` (or `/rewind reply`)
+rewinds just the latest visible assistant response, including its streamed thinking/text
+blocks, while keeping the user request and working files. It uses the native conversation
+rewind and saves the retained head so the removed response stays out after restarting.
+It does not send a retry; enter your next message when ready.
+
 Inside Meowcode, `/update` first shows what is new: upstream's release notes from the installed
 release up to the newest one, in a popup over the faded session. A summary written by a model
 comes first (cached per range of notes; written as soon as the statusline sees a new release, so
