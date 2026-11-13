@@ -22,3 +22,7 @@ __pycache__/
 # deminify pipeline scratch
 tools/deminify/work/
 tools/deminify/snap/
+
+# Local tool state and exported sessions
+.serena/
+session-*.md
