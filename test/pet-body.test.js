@@ -170,6 +170,120 @@ suite("exits", () => {
     expect(b.x).toBe(0);
     expect(b.exited).toBeUndefined();
   });
+  // The two rooms' texts are apart (terminal margins, the gap between the windows): each room has
+  // its half of that, and the cat walks every pixel of it.
+  const wide = { ...floor, exits: { left: null, right: { land: 84, gap: 40 } } };
+  test("it walks on over its half of the gap, and is out once its middle is half way across, going that way", () => {
+    let b = { x: 500, y: 84, vx: 0, vy: 0, facing: "right", grounded: true };
+    let before = b;
+    for (let i = 0; i < 400 && !b.exited; i++) {
+      before = b;
+      b = stepBody(b, 1 / 30, wide, { walk: 1, run: true, jump: 0 });
+      expect(b.x - before.x).toBeLessThanOrEqual(70 / 30 + 1e-9);
+      expect(b).toMatchObject({ y: 84, grounded: true });
+    }
+    expect(b.exited).toBe("right");
+    expect(before.x + 32).toBeLessThan(560 + 20);
+    expect(b.x + 32).toBeGreaterThanOrEqual(560 + 20);
+    // coming the other way over the same line it is not sent straight back
+    const back = stepBody({ x: 560 + 20 - 32, y: 84, vx: 0, vy: 0, facing: "left", grounded: true }, 1 / 30, wide, { walk: -1, run: true, jump: 0 });
+    expect(back.exited).toBeUndefined();
+    expect(back.x).toBeLessThan(560 + 20 - 32);
+  });
+  test("just in from the room next door it is where it is, and walks in from there", () => {
+    // no way back to that room from here: still it isn't pulled inside
+    let b = clampIntoWorld({ x: -52, y: 84, vx: 70, vy: 0, facing: "right", grounded: true, entering: true }, floor);
+    expect(b).toMatchObject({ x: -52, grounded: true, entering: true });
+    for (let i = 0; i < 30; i++) {
+      const next = stepBody(b, 1 / 30, floor, { walk: 1, run: true, jump: 0 });
+      expect(next.x - b.x).toBeLessThanOrEqual(70 / 30 + 1e-9);
+      expect(next).toMatchObject({ y: 84, grounded: true });
+      b = next;
+    }
+    expect(b.x).toBeGreaterThan(0);
+    expect(b.entering).toBeUndefined();
+    // inside, that side is a wall again
+    for (let i = 0; i < 60; i++) b = stepBody(b, 1 / 30, floor, { walk: -1, run: true, jump: 0 });
+    expect(b.x).toBe(0);
+    // and without having just come in, a world change puts it inside
+    expect(clampIntoWorld({ x: -52, y: 84, vx: 0, vy: 0, facing: "right", grounded: true }, floor).x).toBe(0);
+  });
+  // the room next door, 40 px of gap away, its land at `land` in this room's pixels
+  const nextDoor = (land) => ({ width: 560, height: 600, platforms: [{ x0: 0, x1: 559, y: 600 }, { x0: 0, x1: 559, y: land }], props: [] });
+  const goOn = (b, land, intent) => {
+    const { exited, ...rest } = b;
+    let n = { ...rest, x: b.x - 560 - 40, entering: true };
+    for (let i = 0; i < 300 && !n.grounded; i++) n = stepBody(n, 1 / 30, nextDoor(land), intent);
+    return n;
+  };
+  test("a hop to a higher land carries it over the gap: it comes down on the land, at a walk or a run", () => {
+    const step = { width: 560, height: 210, platforms: [{ x0: 0, x1: 559, y: 210 }], props: [], exits: { left: null, right: { land: 150, gap: 40 } } };
+    for (const run of [false, true]) {
+      let b = { x: 400, y: 210, vx: 0, vy: 0, facing: "right", grounded: true };
+      for (let i = 0; i < 600 && !b.exited; i++) b = stepBody(b, 1 / 30, step, { walk: 1, run, jump: 0 });
+      expect(b.exited).toBe("right");
+      expect(b.grounded).toBe(false);
+      const there = goOn(b, 150, { walk: 1, run, jump: 0 });
+      expect(there).toMatchObject({ y: 150, grounded: true });
+      expect(there.x + 32).toBeGreaterThanOrEqual(0);
+    }
+  });
+  test("a neighbour too high to hop to: it claws up the side until its feet are over the land, leaps the gap and comes down on it", () => {
+    const high = { width: 560, height: 600, platforms: [{ x0: 0, x1: 559, y: 600 }], props: [], exits: { left: null, right: { land: 300, gap: 40, climb: true } } };
+    const out = { walk: 1, run: true, jump: 0, out: true };
+    let b = { x: 400, y: 600, vx: 0, vy: 0, facing: "right", grounded: true };
+    const climbed = [];
+    for (let i = 0; i < 600 && !b.exited; i++) {
+      b = stepBody(b, 1 / 30, high, out);
+      if (b.climb) climbed.push(b);
+    }
+    // up the side, flush against it, at the climb's pace, to a little over the land
+    expect(climbed.length).toBeGreaterThan(60);
+    expect(climbed.every((c) => c.x === 496 && c.climb === "right" && c.through === "over" && c.facing === "right")).toBe(true);
+    expect(climbed.every((c, i) => i === 0 || Math.abs(climbed[i - 1].y - c.y - 110 / 30) < 1e-6)).toBe(true);
+    expect(climbed.at(-1).y).toBeGreaterThan(300 - 8);
+    expect(b.exited).toBe("right");
+    expect(b.y).toBeLessThan(300);
+    const there = goOn(b, 300, out);
+    expect(there).toMatchObject({ y: 300, grounded: true });
+    expect(there.through).toBeUndefined();
+    expect(there.x + 32).toBeGreaterThanOrEqual(0);
+  });
+  test("it climbs to a neighbour only when it means to leave that way; else the side is a wall", () => {
+    const high = { width: 560, height: 600, platforms: [{ x0: 0, x1: 559, y: 600 }], props: [], exits: { left: null, right: { land: 300, gap: 40, climb: true } } };
+    let b = { x: 400, y: 600, vx: 0, vy: 0, facing: "right", grounded: true };
+    for (let i = 0; i < 200; i++) b = stepBody(b, 1 / 30, high, { walk: 1, run: true, jump: 0 });
+    expect(b).toMatchObject({ x: 496, y: 600, grounded: true });
+    expect(b.exited).toBeUndefined();
+    // the window it was climbing to goes away: it lets go and is back on the floor
+    for (let i = 0; i < 30; i++) b = stepBody(b, 1 / 30, high, { walk: 1, run: true, jump: 0, out: true });
+    expect(b.climb).toBe("right");
+    for (let i = 0; i < 60; i++) b = stepBody(b, 1 / 30, { ...high, exits: { left: null, right: null } }, { walk: 0 });
+    expect(b).toMatchObject({ y: 600, grounded: true });
+    expect(b.climb).toBeUndefined();
+    expect(b.through).toBeUndefined();
+  });
+});
+
+suite("down off a ledge", () => {
+  const shelves = { width: 560, height: 400, platforms: [{ x0: 0, x1: 559, y: 400 }, { x0: 0, x1: 559, y: 200 }, { x0: 0, x1: 559, y: 300 }], props: [] };
+  const settle = (b, intent) => {
+    for (let i = 0; i < 200 && (i === 0 || !b.grounded); i++) b = stepBody(b, 1 / 30, shelves, intent);
+    return b;
+  };
+  test("a hop, then through the ledge it stood on to the next thing under it, one at a time", () => {
+    let b = { x: 100, y: 200, vx: 0, vy: 0, facing: "right", grounded: true };
+    const first = stepBody(b, 1 / 30, shelves, { down: true });
+    expect(first).toMatchObject({ grounded: false, through: "ledge", x: 100 });
+    expect(first.vy).toBeLessThan(0);
+    b = settle(b, { down: true });
+    expect(b).toMatchObject({ x: 100, y: 300, grounded: true });
+    expect(b.through).toBeUndefined();
+    b = settle(b, { down: true });
+    expect(b).toMatchObject({ x: 100, y: 400, grounded: true });
+    // on the floor there is nowhere down to go
+    expect(stepBody(b, 1 / 30, shelves, { down: true })).toMatchObject({ y: 400, grounded: true });
+  });
 });
 
 // Down into the window below and up into the one above: the floor opens over the span the window

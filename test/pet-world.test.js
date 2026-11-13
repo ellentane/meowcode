@@ -159,16 +159,39 @@ suite("neighbors", () => {
 
   test("the fixture's two windows are neighbours both ways", () => {
     const { a, b, footY } = pair();
-    expect(neighbors([a, b], a, footY)).toEqual({ left: null, right: { id: "b", land: b.bottom } });
-    expect(neighbors([a, b], b, footY)).toEqual({ left: { id: "a", land: a.bottom }, right: null });
+    // gap: the px between the two texts, the same from either side
+    const gap = b.x0 - (a.x1 + 1);
+    expect(gap).toBe(9);
+    expect(neighbors([a, b], a, footY)).toEqual({ left: null, right: { id: "b", land: b.bottom, gap } });
+    expect(neighbors([a, b], b, footY)).toEqual({ left: { id: "a", land: a.bottom, gap }, right: null });
   });
-  test("a window whose floor is up to 64 px higher is reached, 65 px higher is out of reach", () => {
+  test("a window whose floor is up to 64 px higher is hopped to; higher than that it is climbed to, up the side", () => {
     const { a, b, footY } = pair();
     const higher = (dy) => ({ ...b, top: b.top - dy, bottom: b.bottom - dy, platforms: b.platforms.map((p) => ({ ...p, y: p.y - dy })) });
-    expect(neighbors([a, higher(30)], a, footY).right).toEqual({ id: "b", land: footY - 30 });
-    expect(neighbors([a, higher(64)], a, footY).right).toEqual({ id: "b", land: footY - 64 });
-    expect(neighbors([a, higher(65)], a, footY).right).toBe(null);
-    expect(neighbors([a, higher(200)], a, footY).right).toBe(null);
+    expect(neighbors([a, higher(30)], a, footY).right).toEqual({ id: "b", land: footY - 30, gap: 9 });
+    expect(neighbors([a, higher(64)], a, footY).right).toEqual({ id: "b", land: footY - 64, gap: 9 });
+    expect(neighbors([a, higher(65)], a, footY).right).toEqual({ id: "b", land: footY - 65, gap: 9, climb: true });
+    expect(neighbors([a, higher(200)], a, footY).right).toEqual({ id: "b", land: footY - 200, gap: 9, climb: true });
+    // and back down it is a drop, on foot
+    expect(neighbors([a, higher(200)], higher(200), footY - 200).left).toEqual({ id: "a", land: footY, gap: 9 });
+  });
+  test("a climb goes to the nearest surface above (the floor), and needs two cats' height of window over it on both sides", () => {
+    const left = { id: "l", x0: 0, x1: 999, top: 0, bottom: 800, platforms: [{ x0: 0, x1: 999, y: 800 }] };
+    const right = (top, ...ys) => ({ id: "r", x0: 1005, x1: 1999, top, bottom: 500, platforms: [{ x0: 1005, x1: 1999, y: 500 }, ...ys.map((y) => ({ x0: 1005, x1: 1100, y }))] });
+    expect(neighbors([left, right(0)], left, 800).right).toEqual({ id: "r", land: 500, gap: 5, climb: true });
+    // its floor, not a ledge further up
+    expect(neighbors([left, right(0, 300)], left, 800).right).toEqual({ id: "r", land: 500, gap: 5, climb: true });
+    // no room over the land for the cat and its leap: in the other window, or in this one
+    expect(neighbors([left, right(500 - 127)], left, 800).right).toBe(null);
+    expect(neighbors([left, right(500 - 128)], left, 800).right).toMatchObject({ land: 500, climb: true });
+    expect(neighbors([{ ...left, top: 500 - 127 }, right(0)], { ...left, top: 500 - 127 }, 800).right).toBe(null);
+  });
+  test("a window reached on foot comes before one that has to be climbed to", () => {
+    const here = { id: "c", x0: 1005, x1: 1999, top: 0, bottom: 1500, platforms: [{ x0: 1005, x1: 1999, y: 1500 }] };
+    const high = { id: "a", x0: 0, x1: 999, top: 0, bottom: 700, platforms: [{ x0: 0, x1: 999, y: 700 }] };
+    const low = { id: "b", x0: 0, x1: 999, top: 760, bottom: 1500, platforms: [{ x0: 0, x1: 999, y: 1500 }] };
+    for (const rooms of [[here, high, low], [here, low, high]]) expect(neighbors(rooms, here, 1500).left).toEqual({ id: "b", land: 1500, gap: 5 });
+    expect(neighbors([here, high], here, 1500).left).toEqual({ id: "a", land: 700, gap: 5, climb: true });
   });
   test("a window that starts below the cat's feet is not reached", () => {
     const { a, b, footY } = pair();
@@ -178,7 +201,7 @@ suite("neighbors", () => {
   test("a window lower than the cat is reached by dropping, as long as it spans the cat's height", () => {
     const { a, b } = pair();
     const lower = { ...b, top: b.top + 400, bottom: b.bottom + 400, platforms: b.platforms.map((p) => ({ ...p, y: p.y + 400 })) };
-    expect(neighbors([a, lower], a, lower.top + 1).right).toEqual({ id: "b", land: lower.bottom });
+    expect(neighbors([a, lower], a, lower.top + 1).right).toEqual({ id: "b", land: lower.bottom, gap: 9 });
     expect(neighbors([a, lower], a, lower.top).right).toBe(null);
   });
   test("a gap over 40 px is a wall", () => {
@@ -192,8 +215,8 @@ suite("neighbors", () => {
     const touching = { ...winB, at: [winA.at[0] + winA.size[0], winB.at[1]] };
     const [a, b] = [roomOf({ id: "a", grid: gridOf(winA, 1, layout), ledges: [] }), roomOf({ id: "b", grid: gridOf(touching, 1, layout), ledges: [] })];
     expect(b.x0 - (a.x1 + 1)).toBe(-1);
-    expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom });
-    expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom });
+    expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom, gap: 0 });
+    expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom, gap: 0 });
   });
   // the live desktop this was found on: kitty's window_margin_width 21.75 (29 px) around the text,
   // Hyprland's gaps between the windows: the windows are 10 px apart, their text 73 px
@@ -205,8 +228,8 @@ suite("neighbors", () => {
     const make = (w, id, rows, frame) => roomOf({ id, grid: gridOf(w, 1, { columns: 134, rows, cell }), ledges: [], ...(frame ? { frame: frameOf(w) } : {}) });
     const [a, b] = [make(lower, "a", 35, true), make(right, "b", 74, true)];
     expect(b.x0 - (a.x1 + 1)).toBe(73);
-    expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom });
-    expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom });
+    expect(neighbors([a, b], a, a.bottom).right).toEqual({ id: "b", land: b.bottom, gap: 73 });
+    expect(neighbors([a, b], b, b.bottom).left).toEqual({ id: "a", land: a.bottom, gap: 73 });
     // without the windows' frames it is the text: a wall
     const [c, d] = [make(lower, "a", 35, false), make(right, "b", 74, false)];
     expect(neighbors([c, d], c, c.bottom).right).toBe(null);

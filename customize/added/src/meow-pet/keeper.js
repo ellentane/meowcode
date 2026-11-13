@@ -7,13 +7,21 @@
 // view whose cat is off (ledges null) is no room. The brain works in the room holding the cat, in
 // that room's own pixels, and what it draws goes out in desktop pixels.
 //
-// The cat leaves a room by walking out of an open side into the neighbour there, by dropping
+// The cat leaves a room by walking out of an open side into the neighbour there (over the gap
+// between the two texts, handed on half way; up the side first and across in a leap where the
+// neighbour stands too high to hop to), by dropping
 // through the floor into the window right below or climbing out the top into the one right above
 // (it falls in through that one's top, or climbs on up onto its floor), or through the door: when
 // the room you look at has been focused for DOOR_MS and the cat can't walk there (no way across,
 // or it doesn't walk: calm, or reduced motion), when it has been focused for WALK_GRACE_MS and the
 // cat hasn't come (not while it is on its way somewhere: visiting, or part way through a floor or
-// a top), on /cat come, or when its own room goes away (the view left). Through the door it comes in by the new room's side nearest the old one. The room it left
+// a top, nor for DOOR_MS after; and not while its own window waits for you: it stays with that
+// one), on /cat come, or when its own room goes away (the view left). The door is the last resort:
+// a room focused for FOLLOW_MS that the cat can walk to, straight or through the rooms between, is
+// told to the brain with the exit to leave by, and the cat sets off for it at once. Through the
+// door it comes in on the new room's floor by the side nearest the old one, or, from a room right
+// above or below, over where it was: falling in through the top or climbing in through the floor
+// (a cat that doesn't walk just stands there). The room it left
 // gets the paw prints. While its window isn't shown (another workspace, a hidden tab of a group)
 // the cat waits there, still, its last cat message marked `away` so no window that is shown where
 // it was draws it: switching away and back finds it where it was, and only a window focused for
@@ -25,7 +33,8 @@
 // through the door of the most recently focused room, by the side nearest where it was.
 //
 // Ticks: every 33 ms while the cat moves or what it shows changes, 333 ms at rest, none while no
-// view is focused; a message from a view brings the next tick forward. pet.json is saved every
+// view is focused (once the cat has come to rest: a fall, a climb, a crossing or a run is seen
+// through first); a message from a view brings the next tick forward. pet.json is saved every
 // 60 s and on stop(). Anything that throws writes one line to meowcode/cat.log, counts a failure
 // in $XDG_RUNTIME_DIR/meowcode/cat-failures and closes the socket, so another session takes
 // over. The third failure in a minute also writes $XDG_RUNTIME_DIR/meowcode/cat-stopped: while it
@@ -38,7 +47,7 @@
 // Keeper to views:
 //   cat    { seq, room, x, y, name, edits, rise, pose, facing, effects: [{ glyph, x, y }],
 //            props: [{ kind, x, y }], dust: [{ x, y }], away? }: desktop px, x the box's left, y
-//            the foot line; room is the id of the view whose window holds the cat; away: that
+//            the foot line, rise the px the frame is drawn up from it (down, when negative); room is the id of the view whose window holds the cat; away: that
 //            window isn't shown, the cat waits there
 //   trace  { room, side, at, title, name }: the cat left room `room` by `side` ("left", "right",
 //            "up", "down"; null: through the door) for the window titled `title`
@@ -46,7 +55,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { createBrain, step as brainStep, setWorld, enter, rng } from "./brain.js";
+import { createBrain, step as brainStep, setWorld, enter, cameIn, rng } from "./brain.js";
 import { CAT_W, CAT_H } from "./body.js";
 import { roomOf, neighbors, stacked, localWorld, toDesktop, toLocal } from "./world.js";
 import { loadPet, savePet, petPath, elapse, sanitizeName, sanitizeText } from "./mood.js";
@@ -59,6 +68,8 @@ const SAVE_MS = 60_000;
 const MODE_MS = 2000; // how often the cat's setting is read again
 const DOOR_MS = 3000;
 const WALK_GRACE_MS = 12_000; // a room the cat could walk to gets it through the door after this
+const FOLLOW_MS = 1000; // a room focused this long pulls the cat: a glance at another window doesn't
+const SIDES = ["left", "right", "down", "up"];
 const MAX_QUEUE = 256 * 1024; // bytes waiting for a view that stopped reading
 const FROM_WAIT_MS = 1000; // how long a keeper taking over waits for the window the cat was in
 const NEAR_ROOM = CAT_W; // px from the cat's middle to a room that takes it where it was
@@ -136,6 +147,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   let exitIds = { left: null, right: null };
   let exitFoot = null; // the foot line the exits were found for (kept while the cat is in the air)
   let lastLeft = { key: null, at: -Infinity }; // the room the cat last left, and when
+  let busyAt = -Infinity; // when the cat was last on its way somewhere, or in a window waiting for you
   let lift = 0; // px the frame under the cat scrolled up since the last tick
   let comeTo = null; // the window that asked for the cat (/cat come)
   let moments = [];
@@ -199,7 +211,7 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   function worldFor(all, room, footY) {
     const n = neighbors(all, room, footY);
     const v = stacked(all, room);
-    const exit = (e) => (e ? { land: e.land - room.top } : null);
+    const exit = (e) => (e ? { land: e.land - room.top, gap: e.gap, ...(e.climb ? { climb: true } : {}) } : null);
     const span = (e) => (e ? { x0: e.x0 - room.x0, x1: e.x1 - room.x0 } : null);
     const world = localWorld(room, { left: exit(n.left), right: exit(n.right), up: span(v.up), down: span(v.down) });
     const grid = room.view.window.grid;
@@ -207,8 +219,8 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     const id = (e) => e?.id ?? null;
     return { world, ids: { left: id(n.left), right: id(n.right), up: id(v.up), down: id(v.down) } };
   }
-  function place({ world, ids }) {
-    brain = setWorld(brain, world);
+  function place({ world, ids }, same = false) {
+    brain = setWorld(brain, world, { same });
     exitIds = ids;
     worldKey = JSON.stringify({ world, ids });
   }
@@ -218,10 +230,44 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   // DOOR_MS when it can't walk there, WALK_GRACE_MS when it could (counted from the focus, or
   // from when the cat last walked out of it).
   function waited(t, all, room, to) {
-    // on its way somewhere (a visit, through a floor or a top): it gets there on its own
-    if (room.shown && (brain?.body.through || behavior === "visit")) return false;
+    // on its way somewhere (a visit, through a floor or a top) it gets there on its own, and in a
+    // window that waits for you it stays; a moment after either it may still set off by itself
+    if (room.shown && (busy(room) || t - busyAt < DOOR_MS)) return false;
     const since = Math.max(to.view.focusAt, lastLeft.key === to.key ? lastLeft.at : -Infinity);
     return t - since >= (room.shown && walks(room) && reachable(all, room, to) ? WALK_GRACE_MS : DOOR_MS);
+  }
+
+  const busy = (room) => Boolean(brain?.body.through) || behavior === "visit" || room.view.waiting;
+
+  // The rooms one exit away from `r`, for a cat on its floor.
+  const nextTo = (all, r) => [...Object.values(neighbors(all, r, r.bottom)), ...Object.values(stacked(all, r))].filter(Boolean);
+
+  // The way from the cat's room to `to`: { side, hops }, the exit to leave by (one the brain's
+  // world has, for where the cat's feet are) and how many rooms on it is; null when it can't walk
+  // there. Up on a ledge that no exit leads on from, the way from the room's floor, with `down`:
+  // it has to get down first.
+  function wayTo(all, room, to) {
+    const way = wayBy(all, room, to, exitIds);
+    if (way || !brain || brain.body.y >= brain.world.height) return way;
+    const [n, v] = [neighbors(all, room, room.bottom), stacked(all, room)];
+    const below = wayBy(all, room, to, { left: n.left?.id, right: n.right?.id, up: v.up?.id, down: v.down?.id });
+    return below && { ...below, down: true };
+  }
+  function wayBy(all, room, to, ids) {
+    const seen = new Set([room.id]);
+    let front = SIDES.filter((side) => ids[side]).map((side) => ({ side, id: ids[side] }));
+    for (let hops = 1; front.length; hops++) {
+      const next = [];
+      for (const f of front) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        if (f.id === to.id) return { side: f.side, hops };
+        const r = all.find((x) => x.id === f.id);
+        if (r) for (const n of nextTo(all, r)) next.push({ side: f.side, id: n.id });
+      }
+      front = next;
+    }
+    return null;
   }
 
   // Whether the cat can walk from one room to the other, hopping from floor to floor.
@@ -231,8 +277,8 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     while (queue.length) {
       const r = queue.shift();
       if (r.id === b.id) return true;
-      for (const n of [...Object.values(neighbors(all, r, r.bottom)), ...Object.values(stacked(all, r))])
-        if (n && !seen.has(n.id)) {
+      for (const n of nextTo(all, r))
+        if (!seen.has(n.id)) {
           seen.add(n.id);
           queue.push(all.find((x) => x.id === n.id));
         }
@@ -252,11 +298,16 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   }
 
   function door(t, all, to, old) {
+    // where it was on the desktop, for a room right above or below the one it left: one over the
+    // other, their texts sharing a cat's width
+    const shared = old ? Math.min(old.x1, to.x1) - Math.max(old.x0, to.x0) + 1 : 0;
+    const way = shared >= CAT_W ? (old.bottom <= to.top ? "above" : old.top >= to.bottom ? "below" : null) : null;
+    const x = way ? brain.body.x + old.x0 - to.x0 : null;
     leave(t, old, null, to);
     place(worldFor(all, to, to.bottom));
     const side = old ? (old.x0 + old.x1 < to.x0 + to.x1 ? "left" : "right") : null;
     // the dust settles where it was (enter clears it) and the yarn stays behind
-    brain = { ...enter(brain, { side }), yarn: null };
+    brain = { ...enter(brain, { side, way, x, still: !walks(to) }), yarn: null };
   }
 
   // The body walked out of `room` by `side`: it goes on in the neighbour there, where it is on
@@ -273,8 +324,12 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     const kept = yarn && yarn.x >= 0 && yarn.x <= to.x1 - to.x0 && yarn.y >= 0 && yarn.y <= to.bottom - to.top ? yarn : null;
     // through the floor it falls in from above; out the top it climbs in from below
     const through = body.through === "down" ? "from-above" : body.through === "up" ? "from-below" : body.through;
-    brain = { ...brain, body: { ...moved(body), ...(through ? { through } : {}) }, dust: (brain.dust ?? []).map(moved), yarn: kept };
+    const sideways = side === "left" || side === "right";
+    // through a side it is half way across the gap between the texts: it goes on from there, and a
+    // little way in, clear of the side
+    brain = { ...brain, body: { ...moved(body), ...(through ? { through } : {}), ...(sideways ? { entering: true } : {}) }, dust: (brain.dust ?? []).map(moved), yarn: kept };
     place(worldFor(all, to, brain.body.y + to.top));
+    if (sideways) brain = cameIn(brain, side === "right" ? "left" : "right");
     return to;
   }
 
@@ -313,27 +368,32 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
   }
 
   // What the other windows want, for the brain: { waitingElsewhere, focusedElsewhere }, each
-  // { id, side } (side null when it can't walk there) or null.
-  function houseMoment(all, room) {
-    const sideOf = (r) => ["left", "right", "down", "up"].find((side) => exitIds[side] === r.id) ?? null;
+  // { id, side, hops, down? } (the exit to leave by and how many rooms on it is, wayTo; side null
+  // when it can't walk there) or null. Of the waiting windows the nearest; the focused one once it
+  // has been focused for FOLLOW_MS.
+  function houseMoment(t, all, room) {
     const pick = (list) => {
-      const r = list.find(sideOf) ?? list[0];
-      return r ? { id: r.id, side: sideOf(r) } : null;
+      let best = null;
+      for (const r of list) {
+        const way = wayTo(all, room, r);
+        if (way && !(best?.hops <= way.hops)) best = { id: r.id, ...way };
+      }
+      return best ?? (list[0] ? { id: list[0].id, side: null, hops: null } : null);
     };
     const f = latest(all);
     return {
       type: "house",
       waitingElsewhere: pick(all.filter((r) => r !== room && r.view.waiting)),
-      focusedElsewhere: f && f !== room && f.view.focused ? pick([f]) : null,
+      focusedElsewhere: f && f !== room && f.view.focused && t - f.view.focusAt >= FOLLOW_MS ? pick([f]) : null,
     };
   }
 
-  function senses(all, room) {
+  function senses(t, all, room) {
     const snap = { ...QUIET, ...room.view.snapshot };
     const grid = room.view.window.grid;
     // the cursor arrives as a column of that window and the brain wants room px
     if (num(snap.typing?.cursor)) snap.typing = { ...snap.typing, cursor: grid.x + snap.typing.cursor * grid.cell.w - room.x0 };
-    const news = houseMoment(all, room);
+    const news = houseMoment(t, all, room);
     const key = JSON.stringify(news);
     const heard = moments;
     moments = [];
@@ -371,6 +431,14 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     room: lastRoom ? { id: lastRoom.id, title: lastRoom.view.title } : null,
   });
 
+  // The cat is where it can stay: standing on something, not on its way through a floor, a top or
+  // a side, not walking or skidding, the yarn not rolling.
+  function atRest() {
+    if (!brain) return true;
+    const b = brain.body;
+    return b.grounded && !b.through && !b.climb && !b.entering && brain.gait?.phase === "still" && !brain.yarn?.vx;
+  }
+
   function scheduleTick(ms) {
     tickCancel?.();
     tickAt = now() + ms;
@@ -402,7 +470,9 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
       modeAt = t;
     }
     if (brain) markAway();
-    if (![...views].some((v) => v.focused)) return; // a focus message starts it again
+    // nobody looks at a window of ours: on until the cat has come to rest, so it isn't left in the
+    // air, on a side or half way in from one; then a focus message starts it again
+    if (![...views].some((v) => v.focused) && atRest()) return;
     if (curMode === "off") return scheduleTick(RESTING_MS);
     const every = rooms();
     const all = every.filter((r) => r.shown);
@@ -440,16 +510,17 @@ export function startKeeper({ server, env = process.env, now = Date.now, schedul
     exitFoot = brain.body.grounded || exitFoot === null ? brain.body.y + room.top : exitFoot;
     const w = worldFor(all, room, exitFoot);
     // another room past an exit, the same world (another tab in the window below): placed again too
-    if (JSON.stringify({ world: w.world, ids: w.ids }) !== worldKey) place(w);
+    if (JSON.stringify({ world: w.world, ids: w.ids }) !== worldKey) place(w, true);
 
     const dt = lastTick === null ? MOVING_MS / 1000 : (t - lastTick) / 1000;
     lastTick = t;
-    const out = step(brain, dt, senses(all, room), random);
+    const out = step(brain, dt, senses(t, all, room), random);
     brain = out.state;
     if (out.behavior !== behavior) statusDue = true;
     behavior = out.behavior;
     const shown = brain.body.exited ? cross(t, all, room, brain.body.exited) : room;
     lastRoom = shown;
+    if (busy(shown)) busyAt = t;
 
     // drawn where the step left it; after a crossing the new room draws it
     const msg = catMessage(room, shown.id, out.render);
