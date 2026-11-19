@@ -58,17 +58,21 @@ const SESSION_NAMES = ["isHumanUserMessage", "useSyncExternalStore", "RouteTool"
 // the pool: its cache key (an object of the pool's inputs), the cache check and the final tools
 const KEY_RE = /^( *)let (\w+) = \{\n( *)toolPermissionContext: (\w+)\.toolPermissionContext,\n *mcpTools: \4\.mcp\.tools,\n/m;
 const CHECK_RE = (key) => new RegExp(`if \\((\\w+) !== null && (\\w+)\\(\\1\\.key, ${escapeRe(key)}\\)\\) \\{\\n`);
-const FINAL_RE = (pool) => new RegExp(`^( *)let (\\w+) = \\w+\\((\\w+) \\? \\3\\.resolvedTools : \\w+, ${escapeRe(pool)}\\.toolPermissionContext\\);\\n`, "m");
+// (upstream may pass the chosen tools through a call of its own: `f(g(resolution ? ... : tools), ...)`)
+const FINAL_RE = (pool) => new RegExp(`^( *)let (\\w+) = \\w+\\((?:[\\w$]+\\((\\w+) \\? \\3\\.resolvedTools : \\w+\\)|(\\w+) \\? \\4\\.resolvedTools : \\w+), ${escapeRe(pool)}\\.toolPermissionContext\\);\\n`, "m");
 const POOL_SAVE = ".toolPoolCache = {";
 
 // the turn: TurnController.run (newMessages, abortController, isMainTurn, commandAllowRules,
 // model, shouldProceed, input, turnEffort, ...); the positions of model and turnEffort are
 // checked against the call that hands them on (_runImpl(..., model, turnEffort, ...))
 const RUN_START = "\n  run = async (";
-const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), /;
+// (since 2.1.328 the parameters after model are an options object: `{ ..., effort: turnEffort, ... }`,
+// handed on the same way: `_runImpl(..., model, {\n effort: turnEffort,`)
+const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), (\w+), (\w+), (?:\w+, \w+, (\w+), |\{\n(?: +[^\n]*\n)*? +effort: (\w+),\n)/;
+const turnEffortOf = (sig) => sig[6] ?? sig[7];
 const OVERRIDE_RE = /^( *)this\._turnModelOverride = /m;
 const RUN_IMPL_RE = (newMessages, abort, isMain, model, turnEffort) =>
-  new RegExp(`this\\._runImpl\\(\\w+, \\w+, ${escapeRe(newMessages)}, ${escapeRe(abort)}, \\w+, ${escapeRe(isMain)}, \\w+, ${escapeRe(model)}, ${escapeRe(turnEffort)}, `);
+  new RegExp(`this\\._runImpl\\(\\w+, \\w+, ${escapeRe(newMessages)}, ${escapeRe(abort)}, \\w+, ${escapeRe(isMain)}, \\w+, ${escapeRe(model)}, (?:${escapeRe(turnEffort)}, |\\{\\n *effort: ${escapeRe(turnEffort)},\\n)`);
 const ENDED_RE = (isMain) => new RegExp(`if \\(${escapeRe(isMain)} && (\\w+)\\.getState\\(\\)\\.endedByModel\\)`);
 const NOTE_MARK = "// meowcode: self-routing: the level this turn runs at";
 
@@ -76,7 +80,7 @@ const NOTE_MARK = "// meowcode: self-routing: the level this turn runs at";
 // the label, the waits flag and the waiting form (both with the level shown), and the notice built
 // from them (it shows the waiting form, past the effect that re-posts it)
 const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, (\w+) = false, \w+ = false, \w+ = \2\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  let \w+ = \3 \? "effort:" : (\w+)\(\2\);\n/m;
-const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let (\\w+) = ${escapeRe(fn)}\\((\\w+), (\\w+), (\\w+), false, (\\w+)\\);\\n\\1let (\\w+) = [^\\n]*;\\n\\1let (\\w+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\7, \\6\\);\\n`, "m");
+const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let ([\\w$]+) = ${escapeRe(fn)}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), false, ([\\w$]+)\\);\\n\\1let ([\\w$]+) = [^\\n]*;\\n\\1let ([\\w$]+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\7, \\6\\);\\n`, "m");
 const NOTICE_SPAN = 3000; // from the labels past the effect that re-posts the waiting form
 const NOTICE_RE = (shown, msg) => new RegExp(`kind: "feedback",\\n( *)text: ${escapeRe(shown)} \\?\\? ${escapeRe(msg)},\\n *priority: "high",\\n *timeoutMs: 1e4\\n`);
 
@@ -110,7 +114,8 @@ ${fi}}
     const end = text.indexOf("\n  };\n", at);
     const sig = RUN_SIG_RE.exec(text.slice(at));
     if (at < 0 || !sig || idx < 0 || end < idx) throw new AnchorMissing(`${file}: TurnController.run (newMessages, abortController, isMainTurn, ...)`);
-    const [, newMessages, abort, isMain, , model, , , turnEffort] = sig;
+    const [, newMessages, abort, isMain, , model] = sig;
+    const turnEffort = turnEffortOf(sig);
     let run = text.slice(at, end);
     const ended = ENDED_RE(isMain).exec(run);
     if (!ended || !new RegExp(`for \\(let \\w+ of ${escapeRe(newMessages)}\\) \\{`).test(run)) throw new AnchorMissing(`${file}: run's parameters are not (newMessages, abortController, isMainTurn, ...)`);
@@ -190,7 +195,8 @@ ${i}let meowRoutedEffort = ${fg[1]} ? mainTurnEffort(${perTurn}) : undefined;
 }
 
 // ---- the spinner ------------------------------------------------------------------------------
-const SPINNER_NEEDLE = "Use /clear to start fresh when switching topics";
+// the spinner's status line component, found by the feature flag it reads (its tips are gone from 2.1.328)
+const SPINNER_NEEDLE = '"tengu_shining_fractals"';
 const spinnerImport = (file) => `import { useRoutedEffort, routedEffortSuffix } from "${specifier(file, "meow-route.js")}";`;
 // upstream's main-agent test and the effort suffix (model, session, turn effort, sent effort), in
 // the spinner's status line component
@@ -265,10 +271,10 @@ export default {
     // turn's new messages before anything reads them
     const block = run.slice(reset, run.search(OVERRIDE_RE));
     const ended = ENDED_RE(sig[3]).exec(run);
-    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(getModelEffortLevel\\(${escapeRe(sig[5])}, ${escapeRe(sig[8])} \\?\\? resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\)\\)\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
+    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(getModelEffortLevel\\(${escapeRe(sig[5])}, ${escapeRe(turnEffortOf(sig))} \\?\\? resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\)\\)\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
     if (!note || !block.includes(NOTE_MARK)) throw new AnchorMissing(`${file}: a new user turn does not get the note stating its level`);
-    if (!RUN_IMPL_RE(sig[1], sig[2], sig[3], sig[5], sig[8]).test(run)) throw new AnchorMissing(`${file}: the note's model and turnEffort are not the ones run hands to _runImpl`);
-    const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1(\w+) = routedEffortLabel\(\2, \w+, meowRoutedEffort, \w+, \w+\);\n\1(\w+) = routedEffortLabel\(\3, \w+, meowRoutedEffort, \w+, \w+\);\n/m.exec(text);
+    if (!RUN_IMPL_RE(sig[1], sig[2], sig[3], sig[5], turnEffortOf(sig)).test(run)) throw new AnchorMissing(`${file}: the note's model and turnEffort are not the ones run hands to _runImpl`);
+    const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1([\w$]+) = routedEffortLabel\(\2, [\w$]+, meowRoutedEffort, [\w$]+, [\w$]+\);\n\1([\w$]+) = routedEffortLabel\(\3, [\w$]+, meowRoutedEffort, [\w$]+, [\w$]+\);\n/m.exec(text);
     if (!label) throw new AnchorMissing(`${file}: the effort notice does not show the routed level`);
     const shownAt = text.slice(label.index, label.index + NOTICE_SPAN).indexOf(`text: ${label[3]} ?? ${label[2]},`);
     if (shownAt < 0) throw new AnchorMissing(`${file}: the effort notice does not show the routed text`);

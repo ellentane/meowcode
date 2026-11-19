@@ -198,6 +198,7 @@ let frameRows = null; // the last frame's height
 let floorRow = null; // the frame row the cat's floor is on top of: the prompt's, else the frame's end
 let promptRows = null; // the rows from the prompt's rule to the frame's end, when a rule was last found
 let told = null; // the cell size last told to the runtime, as "<w>x<h>"
+let upstreamCell; // the terminal's cell as upstream last handed it to a frame ({ width, height } px)
 let asked = null; // the attach and width the cell was last asked for (a background session's)
 let holdCell = false; // a new attach's terminal hasn't answered yet: upstream's cell is the last one's
 let askSeq = 0;
@@ -226,6 +227,8 @@ export function setScreenRuntime(rt) {
 
 // the terminal's cell as upstream knows it ({ width, height } px) -> { w, h }, or null
 export const cellOf = (c) => (c?.width > 0 && c?.height > 0 ? { w: c.width, h: c.height } : null);
+// the terminal's cell as upstream knows it, as the last frame had it -> { w, h }, or null (no frame yet)
+export const terminalCell = () => cellOf(upstreamCell);
 
 // the paw prints after the cat left, if it isn't here: the columns they are in, or []
 function printsNow(rt, columns) {
@@ -285,6 +288,7 @@ function watch(rt) {
 // its own, so it is asked for each terminal attached and again when the width changes, as a font
 // change does), top (the terminal row of the frame's first row, frameTop) }.
 export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
+  if ("cell" in ctx) upstreamCell = ctx.cell;
   if (off && !written.length) return;
   try {
     requestFrame = ctx.schedule ?? requestFrame;

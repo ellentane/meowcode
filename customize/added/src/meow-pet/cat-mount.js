@@ -7,18 +7,17 @@
 
 import { jsx } from "../vendor/react/jsx-runtime.js";
 import { useEffect, ComponentExport, ReactExports } from "../vendor/react/react.js";
-import { useIsScreenReaderEnabled, useIsFullscreen } from "../ink/renderer/renderer.js";
+import { useIsScreenReaderEnabled, useIsFullscreen } from "../vendor/ink/screen-renderer.js";
 import { useResolvedTheme } from "../ui/theme/theme-provider.js";
 import { usePrefersReducedMotion } from "../ui/hooks/flags/reduced-motion.js";
 import { useTerminalSize } from "../ui/hooks/terminal/use-terminal-size.js";
 import { useTerminalFocus, useTerminalFocusState } from "../ui/hooks/terminal/terminal-focus-clock.js";
-import { getTerminalInfo } from "../ink/terminal/terminal-capabilities.js";
 import { detectMascotStyle, restingPaint } from "../meow-mascot.js";
 import { petSprite } from "./sprites.js";
 import { palette } from "./neko.js";
 import { emit } from "./senses.js";
 import { useCatRuntime } from "./runtime.js";
-import { setCatLook, setScreenRuntime, cellOf } from "./screen-view.js";
+import { setCatLook, setScreenRuntime, terminalCell } from "./screen-view.js";
 
 ReactExports();
 
@@ -44,8 +43,9 @@ function Mount() {
   // another session) the window stops being one of the cat's rooms
   useEffect(() => rt?.mount?.(), [rt]);
   useEffect(() => {
-    // the cell once the terminal has told it (the renderer tells the runtime when it changes)
-    const cell = cellOf(getTerminalInfo().cellPixels);
+    // the cell once the terminal has told it, as the renderer's last frame had it (the renderer
+    // tells the runtime when it changes)
+    const cell = terminalCell();
     rt?.setScreen({ columns, rows, renderer: fullscreen ? "fullscreen" : "default", reducedMotion: Boolean(reducedMotion), ...(cell ? { cell } : {}) });
   }, [rt, columns, rows, fullscreen, reducedMotion]);
 

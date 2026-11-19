@@ -4,8 +4,10 @@
 //     cat into the rendered frame with the renderer's own cell reader (the one the scrim line
 //     passes) and cell writer (the function that writes a cell's char through
 //     `.setCell(<screen>.cells, `), and gets the frame's cursor, the renderer's scheduleRender
-//     to ask for frames when the cat moves, the terminal's cell in pixels (getTerminalInfo()'s
-//     cellPixels), askCell() asking the terminal for it (upstream's cell query, the function
+//     to ask for frames when the cat moves, the terminal's cell in pixels (cellPixels of the
+//     terminal info, through the imported getter the renderer reads the info's fields with:
+//     `<info>().cellPixels`, `<info>().tmuxPaneAnsweredAt`, `<info>().isTmuxPaneAsked`),
+//     askCell() asking the terminal for it (upstream's cell query, the function
 //     sending `createCellSizeQuery()`, through the app's querier: a background session never asks
 //     on its own, and each terminal attached to it may have another cell) and the frame's top row
 //     on the terminal (frameTop, from the rows scrolled out by the last frame, the latest the
@@ -16,12 +18,14 @@
 //     go before the cat's placements. They are placed with placeIterm's own positions: its third
 //     argument, copied as text (its helpers are minified), and the frame's top row from this
 //     frame's own scrolled-out count (frameTop, as for catFrame but with the count that exists by
-//     now). kitty graphics: what the terminal answered, and never inside tmux. While the renderer
+//     now; where the frame loop hands the frame to the method holding the scrim, `this.<method>(
+//     <frame>, ...)`, the frame it hands). kitty graphics: what the terminal answered, and never inside tmux. While the renderer
 //     is exiting (`this.isExiting`, set before the last frame unmount draws) catOutput deletes the
 //     kitty cat instead, as no frame follows to do it;
-//   - the frame's overlay flag (`overlayActive` in the renderer call) is also set while the cat is
-//     on screen, so a scrolling frame isn't made by copying the last one, cat and all;
-//   - the pointer: handlePointerPress (after its `altScreenActive` check), handlePointerDrag and
+//   - the frame's overlay flag (`overlayActive` in the renderer call, or in the paint call handed
+//     the renderer) is also set while the cat is on screen, so a scrolling frame isn't made by
+//     copying the last one, cat and all;
+//   - the pointer: handlePointerPress (after its alt-screen check), handlePointerDrag and
 //     handlePointerRelease (first thing) give the event to the cat first; a press on the cat picks
 //     it up, a drag carries it, a release drops or pets it;
 //   - clicks: in dispatchMouseClick, right after the click's blank-cell flag is computed (the
@@ -44,8 +48,9 @@ const PLACE = "this.terminalImages.placeIterm(";
 // the frame's uploads, put ahead of its operations: `let <x> = this.terminalImages.drain();
 // if (<x> !== "") { <operations>.unshift(`
 const DRAIN_RE = /^( *)let ([\w$]+) = this\.terminalImages\.drain\(\);\n *if \(\2 !== ""\) \{\n *([\w$]+)\.unshift\(/m;
-// the frame's overlay flag in the renderer call: `this.renderer({ ..., overlayActive: <x>\n })`
-const OVERLAY_RE = /(this\.renderer\(\{\n(?:[ \t]+[^\n]*\n)*?[ \t]+overlayActive: )([\w$]+)\n/;
+// the frame's overlay flag in the renderer call: `this.renderer({ ..., overlayActive: <x>\n })`, or in
+// the paint call handed the renderer: `this.<layout>.paint(this.renderer, <x>, { ..., overlayActive: <x>,\n`
+const OVERLAY_RE = /((?:this\.renderer\(|this\.[\w$]+\.paint\(this\.renderer, [\w$]+, )\{\n(?:[ \t]+[^\n]*\n)*?[ \t]+overlayActive: )([\w$]+),?\n/;
 // the renderer's exiting flag, a field of the class: `isExiting = false;`
 const EXITING_RE = /^ +isExiting = false;$/m;
 // the suspend handler, and upstream's write to the terminal in it
@@ -65,6 +70,19 @@ function imported(text, name, file) {
       if (from === name) return local ?? from;
     }
   throw new AnchorMissing(`${file}: ${name} is not imported`);
+}
+
+// the terminal info's getter, by the fields upstream keeps: the one imported function the renderer
+// reads the terminal info's fields from (`<info>().cellPixels`, and the tmux pane's
+// `<info>().tmuxPaneAnsweredAt` and `<info>().isTmuxPaneAsked`, which it read before it read the
+// cell itself)
+function cellInfo(text, file) {
+  const names = new Set([...text.matchAll(/(?<![\w$.])([\w$]+)\(\)\.(?:cellPixels|tmuxPaneAnsweredAt|isTmuxPaneAsked)\b/g)].map((m) => m[1]));
+  if (names.size !== 1) throw new AnchorMissing(`${file}: ${names.size} getters the terminal info is read from (info().cellPixels, info().tmuxPaneAnsweredAt), not one`);
+  const [name] = names;
+  if (!new RegExp(`^import \\{[^}]*(?<![\\w$])${escapeRe(name)}(?![\\w$])[^}]*\\} from `, "m").test(text))
+    throw new AnchorMissing(`${file}: the terminal info's getter ${name} is not imported`);
+  return name;
 }
 
 // the arguments of the call whose "(" is at `open`, as text: split at its top-level commas,
@@ -109,9 +127,21 @@ function outputSite(text, file, frame) {
   return { at: at + drain.index, text: out, scrolledOut };
 }
 
-// a class method's signature line and the text right after it
+// the frame as the frame write knows it: the scrim's own frame, or, where the scrim is in a method
+// taking the frame first (`<method>(<frame>, ...) {`), the frame the frame loop hands it
+// (`this.<method>(<frame>, `, the last call before the image placement)
+function framePlaced(text, at, frame) {
+  const head = [...text.slice(0, at).matchAll(/^  ([\w$]+)\(([\w$]+)(?:, [\w$]+)*\) \{\n/gm)].at(-1);
+  if (!head || head[2] !== frame) return frame;
+  const place = text.indexOf(PLACE);
+  const call = [...text.slice(0, place).matchAll(new RegExp(`\\bthis\\.${escapeRe(head[1])}\\(([\\w$]+), `, "g"))].at(-1);
+  return call ? call[1] : frame;
+}
+
+// a class method's signature line and the text right after it; a method that only hands the call
+// on to its namesake elsewhere (`return this.<x>.<name>(...);`) is not the one
 function method(text, name, file) {
-  const re = new RegExp(`^( *)${name}\\(([\\w$]+), ([\\w$]+)(?:, [\\w$]+)*\\) \\{\\n`, "gm");
+  const re = new RegExp(`^( *)${name}\\(([\\w$]+), ([\\w$]+)(?:, [\\w$]+)*\\) \\{\\n(?! *return this\\.[\\w$]+\\.${name}\\()`, "gm");
   const all = [...text.matchAll(re)];
   if (all.length !== 1) throw new AnchorMissing(`${file}: ${all.length} methods ${name}(col, row, ...)`);
   const m = all[0];
@@ -124,11 +154,11 @@ function sites(text, file) {
   const writer = WRITER_RE.exec(text);
   if (!writer) throw new AnchorMissing(`${file}: the cell writer (function f(screen, x, y, cell) { ... .setCell(screen.cells, ...)`);
   const [, indent, frame, cellAt] = scrim;
-  const output = outputSite(text, file, frame);
+  const output = outputSite(text, file, framePlaced(text, scrim.index, frame));
   // the rows the last frame scrolled out, for catFrame, which runs before this frame's count exists
   const { scrolledOut } = output;
   if (!/\bthis\.frontFrame\b/.test(text)) throw new AnchorMissing(`${file}: the rows scrolled out (this.log.scrolledOutRowsOf(frame)) or this.frontFrame`);
-  const info = imported(text, "getTerminalInfo", file);
+  const info = cellInfo(text, file);
   const ask = ASK_CELL_RE(imported(text, "createCellSizeQuery", file)).exec(text)?.[1];
   if (!ask) throw new AnchorMissing(`${file}: upstream's cell query (async function f(querier) { let [cell] = await Promise.all([querier.send(createCellSizeQuery()), ...`);
   if (!text.includes(QUERIER)) throw new AnchorMissing(`${file}: the app's querier (${QUERIER})`);
@@ -142,7 +172,8 @@ function sites(text, file) {
   out.push({ at: ov.index + ov[1].length + ov[2].length, text: " || catOverlay()" });
 
   const press = method(text, "handlePointerPress", file);
-  const guard = /^ *if \(!this\.altScreenActive\) \{\n *return false;\n *\}\n/.exec(text.slice(press.at));
+  // (`if (!this.altScreenActive) {`, or the host's: `if (!this.host.isAltScreenActive() || ...) {`)
+  const guard = /^ *if \(!this\.(?:altScreenActive|host\.isAltScreenActive\(\))(?: \|\| [^\n]*)?\) \{\n *return false;\n *\}\n/.exec(text.slice(press.at));
   if (!guard) throw new AnchorMissing(`${file}: handlePointerPress does not open with its altScreenActive check`);
   out.push({ at: press.at + guard[0].length, text: `${press.indent}if (catPointer("down", ${press.col}, ${press.row})) return true; ${MARK}\n` });
   for (const [name, kind] of [["handlePointerDrag", "move"], ["handlePointerRelease", "up"]]) {

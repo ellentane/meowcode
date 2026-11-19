@@ -3,9 +3,9 @@
 // always does:
 //   - the resolved model goes through clampSubagentChoice (capped to subagentMaxModel); a capped
 //     model is the cap's alias, which becomes the model handed to the runner, and the resolved
-//     model is that alias resolved the way the runner resolves it (resolveSubagentModel: the
-//     allowlist, the provider and region), so what the task records is what runs; the launch
-//     line shows the family alias;
+//     model and the model facts handed to the runner are that alias resolved by upstream's own
+//     resolution call, repeated as written with the alias (the allowlist, the provider and
+//     region), so what the task records is what runs; the launch line shows the family alias;
 //   - the effort that run config resolved goes through it too (max -> xhigh, then
 //     subagentMaxEffort), and is written back to the agent definition and the runner's effort;
 //   - the clamped model and the resolved effort are put on the task (`task.model`, `task.effort`)
@@ -14,7 +14,7 @@
 //     line to both the async launch text and the completed text;
 //   - a teammate (the Agent tool with a `name` in a team) returns before all of that: its model
 //     (the spawn hook's, else the definition's inherit cap) is resolved the way upstream resolves
-//     a subagent's and capped, a capped one spawning with the cap's alias as a tool-given model;
+//     a subagent's (resolveSubagentModel, imported from the engine) and capped, a capped one spawning with the cap's alias as a tool-given model;
 //     the one effort that path carries, the definition's (an in-process teammate runs at it),
 //     goes through the effort clamp; the Agent tool's `effort` input and the session's effort
 //     never reach a teammate upstream, so there is nothing else to clamp. Its result gets a
@@ -32,16 +32,20 @@ const MARK = "// meowcode: subagent caps";
 const MARK_TASK = "// meowcode: effort of the task";
 
 // all matched inside launchAgent, every local captured
-// `let requestedModel2 = isFork ? "inherit" : requestedModel;` then
-// `let resolvedModel = resolveSubagentModel(getExploreAgentModel(agent, parent), parent, requestedModel2, permissionMode);`
-const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : \w+;\n( *)let (\w+) = resolveSubagentModel\((getExploreAgentModel\(\w+, (\w+)\)), \7, \2, (\w+)\);\n/m;
+// `let requestedModel2 = isFork ? "inherit" : requestedModel;`, then (past the spawn hook's run)
+// `let modelFacts = await <resolve>({\n ...\n model: requestedModel2,\n ...\n});` and
+// `let resolvedModel = modelFacts.model;`
+const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : \w+;\n(?:\1[^\n]*\n)*?\1let (\w+) = await (\w+)\(\{\n((?:\1 +[^\n]*\n)*?)\1\}\);\n\1let (\w+) = \4\.model;\n/m;
+// the resolution call is for the requested model: `model: <requested>,` among its own arguments
+const callFor = (args, req) => new RegExp(`^ +model: ${escapeRe(req)},$`, "m").test(args);
 // the teammate branch: its parent model, the spawn call (model, modelSource, agentDefinition), its result
 const TEAM_PARENT_RE = /^ *let (\w+) = getMainLoopModel\(\w+\);\n *let \w+ = \w+ \?\? createTeammateAgentDefinition\(/m;
 const TEAM_CALL_RE = /^( *)let \w+ = await spawnTeammate\(\{\n((?:\1 +[^\n]*\n)*?)\1\}, \w+, \w+\);\n/m;
 const TEAM_MODEL_RE = /^( *)model: ([^\n]*),\n *modelSource: ([^\n]*),\n/m;
 const TEAM_DEF_RE = /^( *)agentDefinition: (\w+),\n/m;
 const TEAM_DATA_RE = /^( *)let (\w+) = \{\n\1  status: "teammate_spawned",\n(?:\1 +[^\n]*\n)*?\1\};\n/m;
-const TEXT_TEAM_RE = /(agent_id: \$\{(\w+)\.agent_id\}\nname: \$\{\2\.name\}\nThe agent is now running and will receive instructions via mailbox\.)`/;
+// (upstream may follow it with conditional notes: `${<result>.<flag> ? `...` : ""}`)
+const TEXT_TEAM_RE = /(agent_id: \$\{(\w+)\.agent_id\}\nname: \$\{\2\.name\}\nThe agent is now running and will receive instructions via mailbox\.(?:\$\{\2\.\w+ \? `[^`]*` : ""\})*)`/;
 const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\);\n *let (\w+) = \1\.mode;\n/m;
 // `let effectiveEffort = isFork ? undefined : ...;` then `selectedAgent = runConfig?.agentDefinition ?? selectedAgent;`
 const EFFORT_RE = /^( *)let (\w+) = (\w+) \? undefined : [^\n]*;\n( *)(\w+) = (\w+)\?\.agentDefinition \?\? \5;\n/m;
@@ -67,6 +71,7 @@ const TEXT_FOOTER_RE = /(let usageFooter = `agentId: [^]*?duration_ms: \$\{resul
 
 const importOf = (file, tree) => [
   `import { clampSubagentChoice, launchLine, modelFamily } from "${specifier(file, "meow-subagent-guide.js")}";`,
+  `import { resolveSubagentModel } from "${specifier(file, fileWith(tree, "function resolveSubagentModel(frontmatterModel, ", "meowcode-engine.js"))}";`,
   `import { getModelEffortLevel, resolveSessionEffort } from "${specifier(file, fileWith(tree, "function getModelEffortLevel(", "agent/models/permission-effort-config.js"))}";`,
   `import { getPermissionLayerEffort } from "${specifier(file, fileWith(tree, "function getPermissionLayerEffort(", "agent/permissions/permission-mode.js"))}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
@@ -121,7 +126,7 @@ export default {
       const [a, b] = launchSpan(text, file);
       let body = text.slice(a, b);
       for (const [re, what] of [
-        [MODEL_RE, "the model resolution (isAvailableForkAgent ? \"inherit\", resolveSubagentModel)"], [EFFORT_RE, "the effective effort and the run config's agent definition"],
+        [MODEL_RE, "the model resolution (isAvailableForkAgent ? \"inherit\", let facts = await resolve({ ... }); let model = facts.model;)"], [EFFORT_RE, "the effective effort and the run config's agent definition"],
         [REMOTE_RE, "the launch mode (isRemoteLaunch)"], [CONTEXT_RE, "the tool use context"],
         [CALL_RE(BG_CREATOR), "the background task creation's model"], [CALL_RE(FG_CREATOR), "the foreground task creation's model"],
         [ASYNC_BG_RE, "the background launch result"], [ASYNC_FG_RE, "the backgrounded-later launch result"], [DONE_RE, "the completed result"],
@@ -134,7 +139,9 @@ export default {
       const teamDef = TEAM_DEF_RE.exec(teamCall[2]);
       if (!teamModel || !teamDef) throw new AnchorMissing(`${file}: launchAgent: the teammate spawn's model, modelSource and agentDefinition`);
       if (teamCall.index > TEAM_DATA_RE.exec(body).index || TEAM_PARENT_RE.exec(body).index > teamCall.index) throw new AnchorMissing(`${file}: launchAgent: the teammate branch is not parent model, spawn, result`);
-      const resolved = MODEL_RE.exec(body)[5];
+      const modelSite = MODEL_RE.exec(body);
+      if (!callFor(modelSite[6], modelSite[2])) throw new AnchorMissing(`${file}: launchAgent: the model resolution is not for the requested model (model: ${modelSite[2]},)`);
+      const resolved = modelSite[7];
       const [, , effective, , , selected, runConfig] = EFFORT_RE.exec(body);
       const isRemote = REMOTE_RE.exec(body)[1];
       const tuc = CONTEXT_RE.exec(body)[1];
@@ -182,16 +189,19 @@ ${i}let meowTeamLaunchLine = launchLine({ model: meowTeamShown ?? ${data}.resolv
 ${i}${data}.launchLine = meowTeamLaunchLine;
 `)
         // 1. the model: clamp what upstream resolved; the forced model (env) is not ours to cap. A
-        // capped model is resolved the way the runner will resolve the alias it is handed
-        .replace(MODEL_RE, (m, i1, req, forkFlag, i2, res, frontmatter, parent, perm) => `${m}${i2}${MARK}
-${i2}let meowCaps = readSubagentSettings();
-${i2}let meowModelClamp = clampSubagentChoice({ model: ${res} }, { maxModel: ${forced} ? undefined : meowCaps.maxModel });
-${i2}let meowModelShown = ${res};
-${i2}if (meowModelClamp.model !== ${res}) {
-${i2}  ${req} = meowModelClamp.model;
-${i2}  ${res} = resolveSubagentModel(${frontmatter}, ${parent}, ${req}, ${perm});
-${i2}  meowModelShown = modelFamily(${res}) ?? ${res};
-${i2}}
+        // capped model is resolved by upstream's resolution call again, with the alias the runner
+        // is handed, and the runner gets those model facts
+        .replace(MODEL_RE, (m, i, req, forkFlag, facts, resolve, args, res) => `${m}${i}${MARK}
+${i}let meowCaps = readSubagentSettings();
+${i}let meowModelClamp = clampSubagentChoice({ model: ${res} }, { maxModel: ${forced} ? undefined : meowCaps.maxModel });
+${i}let meowModelShown = ${res};
+${i}if (meowModelClamp.model !== ${res}) {
+${i}  ${req} = meowModelClamp.model;
+${i}  ${facts} = await ${resolve}({
+${args.replace(/^/gm, "  ")}${i}  });
+${i}  ${res} = ${facts}.model;
+${i}  meowModelShown = modelFamily(${res}) ?? ${res};
+${i}}
 `)
         // 2. the effort, once the run config has resolved it, and the launch line
         .replace(EFFORT_RE, (m, i1, eff, forkFlag, i2) => `${m}${i2}${MARK}
@@ -270,7 +280,7 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     if ((text.match(/result\.launchLine/g) ?? []).length < 6) throw new AnchorMissing(`${file}: the launch line is not appended on both result paths`);
     if (!/\$\{\w+\.launchLine \? `\\n\$\{\w+\.launchLine\}` : ""\}`/.test(text)) throw new AnchorMissing(`${file}: the teammate text does not carry its launch line`);
     // a capped model is resolved again, and the line shows its family
-    if (!/^ *\w+ = resolveSubagentModel\([^\n]*\);\n *meowModelShown = modelFamily\(\w+\) \?\? \w+;\n/m.test(text) || !text.includes("launchLine({ model: meowModelShown,")) throw new AnchorMissing(`${file}: a capped model is not resolved again`);
+    if (!/^ *(\w+) = await \w+\(\{\n(?: [^\n]*\n)*? *\}\);\n *(\w+) = \1\.model;\n *meowModelShown = modelFamily\(\2\) \?\? \2;\n/m.test(text) || !text.includes("launchLine({ model: meowModelShown,")) throw new AnchorMissing(`${file}: a capped model is not resolved again`);
     // the teammate: capped before it spawns, with the capped model and definition
     const [a, b] = launchSpan(text, file);
     const body = text.slice(a, b);

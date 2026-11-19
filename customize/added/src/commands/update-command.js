@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { jsx, jsxs } from "../vendor/react/jsx-runtime.js";
-import { Box2 as Box, Text } from "../ink/renderer/renderer.js";
+import { Box2 as Box, Ansi as Text } from "../vendor/ink/screen-renderer.js";
 import { useEffect, useMemo, useRef, useState } from "../vendor/react/react.js";
 import { useResolvedTheme } from "../ui/theme/theme-provider.js";
 import { chalkInstance as chalk } from "../vendor/chalk/chalk.js";

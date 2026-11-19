@@ -44,12 +44,12 @@ function checkFile(tree) {
 }
 
 // the bypass-allow block, and the statement before it that decides whether bypass applies:
-// `let <canBypass> = <fn>(<tool>, ...);`
+// `let <canBypass> = <fn>(<tool>, ...);`, upstream may guard the call (`<done> && <fn>(...)`)
 function gateSite(text) {
   const all = [...text.matchAll(ALLOW_RE)];
   if (all.length !== 1) throw new AnchorMissing(`${all.length} bypass-allow statements`);
   const [, canBypass, decision, input, mode] = all[0];
-  const decl = [...text.slice(0, all[0].index).matchAll(new RegExp(`let ${escapeRe(canBypass)} = \\w+\\((\\w+), [^;\\n]*\\);`, "g"))].at(-1);
+  const decl = [...text.slice(0, all[0].index).matchAll(new RegExp(`let ${escapeRe(canBypass)} = (?:\\w+ && )?\\w+\\((\\w+), [^;\\n]*\\);`, "g"))].at(-1);
   if (!decl) throw new AnchorMissing(`the statement that sets ${canBypass}`);
   return { at: decl.index + decl[0].length, line: GATE(canBypass, mode, decl[1], input, decision) };
 }

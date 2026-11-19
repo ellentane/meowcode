@@ -17,7 +17,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { jsx } from "./vendor/react/jsx-runtime.js";
 import { useSyncExternalStore } from "./vendor/react/react.js";
-import { Box2 as Box, Text } from "./ink/renderer/renderer.js";
+import { Box2 as Box, Ansi as Text } from "./vendor/ink/screen-renderer.js";
 import { strictObject, string2, enumSchema } from "./vendor/zod/zod.js";
 import { wrapTool } from "./services/api/model-catalog/model-capabilities.js";
 import { isMainAgentContext } from "./services/api/cloud/cloud-provider-cache.js";

@@ -10,7 +10,7 @@
 // row is on screen, and stops once the flow has settled.
 import { randomUUID } from "node:crypto";
 import { jsx, jsxs } from "./vendor/react/jsx-runtime.js";
-import { Box2 as Box, Text, useAnimationFrame } from "./ink/renderer/renderer.js";
+import { Box2 as Box, Ansi as Text, useAnimationFrame } from "./vendor/ink/screen-renderer.js";
 import { useRef, useSyncExternalStore } from "./vendor/react/react.js";
 import { MeowMascot } from "./meow-mascot.js";
 
