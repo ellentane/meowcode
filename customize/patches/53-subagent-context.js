@@ -36,15 +36,19 @@ const AVAILABLE_RE = (isFork) => new RegExp(`^( *)let (\\w+) = ${escapeRe(isFork
 const INPUT_RE = /^ *let \{\n *subagent_type: (\w+),\n(?: *[\w$]+(?:: [\w$]+)?,\n)*? *isolation(?:: (\w+))?\n *\} = (\w+);\n/m;
 const AGENTS_RE = /^ *let \{\n *activeAgents(?:: (\w+))?,\n *allowedAgentTypes(?:: (\w+))?\n *\} = \w+\.options\.agentDefinitions;\n/m;
 const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\);\n *let (\w+) = \1\.mode;\n/m;
-const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : (\w+);\n( *)let \w+ = resolveSubagentModel\(getExploreAgentModel\(\w+, \w+\), \w+, \2, (\w+)\);\n/m;
-const MESSAGE_RE = /(= \[\.\.\.\w+\.copies, createUserMessage\(\{\n *content: )(\w+)(\n *\}\)\];\n)/;
+// `let requestedModel2 = isFork ? "inherit" : requestedModel;`, then upstream's resolution of it:
+// `let modelFacts = await <resolve>({ ..., model: requestedModel2, ... }); let resolvedModel = modelFacts.model;`
+const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : (\w+);\n(?:\1[^\n]*\n)*?\1let (\w+) = await \w+\(\{\n(?:\1 +[^\n]*\n)*?\1  model: \2,\n(?:\1 +[^\n]*\n)*?\1\}\);\n\1let \w+ = \5\.model;\n/m;
+// (the forwarded copies may be optional: `...(<forwarding>?.copies ?? [])`)
+const MESSAGE_RE = /(= \[\.\.\.(?:\w+\.copies|\(\w+\?\.copies \?\? \[\]\)), createUserMessage\(\{\n *content: )(\w+)(\n *\}\)\];\n)/;
 const TEAMMATE_RE = /(\n *prompt: )(\w+)(,\n *description: \w+,\n *use_splitpane: true,\n)/;
 const TEAMMATE_SPAWN_RE = /^( *)let \{\n *spawnTeammate\n *\} = import\.meta\.require\(/m;
 const LINE_RE = /^( *)\/\/ meowcode: the launch line's context is the fork flag until the briefing exists\n( *)let meowLaunchLine = launchLine\(\{ ([^\n]*?), context: \w+ \? "fork" : "fresh", ([^\n]*)\}\);\n/m;
 const TEAM_LINE_RE = /^( *)\/\/ meowcode: the teammate launch line's context is fresh until the briefing exists\n( *)let meowTeamLaunchLine = launchLine\(\{ ([^\n]*?), context: "fresh", ([^\n]*)\}\);\n/m;
 const REMOTE_RE = /^( *)let \{\n *effectiveIsolation,\n *(\w+),\n *shouldRunAsync\n *\} = resolveLaunchMode\(/m;
-// module level: upstream's fork availability check (fork in fork, remote)
-const FORK_REASON_RE = /^function (\w+)\(\{\n *isolation,\n *querySource,\n *messages\n *\}\) \{/m;
+// module level: upstream's fork availability check (fork in fork, remote); options upstream adds
+// after `messages` keep their defaults
+const FORK_REASON_RE = /^function (\w+)\(\{\n *isolation,\n *querySource,\n *messages(?:,\n *[\w$]+(?:: [\w$]+)?(?: = [^\n,]+)?)*\n *\}\) \{/m;
 
 const importOf = (file) => `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`;
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");

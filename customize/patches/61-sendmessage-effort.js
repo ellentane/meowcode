@@ -37,7 +37,8 @@ const SCHEMA_FN = "function createSendMessageSchema(";
 const SUMMARY_RE = /^( *)summary: \w+\(\)\.max\(\w+\)\.optional\(\)\.describe\([^\n]*\),\n/m;
 const ZOD_RE = /^import \{[^}]*\bobject\b[^}]*\} from "([^"]*zod[^"]*)";$/m;
 const CONTEXT_RE = /^ *let (\w+) = createToolContextView\(\w+, (\w+)\);\n/m;
-const RECIPIENT_RE = /^ *let (\w+) = \(isProtocolResponse\(\w+\) \? \w+ : undefined\) \?\? \(await resolveMessageRecipient\(/m;
+// the recipient: a protocol response, else upstream's resolution of the address (its resolver's name aside)
+const RECIPIENT_RE = /^ *let (\w+) = \(isProtocolResponse\(\w+\) \? \w+ : undefined\) \?\? \(await [\w$]+\(/m;
 const NOT_FOUND_RE = (recipient) => new RegExp(`^( *)if \\(${escapeRe(recipient)}\\.kind === "not-found"\\) \\{\\n`, "m");
 const MODULE_NAMES = ["parseSocketAddress", "isLocalTopLevelSession", "isLocalAgent", "isInProcessTeammate", "isCompletedAgentWaitingOnBackgroundWork", "meowEffortEnum", "EFFORTS", "SEND_EFFORT_PARAM_TEXT", "clampSubagentChoice", "readSubagentSettings", "setOwnTurnEffort", "ownTurnEffort", "effortTarget", "withEffortNow", "EFFORT_ONLY_RUNNING", "EFFORT_SET_BY_ENV", "getEffortLevelFromEnvironment"];
 
@@ -45,7 +46,8 @@ const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 const target = (tree) => fileWith(tree, "broadcast (to: \"*\") is no longer supported", "tools/messaging/send-message.js");
 const resumeFile = (tree) => fileWith(tree, "subagent_resume_fork_prompt_missing", "agent/subagents/subagent-resume.js");
-const RESUME_ID_RE = /^ *let (\w+) = \w+\.get\((\w+)\);\n *let \w+ = isLocalAgent\(\1\) \? \1\.result : undefined;\n/m;
+// the resumed agent's id: the shared arguments' own `agentId` (a shorthand key binds its own name)
+const RESUME_ID_RE = /^ *agentId(?:: (\w+))?,\n/m;
 // the creators' shared arguments: `let shared = {` ... `createBackgroundedLocalAgentTask({ ...shared,`
 const RESUME_TASK_RE = /createBackgroundedLocalAgentTask\(\{\n *\.\.\.(\w+),\n/;
 const RESUME_ARGS_RE = (shared) => new RegExp(`^( *)let ${escapeRe(shared)} = \\{\\n( *)`, "m");
@@ -197,11 +199,12 @@ ${vi}}${text.slice(v.start)}`;
     if (!rtext.includes(MARK)) {
       const t = RESUME_TASK_RE.exec(rtext);
       const at = t ? rtext.lastIndexOf("\nasync function ", t.index) : -1;
-      const id = at < 0 ? null : RESUME_ID_RE.exec(rtext.slice(at, t.index));
-      const args = id && RESUME_ARGS_RE(t[1]).exec(rtext.slice(at, t.index));
-      if (!t || !id || !args || !RESUME_FG_RE(t[1]).test(rtext.slice(at + args.index, t.index))) throw new AnchorMissing(`${resume}: resumeAgent: the task record (taskRegistry.get(agentId)) and the resumed task's arguments (let shared = { ... }, spread by createForegroundLocalAgentTask and createBackgroundedLocalAgentTask)`);
+      const args = at < 0 ? null : RESUME_ARGS_RE(t[1]).exec(rtext.slice(at, t.index));
+      const argsEnd = args ? rtext.indexOf(`\n${args[1]}};\n`, at + args.index) : -1;
+      const id = argsEnd < 0 ? null : RESUME_ID_RE.exec(rtext.slice(at + args.index, argsEnd));
+      if (!t || !id || !args || !RESUME_FG_RE(t[1]).test(rtext.slice(at + args.index, t.index))) throw new AnchorMissing(`${resume}: resumeAgent: the resumed task's arguments (let shared = { ..., agentId, ... }, spread by createForegroundLocalAgentTask and createBackgroundedLocalAgentTask)`);
       const argsAt = at + args.index;
-      rtext = rtext.slice(0, argsAt) + rtext.slice(argsAt).replace(args[0], (m) => `${m}effort: ownTurnEffort(${id[2]}), ${MARK}: the level SendMessage (or the launch) set, if any\n${args[2]}`);
+      rtext = rtext.slice(0, argsAt) + rtext.slice(argsAt).replace(args[0], (m) => `${m}effort: ownTurnEffort(${id[1] ?? "agentId"}), ${MARK}: the level SendMessage (or the launch) set, if any\n${args[2]}`);
       tree.write(resume, rtext);
     }
     ensureImport(tree, resume, resumeImport(resume));

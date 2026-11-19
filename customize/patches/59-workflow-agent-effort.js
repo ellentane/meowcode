@@ -10,9 +10,11 @@
 //     effort: the script's, else what the session gives the agent, max -> xhigh, then the cap.
 //     Under CLAUDE_CODE_EFFORT_LEVEL the env level wins: the effort is the one getModelEffortLevel
 //     resolves (which puts the env first), and the cap is skipped. A changed effort goes onto the agent
-//     definition, where the runner takes the agent's effort from. A capped model replaces the
-//     resolved one and the one handed to the runner, and marks the definition so the runner takes
-//     it over the workflow env model (which would otherwise drop it, as it drops the script's);
+//     definition, where the runner takes the agent's effort from. A capped model replaces the one
+//     handed to the runner, marks the definition so the resolution takes it over the workflow env
+//     model (which would otherwise drop it, as it drops the script's), and is resolved again by
+//     upstream's resolution call on its options (which a retry resolves too), giving the resolved
+//     model and the model facts the runner gets;
 //   - the per-model paragraphs for the clamped model and effort and the agent's tools go on the
 //     definition (`meowParagraphs`), which the runner ends the system prompt with (patch 55);
 //   - the clamped effort rides on the agent's progress entries (the workflow task's state, beside
@@ -31,11 +33,13 @@ const MARK = "// meowcode: workflow agent effort";
 // agent(): the option sanitizer (the options var, and the bashCommandClamp check right after it)
 const SANITIZE_RE = /^( *)let (\w+) = (\w+)\?\.bashCommandClamp;\n( *)if \(\2 !== undefined\) \{\n *if \(!Array\.isArray\(\2\)/m;
 // runAgent: the model resolution (model, definition, context, the model handed to the runner)
-const MODEL_RE = /^( *)let (\w+) = resolveSubagentModel\(getExploreAgentModel\((\w+), (\w+)\.options\.mainLoopModel\), \4\.options\.mainLoopModel, (\w+), \w+\.mode, undefined, \{\n *inWorkflowRun: \w+ !== undefined\n *\}\);\n/m;
+// runAgent's model resolution: its options (definition, the script's model, the agent's context, the
+// workflow run), `let <facts> = await <resolve>(<options>);` and `let <model> = <facts>.model;`
+const MODEL_RE = /^( *)let (\w+) = \{\n *agentDefinition: (\w+),\n *model: (\w+),\n *toolUseContext: (\w+),\n(?: *[^\n]*\n)*? *spawnedByWorkflowRunId: [^\n]*\n(?: *[^\n]*\n)*?\1\};\n\1let (\w+) = await (\w+)\(\2\);\n\1let (\w+) = \6\.model;\n/m;
 const POOL_FN_RE = (def) => new RegExp(`^ *let (\\w+) = (\\w+) => resolveTools\\(${escapeRe(def)}, \\2, false, false, false, `, "m");
-const TOOLS_RE = /^ *let (\w+) = (\w+) \? \[\.\.\.(\w+)\.filter\(\w+ => !matchesToolName\(\w+, STRUCTURED_OUTPUT_TOOL_NAME\)\), \2\] : \3;\n/m;
+const TOOLS_RE = /^ *let (\w+) = (\w+) \? \[\.\.\.(\w+)\.filter\(\w+ => ![\w$]+\(\w+, STRUCTURED_OUTPUT_TOOL_NAME\)\), \2\] : \3;\n/m;
 const PROGRESS_RE = (model) => new RegExp(`^( *)model: ${escapeRe(model)},\\n( *)fallbackModel,\\n`, "m");
-const RUNNER_CALL_RE = (spawn) => new RegExp(`^( *)model: ${escapeRe(spawn)},\\n( *)onModelRestricted: createFallbackLogger\\(`, "m");
+const RUNNER_CALL_RE = (spawn) => new RegExp(`^( *)model: ${escapeRe(spawn)},\\n( *)modelFacts: `, "m");
 const ENGINE_NAMES = ["env", "TelemetrySafeError", "parseEffortSetting", "readSubagentSettings", "clampSubagentChoice", "isEffortChoice", "paragraphsFor", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getEffortLevelFromEnvironment", "getSessionDate"];
 
 // the runner (runAgentQuery): its model resolution in a workflow run
@@ -63,7 +67,8 @@ const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 
 const engineFile = (tree) => fileWith(tree, "agent() opts.bashCommandClamp can bind nothing", "agent/workflows/workflow-execution-engine.js");
-const runnerFile = (tree) => fileWith(tree, 'isResumingAgent ? "resume" : "spawn"', "agent/remote/turn-stream-transcript.js");
+// the module resolving a subagent's model for the runner (the env model of a workflow run included)
+const runnerFile = (tree) => fileWith(tree, "resolveSubagentModelLogged(getExploreAgentModel(", "agent/remote/turn-stream-transcript.js");
 const parserFile = (tree) => fileWith(tree, "meta.description must be a non-empty string", "agent/workflows/workflow-script-parser.js");
 const refFile = (tree) => fileWith(tree, "# Workflow authoring reference", "agent/workflows/workflow-guidance.js");
 const progressFile = (tree) => fileWith(tree, 'details.push("\\u2026running");', "ui/components/workflows/workflow-phase-progress.js");
@@ -106,13 +111,13 @@ ${m}`);
     if (fn.start <= 0 || fn.end < 5) throw new AnchorMissing(`${file}: runAgent (the function holding the bashCommandClamp pool check)`);
     let body = text.slice(fn.start, fn.end);
     const model = MODEL_RE.exec(body);
-    if (!model) throw new AnchorMissing(`${file}: runAgent: the model resolution (resolveSubagentModel(getExploreAgentModel(...), ..., { inWorkflowRun }))`);
-    const [, mi, m2, def, ctx, spawn] = model;
+    if (!model) throw new AnchorMissing(`${file}: runAgent: the model resolution (let options = { agentDefinition, model, toolUseContext, ..., spawnedByWorkflowRunId }; let facts = await resolve(options); let model = facts.model;)`);
+    const [, mi, resolveOpts, def, spawn, ctx, facts, resolve, m2] = model;
     const poolFn = POOL_FN_RE(def).exec(body);
     const tools = TOOLS_RE.exec(body);
     const progress = PROGRESS_RE(m2).exec(body);
     const call = RUNNER_CALL_RE(spawn).exec(body);
-    for (const [m, what] of [[poolFn, "the tool pool resolver (resolveTools(definition, tools, ...))"], [tools, "the tools with StructuredOutput"], [progress, "the agent's progress entry (model, fallbackModel)"], [call, "the runner call (model, onModelRestricted)"]]) {
+    for (const [m, what] of [[poolFn, "the tool pool resolver (resolveTools(definition, tools, ...))"], [tools, "the tools with StructuredOutput"], [progress, "the agent's progress entry (model, fallbackModel)"], [call, "the runner call (model, modelFacts)"]]) {
       if (!m) throw new AnchorMissing(`${file}: runAgent: ${what}`);
     }
     if (tools.index > model.index || poolFn.index > model.index) throw new AnchorMissing(`${file}: runAgent: the agent's tools are resolved after its model`);
@@ -121,13 +126,19 @@ ${m}`);
 ${mi}let meowCaps = readSubagentSettings();
 ${mi}let meowModelClamp = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? { model: ${m2}, notes: [] } : clampSubagentChoice({ model: ${m2} }, { maxModel: meowCaps.maxModel });
 ${mi}if (meowModelClamp.model !== ${m2}) {
-${mi}  ${m2} = meowModelClamp.model;
 ${mi}  ${spawn} = meowModelClamp.model;
-${mi}  // the runner resolves the model again, and in a workflow run the env model would drop this one
+${mi}  // resolved again, as a retry resolves it, and in a workflow run the env model would drop this one
 ${mi}  ${def} = {
 ${mi}    ...${def},
 ${mi}    meowWorkflowCapped: true
 ${mi}  };
+${mi}  ${resolveOpts} = {
+${mi}    ...${resolveOpts},
+${mi}    agentDefinition: ${def},
+${mi}    model: ${spawn}
+${mi}  };
+${mi}  ${facts} = await ${resolve}(${resolveOpts});
+${mi}  ${m2} = ${facts}.model;
 ${mi}}
 ${mi}let meowEffortIn = getEffortLevelFromEnvironment() === undefined && typeof ${def}.effort === "string" ? ${def}.effort : getModelEffortLevel(${m2}, resolveSessionEffort(${ctx}.getAppState(), ${m2}), ${def}.effort ?? getPermissionLayerEffort(${ctx}.permissionLayers));
 ${mi}let meowEffort = getEffortLevelFromEnvironment() !== undefined ? meowEffortIn : clampSubagentChoice({ effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }).effort;

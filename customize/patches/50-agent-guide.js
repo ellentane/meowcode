@@ -11,12 +11,13 @@ import { fileWith, specifier, ensureImport, AnchorMissing } from "../../tools/fo
 const MARK = "// meowcode: subagent guide";
 const NOTE_RE = /let parallelEffortNote = isSnappyPelicanEnabled\(\) \? '[^\n]*' : "";/;
 const NOTE_TO = `let parallelEffortNote = ""; ${MARK}: no relative-effort advice`;
-// the statement that assembles the opening ends with the `${subagentBudgetNote}` tail
+// the statement that assembles the opening (one template since 2.1.328, before it a lean-rewrite
+// conditional) ends with the `${subagentBudgetNote}` tail, right before the coordinator's return
 // the two other places that advise `effort: "lower"` behind the same flag (a conditional that yields "");
 // the second, in the lean delegation guidance, is gone from 2.1.310 on and is removed only where it is left
 const COST_RE = /isSnappyPelicanEnabled\(\) \? ' Several at once is also where `effort: "lower"` pays[^\n]*?' : ""/;
 const DELEGATE_RE = /\$\{isSnappyPelicanEnabled\(\) \? ' \(fan-out is where the tokens add up, so give each independent lookup[^\n]*?' : ""\}/;
-const OPENING_RE = /(  let agentToolDescription = leanRewriteEnabled \?[\s\S]*?\n\$\{subagentBudgetNote\}`\}`;\n)(  if \(isCoordinator\) \{)/;
+const OPENING_RE = /(  let agentToolDescription = [\s\S]*?\n\$\{subagentBudgetNote\}`\}`;\n)(  if \(isCoordinator\) \{)/;
 
 // [upstream's words, what they become]; each must occur exactly once
 const FRESH = [
