@@ -207,6 +207,28 @@ describe("segment: text and widths", () => {
   });
 });
 
+describe("segment: a measuring segmenter, made without a screen", () => {
+  // 2.1.330's width cache and line truncation make one with no screen (createCellSegmenter([]) in
+  // ink/ansi/...), and read only segment(), graphemes and each cell's width in its low 8 bits
+  test("is made, and segments with the widths a screen segmenter gives", () => {
+    const bare = new CellSegmenter({ ambiguousIsNarrow: true, substitute: [] });
+    const text = "ab 漢字 👍🏽 é";
+    const cells = new Int32Array(64);
+    const n = bare.segment(text, cells, new Int32Array(64), false);
+    const got = [...Array(n)].map((_, i) => [bare.graphemes[cells[2 * i]], cells[2 * i + 1] & 255]);
+    const withScreen = new CellSegmenter({ ambiguousIsNarrow: true, substitute: [], screen: SCREEN });
+    const ref = new Int32Array(64);
+    const m = withScreen.segment(text, ref, new Int32Array(64), false);
+    expect(n).toBe(m);
+    expect(got).toEqual([...Array(m)].map((_, i) => [withScreen.graphemes[ref[2 * i]], ref[2 * i + 1] & 255]));
+    expect(got.map(([g]) => g).join("")).toBe(text);
+  });
+  test("refuses to paint, which needs the screen's layout", () => {
+    const bare = new CellSegmenter({ ambiguousIsNarrow: true, substitute: [] });
+    expect(() => bare.setCell(new Int32Array(8), 4, 0, 0, 1, 0)).toThrow(/screen/);
+  });
+});
+
 describe("segment: styles and runs", () => {
   test("a style change starts a new run; keys split per parameter", () => {
     const s = make();

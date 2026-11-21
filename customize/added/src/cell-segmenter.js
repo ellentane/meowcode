@@ -120,7 +120,11 @@ export class CellSegmenter {
       this._substMin = Infinity;
     }
 
-    const s = opts.screen;
+    // The screen's cell layout, for paint() and setCell(). A segmenter made only to measure text
+    // (upstream's width cache and line truncation, from 2.1.330) has none: segment() and graphemes
+    // need nothing from it, and painting without one says so.
+    this._screen = opts.screen != null;
+    const s = opts.screen ?? {};
     this._widthMask = s.widthMask;
     this._narrow = s.narrow;
     this._wide = s.wide;
@@ -518,6 +522,7 @@ export class CellSegmenter {
   // ------------------------------------------------------------------ paint
 
   paint(dest, destWidth, col, row, src, count, _reserved, charIndices, runWords) {
+    if (!this._screen) throw new Error("CellSegmenter: paint needs the screen layout it was made without");
     const base = row * destWidth;
     const tabW = this._tabWidth;
     const wideK = this._wide;
@@ -559,6 +564,7 @@ export class CellSegmenter {
   }
 
   setCell(dest, destWidth, col, row, charIndex, styleWord) {
+    if (!this._screen) throw new Error("CellSegmenter: setCell needs the screen layout it was made without");
     this._lo = destWidth;
     this._hi = 0;
     if (col < 0 || col >= destWidth || row < 0) return this._result(Math.max(0, Math.min(col, destWidth)));
