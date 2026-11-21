@@ -51,9 +51,19 @@ const REMOTE_RE = /^( *)let \{\n *effectiveIsolation,\n *(\w+),\n *shouldRunAsyn
 // after `messages` keep their defaults
 const FORK_REASON_RE = /^function (\w+)\(\{\n *isolation,\n *querySource,\n *messages(?:,\n *[\w$]+(?:: [\w$]+)?(?: = [^\n,]+)?)*\n *\}\) \{/m;
 
+// the module whose getPlanModeModel takes the plan-mode inputs ({ permissionMode, setting,
+// mainLoopModel }) and hands them straight to getPlanModeModelWithWarning; from 2.1.330 another
+// module has a getPlanModeModel(context) that builds them from a tool context
+function planModeFile(tree) {
+  const own = /^function getPlanModeModel\(([\w$]+)\) \{\n(?: +[^\n]*\n)*? *\} = getPlanModeModelWithWarning\(\1\);\n/m;
+  const files = tree.grepFiles("function getPlanModeModel(").filter((f) => own.test(tree.read(f)));
+  if (files.length !== 1) throw new AnchorMissing(`${files.length} modules define getPlanModeModel(inputs) over getPlanModeModelWithWarning(inputs), not one`);
+  return files[0];
+}
+
 const importsOf = (file, tree) => [
   `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`,
-  `import { getPlanModeModel } from "${specifier(file, fileWith(tree, "function getPlanModeModel(", "services/api/cloud/cloud-provider-cache.js"))}";`,
+  `import { getPlanModeModel } from "${specifier(file, planModeFile(tree))}";`,
 ];
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 
