@@ -66,6 +66,20 @@ function enclosing(text, at, file, what) {
   return [start, end + 3];
 }
 
+// The request's test that the model takes the per-message effort marker, in the shape the tree's
+// supportsPerTurnEffort takes: one object ({ model, canonical, ... }, from 2.1.328 on) or the model
+// and its canonical id. Passing the model id where it takes an object makes the model undefined, and
+// the request throws once an agent's own effort differs from the turn's.
+function perTurnTakes(tree) {
+  const files = tree.grepFiles("function supportsPerTurnEffort(");
+  if (files.length !== 1) throw new AnchorMissing(`${files.length} modules define supportsPerTurnEffort, not one`);
+  const def = /function supportsPerTurnEffort\((\{\n(?: +[^\n]*\n)*?\}\))?/.exec(tree.read(files[0]));
+  if (!def) throw new AnchorMissing(`${files[0]}: supportsPerTurnEffort's parameters`);
+  if (!def[1]) return { object: false, call: (m) => `supportsPerTurnEffort(${m}, resolveModelIdentity(${m}))` };
+  if (!/^ +model,\n/m.test(def[1]) || !/^ +canonical(?::|,)/m.test(def[1])) throw new AnchorMissing(`${files[0]}: supportsPerTurnEffort takes an object without model and canonical`);
+  return { object: true, call: (m) => `supportsPerTurnEffort({ model: ${m}, canonical: resolveModelIdentity(${m}) })` };
+}
+
 const toolFile = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
 const toolImport = (file) => `import { setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
@@ -142,7 +156,7 @@ ${i}    carriedEffort: ${carried}
 ${i}  })), ${ceiling});
 ${i}  meowOwnLevel = ${wrap}(() => supportsEffort(${model}) && meowOwnResolved !== undefined ? normalizeEffortLevel(meowOwnResolved) : undefined);
 ${i}  if (meowOwnLevel !== undefined && meowOwnLevel !== ${perTurn}) {
-${i}    if (${betas}.includes(${perMessageBeta}) && supportsPerTurnEffort(${bodyModel}, resolveModelIdentity(${bodyModel}))) {
+${i}    if (${betas}.includes(${perMessageBeta}) && ${perTurnTakes(tree).call(bodyModel)}) {
 ${i}      ${perTurn} = meowOwnLevel;
 ${i}      meowOwnMarked = true;
 ${i}    } else {
@@ -196,5 +210,9 @@ export default {
     const beta = etext.match(BETA_RE);
     if (!beta) throw new AnchorMissing(`${engine}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
     for (const name of [...ENGINE_NAMES, beta[2]]) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);
+    // the marker test is called the way the tree defines it
+    const takes = perTurnTakes(tree);
+    const call = new RegExp(`\\.includes\\(\\w+\\) && ${escapeRe(takes.call("@@")).replaceAll("@@", "(\\w+)")}\\) \\{`).exec(etext.slice(at));
+    if (!call) throw new AnchorMissing(`${engine}: the own turn effort does not call supportsPerTurnEffort ${takes.object ? "with { model, canonical }" : "with the model and its canonical id"}, as the tree defines it`);
   },
 };
