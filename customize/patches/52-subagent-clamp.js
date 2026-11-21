@@ -14,17 +14,19 @@
 //     line to both the async launch text and the completed text;
 //   - a teammate (the Agent tool with a `name` in a team) returns before all of that: its model
 //     (the spawn hook's, else the definition's inherit cap) is resolved the way upstream resolves
-//     a subagent's (resolveSubagentModel, imported from the engine) and capped, a capped one spawning with the cap's alias as a tool-given model;
-//     the one effort that path carries, the definition's (an in-process teammate runs at it),
-//     goes through the effort clamp; the Agent tool's `effort` input and the session's effort
-//     never reach a teammate upstream, so there is nothing else to clamp. Its result gets a
-//     launch line too, built once the spawn has resolved the model.
+//     a subagent's (resolveSubagentModel, imported from the engine, an inherited model being the
+//     plan-mode model for the permission mode, getPlanModeModel, as upstream's runner gives it)
+//     and capped, a capped one spawning with the cap's alias as a tool-given model;
+//     the efforts that path carries go through the effort clamp: the spawn's own `effort` (the
+//     Agent tool's absolute effort input, which a teammate runs at first) and the definition's
+//     (an in-process teammate falls back to it). Its result gets a launch line too, built once
+//     the spawn has resolved the model.
 // The env overrides win over the caps and are applied by upstream inside the resolution:
 // CLAUDE_CODE_SUBAGENT_MODEL_FORCE makes the resolved model the forced one (so the model clamp is
 // skipped), CLAUDE_CODE_EFFORT_LEVEL sets the effort (so the effort clamp is skipped).
 // Anchored on the shape of the code around the resolution, never on its binding names: every
 // launchAgent local the inserted code uses is captured from launchAgent's own text, and the
-// module-level names (env, isCoordinatorModeEnabled, getEffortLevelFromEnvironment) are checked
+// module-level names (env, isCoordinatorModeEnabled, getEffortLevelFromEnvironment, getPlanModeModel) are checked
 // to be bound at module level. A task creator's `model:` is matched inside that call only.
 import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 
@@ -38,10 +40,12 @@ const MARK_TASK = "// meowcode: effort of the task";
 const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : \w+;\n(?:\1[^\n]*\n)*?\1let (\w+) = await (\w+)\(\{\n((?:\1 +[^\n]*\n)*?)\1\}\);\n\1let (\w+) = \4\.model;\n/m;
 // the resolution call is for the requested model: `model: <requested>,` among its own arguments
 const callFor = (args, req) => new RegExp(`^ +model: ${escapeRe(req)},$`, "m").test(args);
-// the teammate branch: its parent model, the spawn call (model, modelSource, agentDefinition), its result
-const TEAM_PARENT_RE = /^ *let (\w+) = getMainLoopModel\(\w+\);\n *let \w+ = \w+ \?\? createTeammateAgentDefinition\(/m;
+// the teammate branch: its parent model (the context's loop model), the spawn call (model,
+// modelSource, effort, agentDefinition), its result
+const TEAM_PARENT_RE = /^ *let (\w+) = (?:getMainLoopModel\(\w+\)|\w+\.loopModel);\n *let \w+ = \w+ \?\? createTeammateAgentDefinition\(/m;
 const TEAM_CALL_RE = /^( *)let \w+ = await spawnTeammate\(\{\n((?:\1 +[^\n]*\n)*?)\1\}, \w+, \w+\);\n/m;
 const TEAM_MODEL_RE = /^( *)model: ([^\n]*),\n *modelSource: ([^\n]*),\n/m;
+const TEAM_EFFORT_RE = /^( *)effort: ([^\n]*),\n/m;
 const TEAM_DEF_RE = /^( *)agentDefinition: (\w+),\n/m;
 const TEAM_DATA_RE = /^( *)let (\w+) = \{\n\1  status: "teammate_spawned",\n(?:\1 +[^\n]*\n)*?\1\};\n/m;
 // (upstream may follow it with conditional notes: `${<result>.<flag> ? `...` : ""}`)
@@ -57,7 +61,7 @@ const CALL_RE = (name) => new RegExp(`^( *)\\S[^\\n]*\\b${name}\\(\\{\\n((?:\\1 
 const CALL_BODY_RE = (name) => new RegExp(`^( *)\\S[^\\n]*\\b${name}\\(\\{\\n((?:\\1 +[^\\n]*\\n)*)\\1\\}\\);\\n`, "m");
 const BG_CREATOR = "createBackgroundedLocalAgentTask";
 const FG_CREATOR = "createForegroundLocalAgentTask";
-const MODULE_NAMES = ["env", "isCoordinatorModeEnabled", "getEffortLevelFromEnvironment", "resolveSubagentModel", "clampSubagentChoice", "launchLine", "modelFamily", "readSubagentSettings", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort"];
+const MODULE_NAMES = ["env", "isCoordinatorModeEnabled", "getEffortLevelFromEnvironment", "resolveSubagentModel", "clampSubagentChoice", "launchLine", "modelFamily", "readSubagentSettings", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getPlanModeModel"];
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 const ASYNC_BG_RE = /^( *)status: "async_launched",\n( *)agentId: backgroundTask\.agentId,\n/m;
@@ -66,12 +70,16 @@ const DONE_RE = /^( *)status: "completed",\n( *)prompt: agentPrompt,\n( *)\.\.\.
 const SCHEMA_DONE_RE = /^( *)status: literal\("completed"\),\n( *)prompt: string2\(\),\n/m;
 const SCHEMA_ASYNC_RE = /^( *)status: literal\("async_launched"\),\n/m;
 const TEXT_ASYNC_RE = /let launchMessage = `\$\{launchNotice\}\n\$\{launchDetails\}\$\{result\.sharesCwd \? `\n\$\{SHARED_WORKING_DIRECTORY_WARNING\}` : ""\}`;\n/;
-const TEXT_READONLY_RE = /(if \(result\.agentType && READ_ONLY_AGENT_TYPES\.has\(result\.agentType\) && !worktreeInfo\) \{\s*return \{\s*tool_use_id: toolUseId,\s*type: "tool_result",\s*content: )formattedContent(\n)/;
-const TEXT_FOOTER_RE = /(let usageFooter = `agentId: [^]*?duration_ms: \$\{result\.totalDurationMs\}<\/usage>`;\n)/;
+// (upstream may add further conditions after the worktree's, like `&& !<inPlace note>`)
+const TEXT_READONLY_RE = /(if \(result\.agentType && READ_ONLY_AGENT_TYPES\.has\(result\.agentType\) && !worktreeInfo(?: && !\w+)*\) \{\s*return \{\s*tool_use_id: toolUseId,\s*type: "tool_result",\s*content: )formattedContent(\n)/;
+// (upstream may open it with a note: `${<inPlace note>}agentId: ...`)
+const TEXT_FOOTER_RE = /(let usageFooter = `(?:\$\{\w+\})?agentId: [^]*?duration_ms: \$\{result\.totalDurationMs\}<\/usage>`;\n)/;
 
 const importOf = (file, tree) => [
   `import { clampSubagentChoice, launchLine, modelFamily } from "${specifier(file, "meow-subagent-guide.js")}";`,
   `import { resolveSubagentModel } from "${specifier(file, fileWith(tree, "function resolveSubagentModel(frontmatterModel, ", "meowcode-engine.js"))}";`,
+  // patch 53's import, the same statement, so ensureImport adds nothing twice
+  `import { getPlanModeModel } from "${specifier(file, fileWith(tree, "function getPlanModeModel(", "services/api/cloud/cloud-provider-cache.js"))}";`,
   `import { getModelEffortLevel, resolveSessionEffort } from "${specifier(file, fileWith(tree, "function getModelEffortLevel(", "agent/models/permission-effort-config.js"))}";`,
   `import { getPermissionLayerEffort } from "${specifier(file, fileWith(tree, "function getPermissionLayerEffort(", "agent/permissions/permission-mode.js"))}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
@@ -136,8 +144,9 @@ export default {
       }
       const teamCall = TEAM_CALL_RE.exec(body);
       const teamModel = TEAM_MODEL_RE.exec(teamCall[2]);
+      const teamEffort = TEAM_EFFORT_RE.exec(teamCall[2]);
       const teamDef = TEAM_DEF_RE.exec(teamCall[2]);
-      if (!teamModel || !teamDef) throw new AnchorMissing(`${file}: launchAgent: the teammate spawn's model, modelSource and agentDefinition`);
+      if (!teamModel || !teamEffort || !teamDef) throw new AnchorMissing(`${file}: launchAgent: the teammate spawn's model, modelSource, effort and agentDefinition`);
       if (teamCall.index > TEAM_DATA_RE.exec(body).index || TEAM_PARENT_RE.exec(body).index > teamCall.index) throw new AnchorMissing(`${file}: launchAgent: the teammate branch is not parent model, spawn, result`);
       const modelSite = MODEL_RE.exec(body);
       if (!callFor(modelSite[6], modelSite[2])) throw new AnchorMissing(`${file}: launchAgent: the model resolution is not for the requested model (model: ${modelSite[2]},)`);
@@ -148,16 +157,18 @@ export default {
       const permissionMode = PERMISSION_RE.exec(body)[3];
       const teamParent = TEAM_PARENT_RE.exec(body)[1];
       const forced = `env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || (isCoordinatorModeEnabled() && env.CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL)`;
-      // 0. a teammate: its model and its definition's effort, before it spawns; its launch line, once it has
+      // 0. a teammate: its model, its spawn's effort and its definition's, before it spawns; its launch line, once it has
       const ti = teamCall[1];
-      const teamBlock = `${ti}${MARK}: a teammate's model, and its definition's effort (the one effort this path carries)
+      const teamBlock = `${ti}${MARK}: a teammate's model, its spawn's effort and its definition's
 ${ti}let meowTeamCaps = readSubagentSettings();
 ${ti}let meowTeamModelIn = ${teamModel[2]};
 ${ti}let meowTeamModel = meowTeamModelIn;
 ${ti}let meowTeamShown;
 ${ti}let meowTeamNotes = [];
 ${ti}if (!(${forced})) {
-${ti}  let meowTeamResolved = resolveSubagentModel(undefined, ${teamParent}, meowTeamModelIn, ${permissionMode});
+${ti}  let meowTeamResolved = resolveSubagentModel(undefined, ${teamParent}, meowTeamModelIn, undefined, {
+${ti}    inheritedModel: () => getPlanModeModel({ permissionMode: ${permissionMode}, setting: ${tuc}.options.getPlanModeSetting?.(), mainLoopModel: ${teamParent} })
+${ti}  });
 ${ti}  let meowTeamClamp = clampSubagentChoice({ model: meowTeamResolved }, { maxModel: meowTeamCaps.maxModel });
 ${ti}  meowTeamNotes.push(...meowTeamClamp.notes);
 ${ti}  if (meowTeamClamp.model !== meowTeamResolved) {
@@ -166,21 +177,31 @@ ${ti}    meowTeamShown = meowTeamClamp.model;
 ${ti}  }
 ${ti}}
 ${ti}let meowTeamDefinition = ${teamDef[2]};
-${ti}let meowTeamEffort = meowTeamDefinition?.effort;
-${ti}if (meowTeamEffort !== undefined && getEffortLevelFromEnvironment() === undefined) {
-${ti}  let meowTeamEffortClamp = clampSubagentChoice({ effort: meowTeamEffort }, { maxEffort: meowTeamCaps.maxEffort });
-${ti}  meowTeamNotes.push(...meowTeamEffortClamp.notes);
-${ti}  if (meowTeamEffortClamp.effort !== meowTeamEffort) {
-${ti}    meowTeamEffort = meowTeamEffortClamp.effort;
-${ti}    meowTeamDefinition = {
-${ti}      ...meowTeamDefinition,
-${ti}      effort: meowTeamEffort
-${ti}    };
+${ti}let meowTeamSpawnEffort = ${teamEffort[2]};
+${ti}if (getEffortLevelFromEnvironment() === undefined) {
+${ti}  if (meowTeamSpawnEffort !== undefined) {
+${ti}    let meowTeamSpawnClamp = clampSubagentChoice({ effort: meowTeamSpawnEffort }, { maxEffort: meowTeamCaps.maxEffort });
+${ti}    meowTeamNotes.push(...meowTeamSpawnClamp.notes);
+${ti}    meowTeamSpawnEffort = meowTeamSpawnClamp.effort;
+${ti}  }
+${ti}  if (meowTeamDefinition?.effort !== undefined) {
+${ti}    let meowTeamEffortClamp = clampSubagentChoice({ effort: meowTeamDefinition.effort }, { maxEffort: meowTeamCaps.maxEffort });
+${ti}    if (meowTeamSpawnEffort === undefined) {
+${ti}      meowTeamNotes.push(...meowTeamEffortClamp.notes);
+${ti}    }
+${ti}    if (meowTeamEffortClamp.effort !== meowTeamDefinition.effort) {
+${ti}      meowTeamDefinition = {
+${ti}        ...meowTeamDefinition,
+${ti}        effort: meowTeamEffortClamp.effort
+${ti}      };
+${ti}    }
 ${ti}  }
 ${ti}}
+${ti}let meowTeamEffort = meowTeamSpawnEffort ?? meowTeamDefinition?.effort;
 `;
       const teamArgs = teamCall[2]
         .replace(TEAM_MODEL_RE, (m, i, expr, source) => `${i}model: meowTeamModel,\n${i}modelSource: meowTeamModel !== meowTeamModelIn ? "tool" : ${source},\n`)
+        .replace(TEAM_EFFORT_RE, (m, i) => `${i}effort: meowTeamSpawnEffort,\n`)
         .replace(TEAM_DEF_RE, (m, i) => `${i}agentDefinition: meowTeamDefinition,\n`);
       body = body
         .replace(TEAM_CALL_RE, (m) => teamBlock + m.replace(teamCall[2], () => teamArgs))
@@ -281,11 +302,12 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     if (!/\$\{\w+\.launchLine \? `\\n\$\{\w+\.launchLine\}` : ""\}`/.test(text)) throw new AnchorMissing(`${file}: the teammate text does not carry its launch line`);
     // a capped model is resolved again, and the line shows its family
     if (!/^ *(\w+) = await \w+\(\{\n(?: [^\n]*\n)*? *\}\);\n *(\w+) = \1\.model;\n *meowModelShown = modelFamily\(\2\) \?\? \2;\n/m.test(text) || !text.includes("launchLine({ model: meowModelShown,")) throw new AnchorMissing(`${file}: a capped model is not resolved again`);
-    // the teammate: capped before it spawns, with the capped model and definition
+    // the teammate: capped before it spawns, with the capped model, effort and definition
     const [a, b] = launchSpan(text, file);
     const body = text.slice(a, b);
     const team = TEAM_CALL_RE.exec(body);
-    if (!team || !/^ *model: meowTeamModel,\n *modelSource: meowTeamModel !== meowTeamModelIn \? "tool" : /m.test(team[2]) || !/^ *agentDefinition: meowTeamDefinition,\n/m.test(team[2]) || body.indexOf("let meowTeamDefinition = ") > team.index) throw new AnchorMissing(`${file}: the teammate does not spawn with the capped model and definition`);
+    if (!team || !/^ *model: meowTeamModel,\n *modelSource: meowTeamModel !== meowTeamModelIn \? "tool" : /m.test(team[2]) || !/^ *effort: meowTeamSpawnEffort,\n/m.test(team[2]) || !/^ *agentDefinition: meowTeamDefinition,\n/m.test(team[2]) || body.indexOf("let meowTeamDefinition = ") > team.index) throw new AnchorMissing(`${file}: the teammate does not spawn with the capped model, effort and definition`);
+    if (!/let meowTeamResolved = resolveSubagentModel\(undefined, (\w+), meowTeamModelIn, undefined, \{\n *inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \w+, setting: \w+\.options\.getPlanModeSetting\?\.\(\), mainLoopModel: \1 \}\)\n/.test(body)) throw new AnchorMissing(`${file}: the teammate's model is not resolved with the plan-mode model for an inherited one`);
     if (body.indexOf("let meowTeamLaunchLine = launchLine(") < team.index) throw new AnchorMissing(`${file}: the teammate's launch line is built before it spawns`);
     for (const s of importOf(file, tree)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     const engine = engineFile(tree);

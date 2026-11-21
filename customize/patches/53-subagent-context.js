@@ -41,7 +41,8 @@ const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\)
 const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : (\w+);\n(?:\1[^\n]*\n)*?\1let (\w+) = await \w+\(\{\n(?:\1 +[^\n]*\n)*?\1  model: \2,\n(?:\1 +[^\n]*\n)*?\1\}\);\n\1let \w+ = \5\.model;\n/m;
 // (the forwarded copies may be optional: `...(<forwarding>?.copies ?? [])`)
 const MESSAGE_RE = /(= \[\.\.\.(?:\w+\.copies|\(\w+\?\.copies \?\? \[\]\)), createUserMessage\(\{\n *content: )(\w+)(\n *\}\)\];\n)/;
-const TEAMMATE_RE = /(\n *prompt: )(\w+)(,\n *description: \w+,\n *use_splitpane: true,\n)/;
+// the spawn call's own prompt (upstream may follow the description with `use_splitpane: true,`)
+const TEAMMATE_RE = /(spawnTeammate\(\{\n *name,\n *prompt: )(\w+)(,\n *description: \w+,\n)/;
 const TEAMMATE_SPAWN_RE = /^( *)let \{\n *spawnTeammate\n *\} = import\.meta\.require\(/m;
 const LINE_RE = /^( *)\/\/ meowcode: the launch line's context is the fork flag until the briefing exists\n( *)let meowLaunchLine = launchLine\(\{ ([^\n]*?), context: \w+ \? "fork" : "fresh", ([^\n]*)\}\);\n/m;
 const TEAM_LINE_RE = /^( *)\/\/ meowcode: the teammate launch line's context is fresh until the briefing exists\n( *)let meowTeamLaunchLine = launchLine\(\{ ([^\n]*?), context: "fresh", ([^\n]*)\}\);\n/m;
@@ -50,11 +51,14 @@ const REMOTE_RE = /^( *)let \{\n *effectiveIsolation,\n *(\w+),\n *shouldRunAsyn
 // after `messages` keep their defaults
 const FORK_REASON_RE = /^function (\w+)\(\{\n *isolation,\n *querySource,\n *messages(?:,\n *[\w$]+(?:: [\w$]+)?(?: = [^\n,]+)?)*\n *\}\) \{/m;
 
-const importOf = (file) => `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`;
+const importsOf = (file, tree) => [
+  `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`,
+  `import { getPlanModeModel } from "${specifier(file, fileWith(tree, "function getPlanModeModel(", "services/api/cloud/cloud-provider-cache.js"))}";`,
+];
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 
 // module-level names (imports, classes) the inserted code uses; every local is captured
-const MODULE_NAMES = ["getMainLoopModel", "resolveSubagentModel", "getExploreAgentModel", "generalPurposeAgent", "normalizeAgentType", "env", "isCoordinatorModeEnabled",
+const MODULE_NAMES = ["getPlanModeModel", "resolveSubagentModel", "getExploreAgentModel", "generalPurposeAgent", "normalizeAgentType", "env", "isCoordinatorModeEnabled",
   "AgentPreconditionError", "logFeatureFailure", "clampSubagentChoice", "readSubagentSettings", "findMatchingDenyRuleByNameAndContent", "AGENT_TOOL_NAME"];
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
@@ -114,10 +118,12 @@ export default {
 ${i}let meowContext = "fresh";
 ${i}let meowBriefing;
 ${i}if (${c.agentInput}.inherit_context === true || ${c.isFork}) {
-${i}  let meowParentModel = getMainLoopModel(${tuc});
+${i}  let meowParentModel = ${tuc}.loopModel;
+${i}  // an inheriting launch gets the plan-mode model, as upstream's model facts resolve it
+${i}  let meowInherit = { inheritedModel: () => getPlanModeModel({ permissionMode: ${c.permissionMode}, setting: ${tuc}.options.getPlanModeSetting?.(), mainLoopModel: meowParentModel }) };
 ${i}  let meowGeneral = !${c.isFork} && normalizeAgentType(${c.subagentType} ?? generalPurposeAgent.agentType) === normalizeAgentType(generalPurposeAgent.agentType);
 ${i}  // the model the launch will run on, as upstream resolves it and patch 52 caps it: a fork inherits
-${i}  let meowModel = ${c.isFork} ? resolveSubagentModel(undefined, meowParentModel, "inherit", ${c.permissionMode}) : meowGeneral ? resolveSubagentModel(getExploreAgentModel(${c.activeAgents}.find(agent => agent.agentType === generalPurposeAgent.agentType) ?? generalPurposeAgent, meowParentModel), meowParentModel, ${c.requestedModel}, ${c.permissionMode}) : undefined;
+${i}  let meowModel = ${c.isFork} ? resolveSubagentModel(undefined, meowParentModel, "inherit", undefined, meowInherit) : meowGeneral ? resolveSubagentModel(getExploreAgentModel(${c.activeAgents}.find(agent => agent.agentType === generalPurposeAgent.agentType) ?? generalPurposeAgent, meowParentModel), meowParentModel, ${c.requestedModel}, undefined, meowInherit) : undefined;
 ${i}  if (meowModel !== undefined && !(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || (isCoordinatorModeEnabled() && env.CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL))) {
 ${i}    meowModel = clampSubagentChoice({ model: meowModel }, { maxModel: readSubagentSettings().maxModel }).model;
 ${i}  }
@@ -177,14 +183,14 @@ ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefing
       text = text.slice(0, a) + body + text.slice(b);
       tree.write(file, text);
     }
-    ensureImport(tree, file, importOf(file));
+    for (const s of importsOf(file, tree)) ensureImport(tree, file, s);
   },
   async assert(tree) {
     const file = target(tree);
     const text = tree.read(file);
     if ((text.match(/context: meowContext, briefingTokens: meowBriefing\?\.tokens,/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the launch line and the teammate's do not both get the context`);
     if (text.includes("the teammate launch line's context is fresh")) throw new AnchorMissing(`${file}: patch 52's placeholder teammate context is still there`);
-    for (const s of [MARK, "chooseContextPath({ inheritContext: true,", "context: meowContext, briefingTokens: meowBriefing?.tokens,", "throw new AgentPreconditionError(REMOTE_REFUSAL);", importOf(file)]) {
+    for (const s of [MARK, "chooseContextPath({ inheritContext: true,", "context: meowContext, briefingTokens: meowBriefing?.tokens,", "throw new AgentPreconditionError(REMOTE_REFUSAL);", ...importsOf(file, tree)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
     const small = text.indexOf("meowBriefing = renderBriefing(") >= 0 ? text.search(/meowBriefing = renderBriefing\(\w+\.messages, \{ budgetTokens: TEAMMATE_BRIEFING_TOKENS \}\);/) : -1;

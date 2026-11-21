@@ -7,7 +7,9 @@
 //     routes deliver before any agent is resolved) with EFFORT_ONLY_RUNNING;
 //   - in deliver, once the recipient is resolved (and observers turned away) and before anything is
 //     sent: a recipient that is not a local subagent of this session that runs or is idle with its
-//     own background work going (upstream's isCompletedAgentWaitingOnBackgroundWork; the message
+//     own background work going (upstream's check that a completed local agent still has keepalive
+//     reasons, isCompletedAgentWaitingOnBackgroundWork until 2.1.330, which calls it
+//     hasKeepaliveReasons: found by its body and imported under the old name; the message
 //     wakes it), or a running in-process teammate (effortTarget, meow-send-effort.js), refuses the
 //     whole call with
 //     EFFORT_ONLY_RUNNING, a tool error. Otherwise the level goes through the user's effort cap
@@ -58,6 +60,30 @@ const spawnImport = (file) => `import { clearOwnTurnEffort } from "${specifier(f
 const MARK_SPAWN = "// meowcode: effort on a running agent: a new teammate";
 // patch 55's import, the same statement, so ensureImport adds nothing twice
 const resumeImport = (file) => `import { ownTurnEffort, setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
+// upstream's check that a completed local agent still has keepalive reasons (background work
+// going), found by its body, since naming can call it anything. Until 2.1.330 it was one line:
+// `return a.type === "local_agent" && a.status === "completed" && "keepaliveReasons" in a && a.keepaliveReasons instanceof Set && a.keepaliveReasons.size > 0;`
+// since, it is `return t.status === "completed" && <reasons>(t).length > 0;` over a helper that
+// gives a local agent's keepalive reasons:
+// `return e.type === "local_agent" && e.keepaliveReasons instanceof Set ? [...e.keepaliveReasons] : [];`
+// (not the stricter one beside BACKGROUND_WORK_PREFIXES, which also turns observers, the main
+// session and reasons other than background work away)
+const WAITING_INLINE_RE = /^function ([\w$]+)\((\w+)\) \{\n *return \2\.type === "local_agent" && \2\.status === "completed" && "keepaliveReasons" in \2 && \2\.keepaliveReasons instanceof Set && \2\.keepaliveReasons\.size > 0;\n\}$/gm;
+const REASONS_RE = /^function ([\w$]+)\((\w+)\) \{\n *return \2\.type === "local_agent" && \2\.keepaliveReasons instanceof Set \? \[\.\.\.\2\.keepaliveReasons\] : \[\];\n\}$/gm;
+const WAITING_RE = (reasons) => new RegExp(`^function ([\\w$]+)\\((\\w+)\\) \\{\\n *return \\2\\.status === "completed" && ${escapeRe(reasons)}\\(\\2\\)\\.length > 0;\\n\\}$`, "gm");
+function waitingCheck(tree) {
+  const file = fileWith(tree, ".keepaliveReasons instanceof Set", "meowcode-engine.js");
+  const text = tree.read(file);
+  let names = [...text.matchAll(WAITING_INLINE_RE)].map((m) => m[1]);
+  if (!names.length) {
+    const reasons = [...text.matchAll(REASONS_RE)];
+    if (reasons.length === 1) names = [...text.matchAll(WAITING_RE(reasons[0][1]))].map((m) => m[1]);
+  }
+  if (names.length !== 1) throw new AnchorMissing(`${file}: ${names.length} definitions of the completed local agent's keepalive check (status === "completed" and a local agent's keepaliveReasons not empty)`);
+  const name = names[0];
+  if (!new RegExp(`^export \\{[^}\\n]*\\b${escapeRe(name)}\\b[^}\\n]*\\};?$`, "m").test(text)) throw new AnchorMissing(`${file}: the keepalive check ${name} is not exported`);
+  return { name, file };
+}
 const importsOf = (file, text, tree) => {
   const zod = ZOD_RE.exec(text);
   if (!zod) throw new AnchorMissing(`${file}: the zod import`);
@@ -68,8 +94,13 @@ const importsOf = (file, text, tree) => {
     `import { ownTurnEffort, setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`,
     `import { effortTarget, withEffortNow, EFFORT_ONLY_RUNNING, EFFORT_SET_BY_ENV } from "${specifier(file, "meow-send-effort.js")}";`,
     `import { getEffortLevelFromEnvironment } from "${specifier(file, fileWith(tree, "function getEffortLevelFromEnvironment(", "agent/models/permission-effort-config.js"))}";`,
-    `import { isCompletedAgentWaitingOnBackgroundWork } from "${specifier(file, fileWith(tree, "function isCompletedAgentWaitingOnBackgroundWork(", "meowcode-engine.js"))}";`,
+    waitingImport(file, tree),
   ];
+};
+const waitingImport = (file, tree) => {
+  const { name, file: from } = waitingCheck(tree);
+  const bound = name === "isCompletedAgentWaitingOnBackgroundWork" ? name : `${name} as isCompletedAgentWaitingOnBackgroundWork`;
+  return `import { ${bound} } from "${specifier(file, from)}";`;
 };
 
 // one of the tool's methods (`name`, holding `needle`): [start, end) of its body, inside the braces

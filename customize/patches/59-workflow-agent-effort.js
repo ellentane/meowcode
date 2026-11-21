@@ -42,8 +42,10 @@ const PROGRESS_RE = (model) => new RegExp(`^( *)model: ${escapeRe(model)},\\n( *
 const RUNNER_CALL_RE = (spawn) => new RegExp(`^( *)model: ${escapeRe(spawn)},\\n( *)modelFacts: `, "m");
 const ENGINE_NAMES = ["env", "TelemetrySafeError", "parseEffortSetting", "readSubagentSettings", "clampSubagentChoice", "isEffortChoice", "paragraphsFor", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getEffortLevelFromEnvironment", "getSessionDate"];
 
-// the runner (runAgentQuery): its model resolution in a workflow run
-const RUNNER_RE = /(resolveSubagentModelLogged\(getExploreAgentModel\((\w+), \w+\), [^\n]*\{\n( *)inWorkflowRun: )([^\n]*)\n/;
+// the runner (runAgentQuery): its model resolution in a workflow run (the parent model may be a
+// property, `getExploreAgentModel(definition, facts.model)`; upstream may add options after
+// `inWorkflowRun`, so its value keeps its own trailing comma)
+const RUNNER_RE = /(resolveSubagentModelLogged\(getExploreAgentModel\((\w+), [\w.]+\), [^\n]*\{\n( *)inWorkflowRun: )([^\n]*?)(,?)\n/;
 
 // the parser: meta.phases entries
 const PHASE_DESTRUCTURE_RE = /^( *)detail,\n( *)model\n( *)\} = (\w+);\n/m;
@@ -168,7 +170,7 @@ ${mi}}
   const rtext = tree.read(runner);
   if (!rtext.includes(MARK)) {
     if (!RUNNER_RE.test(rtext)) throw new AnchorMissing(`${runner}: the runner's model resolution (resolveSubagentModelLogged(..., { inWorkflowRun }))`);
-    tree.write(runner, rtext.replace(RUNNER_RE, (m, head, def, i, expr) => `${head}${def}.meowWorkflowCapped !== true && (${expr}) ${MARK}: a capped workflow agent keeps its capped model\n`));
+    tree.write(runner, rtext.replace(RUNNER_RE, (m, head, def, i, expr, comma) => `${head}${def}.meowWorkflowCapped !== true && (${expr})${comma} ${MARK}: a capped workflow agent keeps its capped model\n`));
   }
 }
 

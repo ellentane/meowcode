@@ -39,8 +39,9 @@ const ID_RE = /^( *)let (\w+) = generateAnonId\(\);\n( *)let \w+ = (\w+)\.agentI
 const TOOL_NAMES = ["stepEffortLevel", "getModelEffortLevel", "resolveSessionEffort", "setOwnTurnEffort"];
 
 // engine: all matched inside the request builder (the function holding the per-turn effort)
-// (the betas list is the one the per-turn timestamp is gated on, a line or two below)
-const PER_TURN_RE = /^( *)let (\w+) = typeof (\w+) === "string" && !\((\w+)\.type === "disabled" && \4\.mechanical === true\) \? (\w+) : undefined;\n(?:[^\n]*\n)??( *)let \w+ = (\w+)\.includes\(\w+\) \? formatLocalDateTime\(new Date\(\), getSessionTimeZone\(\)\)/m;
+// (the betas list is the one the per-turn timestamp is gated on, a line or two below; upstream may
+// add further conditions to that gate: `betas.includes(...) && <...> ? formatLocalDateTime(...)`)
+const PER_TURN_RE = /^( *)let (\w+) = typeof (\w+) === "string" && !\((\w+)\.type === "disabled" && \4\.mechanical === true\) \? (\w+) : undefined;\n(?:[^\n]*\n)??( *)let \w+ = (\w+)\.includes\(\w+\)(?: && [^\n]*?)? \? formatLocalDateTime\(new Date\(\), getSessionTimeZone\(\)\)/m;
 // `carriedEffort` is a shorthand key there, so it names the binding unless renamed (`carriedEffort: x`);
 // the resolved level is then capped by the model's ceiling for the query source
 // (`let resolvedEffort = cap(level, ceiling());`), a line or two below
