@@ -75,11 +75,21 @@ const TEXT_READONLY_RE = /(if \(result\.agentType && READ_ONLY_AGENT_TYPES\.has\
 // (upstream may open it with a note: `${<inPlace note>}agentId: ...`)
 const TEXT_FOOTER_RE = /(let usageFooter = `(?:\$\{\w+\})?agentId: [^]*?duration_ms: \$\{result\.totalDurationMs\}<\/usage>`;\n)/;
 
+// the module whose getPlanModeModel takes the plan-mode inputs ({ permissionMode, setting,
+// mainLoopModel }) and hands them straight to getPlanModeModelWithWarning; from 2.1.330 another
+// module has a getPlanModeModel(context) that builds them from a tool context
+function planModeFile(tree) {
+  const own = /^function getPlanModeModel\(([\w$]+)\) \{\n(?: +[^\n]*\n)*? *\} = getPlanModeModelWithWarning\(\1\);\n/m;
+  const files = tree.grepFiles("function getPlanModeModel(").filter((f) => own.test(tree.read(f)));
+  if (files.length !== 1) throw new AnchorMissing(`${files.length} modules define getPlanModeModel(inputs) over getPlanModeModelWithWarning(inputs), not one`);
+  return files[0];
+}
+
 const importOf = (file, tree) => [
   `import { clampSubagentChoice, launchLine, modelFamily } from "${specifier(file, "meow-subagent-guide.js")}";`,
   `import { resolveSubagentModel } from "${specifier(file, fileWith(tree, "function resolveSubagentModel(frontmatterModel, ", "meowcode-engine.js"))}";`,
   // patch 53's import, the same statement, so ensureImport adds nothing twice
-  `import { getPlanModeModel } from "${specifier(file, fileWith(tree, "function getPlanModeModel(", "services/api/cloud/cloud-provider-cache.js"))}";`,
+  `import { getPlanModeModel } from "${specifier(file, planModeFile(tree))}";`,
   `import { getModelEffortLevel, resolveSessionEffort } from "${specifier(file, fileWith(tree, "function getModelEffortLevel(", "agent/models/permission-effort-config.js"))}";`,
   `import { getPermissionLayerEffort } from "${specifier(file, fileWith(tree, "function getPermissionLayerEffort(", "agent/permissions/permission-mode.js"))}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
