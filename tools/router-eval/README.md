@@ -24,11 +24,15 @@ written in the last `--live-minutes` (default 30), since a running session chang
 draws whole turns, never single steps, round-robin across strata of turn length (1, 2–5, 6–20,
 over 20 steps) × first-step tool category, in a seeded shuffle, until about `--target` steps
 (default 400). Turns over `--max-turn-steps` (default 40) are left out so no single long turn
-dominates. Each stratum's picks alternate between a tuning half and a held-out half. For each
-step it keeps the digest inputs, the judge's excerpt (`excerptAround`), the recorded `toolMs` and
-the time to the next step.
+dominates. The picks split into a tuning half and a held-out half by session, so no session sits
+in both, balancing the steps at each baseline as far as the sessions allow. For each step it
+keeps the digest inputs, the judge's excerpt (`excerptAround`), the recorded `toolMs` and the time
+to the next step. A step whose only errors are calls that were denied or cancelled
+(`toolDenialKind`, or upstream's rejection text in older transcripts) is not a failed step, as in
+the app.
 
-**label** asks Opus 5.5 at high for the right level of each step under the router's own policy.
+**label** asks Opus 5.5 at high for the right level of each step under the router's own policy
+and worked examples, word for word.
 The judge reads the excerpt, an outline of the turn's earlier steps and an outline of the next two
 steps, so it can see how the step turned out. `--pass 2` labels again into `labels-pass2.jsonl`,
 and the report then shows the judge's consistency. `--half held` limits a pass to one half.
@@ -40,13 +44,21 @@ builds the digest the runtime would build, with the candidate's own last three d
 `runs.jsonl`, so a stopped run resumes where it left off.
 
 **report** replays the recorded decisions offline. It tunes the confidence threshold on the
-tuning half (0.5–0.95) and prints, per candidate and timing, the held-out agreement, within one
-level, too low, switches per turn, calls and router spend per turn, latency p50 and p95, and
-simulated ready-in-time. A step decision is ready when its latency is at most the step's tool
-time; a turn-start decision is ready when its latency is at most `turnStartWaitMs`. A late
-decision applies one line point later if it lands before the next dispatch. It recommends the
-cheapest candidate and timing with within one ≥ 85%, too low ≤ 10% and mid-loop ready-in-time
-≥ 60% on the held-out half.
+tuning half (0.5–0.95; only thresholds that route count) and prints, per candidate and timing:
+- on the held-out half, at the tuned and at the shipped threshold: agreement, within one level and
+  too low, with turn-level bootstrap 95% intervals; the difference of each from the router off;
+  too low among the steps the router moved; the lag cost (agreement with every answer instant,
+  less agreement as they landed); and switches per turn;
+- calls and router spend per turn, latency p50 and p95, and simulated ready-in-time (information
+  only). A step decision is ready when its latency is at most the step's tool time; a turn-start
+  decision is ready when its latency is at most `turnStartWaitMs`. A late decision applies one
+  line point later if it lands before the next dispatch;
+- an exploration that holds every answer to one level under the user's level;
+- the threshold sweep on the tuning half.
+
+It recommends the cheapest candidate and timing whose threshold met within one ≥ 85% and too low
+≤ 10% on the tuning half, that routes, that ran every call, and that has within one ≥ 85%, too low
+≤ 10% and a lag cost of at most 3 points on the held-out half (Ruling 24).
 
 ## Model calls and budget
 
@@ -72,6 +84,8 @@ CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 meowcode -p -
   keeps the calls out of the transcripts the sampler reads.
 
 `--budget` (default $40) caps the spend of all phases together, read from each call's
-`total_cost_usd` and kept in `spend.jsonl`. A call starts only when the spend so far, the calls in
-flight and a margin above the costliest call so far still fit under the cap; otherwise the phase
-stops with exit code 3. `--jobs` (default 6) sets how many calls run at once.
+`total_cost_usd` and kept in `spend.jsonl`. Each call reserves at least its own
+`--max-budget-usd` cap (`--label-cap`, default $0.15; `--run-cap`, default $0.05), or 1.5 times
+the costliest call so far when that is more. A call starts only when the spend so far, the
+reservations in flight and its own reservation fit under the cap; otherwise the phase stops with
+exit code 3. `--jobs` (default 6) sets how many calls run at once.

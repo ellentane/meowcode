@@ -1,6 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { THRESHOLDS } from "../customize/added/src/meow-router.js";
-import { isReady, lengthBucket, metrics, sampleTurns, walkTurn } from "../tools/router-eval/replay.js";
+import {
+  LABEL_PROMPT,
+  bootstrap,
+  callReserve,
+  floorDecision,
+  isReady,
+  lengthBucket,
+  metrics,
+  recommend,
+  sampleTurns,
+  score,
+  splitHalves,
+  stepFailed,
+  walkTurn,
+} from "../tools/router-eval/replay.js";
+import { ROUTER_SYSTEM_PROMPT } from "../customize/added/src/meow-router-client.js";
 
 // a synthetic turn: `n` steps whose first step uses `firstTool`
 function turnOf(key, n, firstTool) {
@@ -40,11 +55,31 @@ describe("sampler", () => {
     expect(new Set(a.map((t) => lengthBucket(t.steps.length)))).toEqual(new Set(["1", "2-5", "6-20", ">20"]));
     expect(new Set(a.map((t) => t.stratum.split("|")[1]))).toEqual(new Set(["shell", "read", "edit", "agents", "other"]));
 
-    // two halves of about the same number of turns
-    const tune = a.filter((t) => t.half === "tune").length;
-    const held = a.filter((t) => t.half === "held").length;
-    expect(tune + held).toBe(a.length);
-    expect(Math.abs(tune - held)).toBeLessThanOrEqual(Math.ceil(a.length * 0.2));
+    // two halves of about the same number of steps
+    const steps = (h) => a.filter((t) => t.half === h).reduce((n, t) => n + t.steps.length, 0);
+    expect(steps("tune") + steps("held")).toBe(total);
+    expect(Math.abs(steps("tune") - steps("held"))).toBeLessThanOrEqual(Math.ceil(total * 0.2));
+  });
+
+  test("halves split by session and balance baselines as far as the sessions allow", () => {
+    const turn = (session, k, baseline, n) => ({ key: `${session}:${k}`, session, baseline, steps: Array.from({ length: n }, () => ({ tools: ["Read"] })) });
+    const turns = [
+      turn("a", 1, "xhigh", 10), turn("a", 2, "xhigh", 5),
+      turn("b", 1, "xhigh", 15),
+      turn("c", 1, "high", 8), turn("c", 2, "high", 7),
+      turn("d", 1, "high", 15),
+      turn("e", 1, "medium", 4),
+      turn("f", 1, "medium", 4),
+    ];
+    const split = splitHalves(turns);
+    const half = new Map();
+    for (const t of split) {
+      if (half.has(t.session)) expect(half.get(t.session)).toBe(t.half);
+      half.set(t.session, t.half);
+    }
+    const mix = (h, b) => split.filter((t) => t.half === h && t.baseline === b).reduce((n, t) => n + t.steps.length, 0);
+    for (const b of ["xhigh", "high", "medium"]) expect(mix("tune", b)).toBe(mix("held", b));
+    expect(splitHalves([...turns].reverse()).map((t) => `${t.key}:${t.half}`).sort()).toEqual(split.map((t) => `${t.key}:${t.half}`).sort());
   });
 
   test("turns longer than the cap are never drawn", () => {
@@ -55,6 +90,32 @@ describe("sampler", () => {
 
   test("length buckets", () => {
     expect([1, 2, 5, 6, 20, 21].map(lengthBucket)).toEqual(["1", "2-5", "2-5", "6-20", "6-20", ">20"]);
+  });
+});
+
+describe("steps", () => {
+  test("a denied or cancelled call is not a failed step", () => {
+    expect(stepFailed([{ name: "Bash", content: "boom", is_error: true }])).toBe(true);
+    expect(stepFailed([{ name: "Bash", content: "The user doesn't want to proceed", is_error: true, denied: "user-rejected" }])).toBe(false);
+    expect(stepFailed([{ name: "Bash", content: "3 pass 1 fail", is_error: false }])).toBe(true);
+    expect(stepFailed([{ name: "Read", content: "ok", is_error: false }])).toBe(false);
+  });
+});
+
+describe("the judge", () => {
+  test("reads the router's policy and examples word for word", () => {
+    const policy = ROUTER_SYSTEM_PROMPT.slice(ROUTER_SYSTEM_PROMPT.indexOf("# Policy"), ROUTER_SYSTEM_PROMPT.indexOf("# Your answer")).trim();
+    const examples = ROUTER_SYSTEM_PROMPT.slice(ROUTER_SYSTEM_PROMPT.indexOf("# Examples")).trim();
+    expect(LABEL_PROMPT).toContain(policy);
+    expect(LABEL_PROMPT).toContain(examples);
+  });
+});
+
+describe("budget", () => {
+  test("a call reserves at least its own cap", () => {
+    expect(callReserve(0.15, 0)).toBe(0.15);
+    expect(callReserve(0.15, 0.05)).toBe(0.15);
+    expect(callReserve(0.15, 0.2)).toBeCloseTo(0.3);
   });
 });
 
@@ -89,6 +150,65 @@ function walkable(categories, { failed = [], toolMs = 5000, gapMs = 20000, basel
 }
 
 const answer = (level, latencyMs = 500, confidence = 0.9) => ({ ok: true, decision: { level, confidence, kind: "other", reason: "r" }, latencyMs, costUsd: 0.001 });
+
+describe("scoring", () => {
+  // two turns of three steps at baseline high; labels per step
+  const recs = (key, labels) =>
+    labels.map((label, i) => ({ id: `${key}:${i}`, key, step: i, baseline: "high", tools: i < 2 ? ["Read"] : [], failed: false, toolMs: 1000, gapMs: i < 2 ? 3000 : null, turnStartGapMs: 10000, label }));
+  const turns = [recs("t1", ["medium", "medium", "medium"]), recs("t2", ["high", "high", "high"])];
+  const labels = new Map(turns.flat().map((r) => [r.id, r.label]));
+  const ans = (level, latencyMs) => ({ ok: true, decision: { level, confidence: 0.9, kind: "read", reason: "r" }, latencyMs, costUsd: 0.001 });
+
+  test("lag cost compares agreement as landed with every answer instant", async () => {
+    // t1: every answer says medium, but the step answers land late (2 s against 1 s of tools)
+    const lookup = (key, at) => (key === "t1" ? ans("medium", at === "turn" ? 2000 : 2000) : ans("high", 100));
+    const m = await score(turns, labels, lookup, { timing: "step" });
+    // as landed: t1 runs high, medium, medium (the turn-start answer applies one step late)
+    expect(m.agreement).toBeCloseTo(5 / 6);
+    expect(m.instant.agreement).toBe(1);
+    expect(m.lagCost).toBeCloseTo(1 / 6);
+  });
+
+  test("too low among routed steps and against the router off", async () => {
+    // t2: the router lowers to low, a step too low wherever it applies
+    const lookup = (key) => (key === "t1" ? ans("medium", 100) : ans("low", 100));
+    const m = await score(turns, labels, lookup, { timing: "step" });
+    expect(m.off).toMatchObject({ agreement: 0.5, tooLow: 0 });
+    expect(m.tooLow).toBe(0.5);
+    expect(m.dTooLow).toBe(0.5);
+    expect(m.routed).toBe(6);
+    expect(m.routedTooLow).toBe(0.5);
+    expect(m.perTurn).toHaveLength(2);
+  });
+
+  test("bootstrap intervals are seeded and bracket the estimate", async () => {
+    const lookup = (key) => (key === "t1" ? ans("medium", 100) : ans("low", 100));
+    const m = await score(turns, labels, lookup, { timing: "step" });
+    const a = bootstrap(m.perTurn, { seed: 3, samples: 500 });
+    expect(bootstrap(m.perTurn, { seed: 3, samples: 500 })).toEqual(a);
+    expect(a.tooLow[0]).toBeLessThanOrEqual(m.tooLow);
+    expect(a.tooLow[1]).toBeGreaterThanOrEqual(m.tooLow);
+    expect(a.withinOne[0]).toBeLessThanOrEqual(a.withinOne[1]);
+  });
+
+  test("a floor keeps answers within one level under the baseline", () => {
+    expect(floorDecision({ level: "low", confidence: 0.9 }, "xhigh").level).toBe("high");
+    expect(floorDecision({ level: "medium", confidence: 0.9 }, "high").level).toBe("medium");
+    expect(floorDecision({ level: "xhigh", confidence: 0.9 }, "medium").level).toBe("xhigh");
+  });
+
+  test("the recommendation needs routing, the bar on the tuning half, and a small lag cost", () => {
+    const held = { withinOne: 0.9, tooLow: 0.05, lagCost: 0.01, switchesPerTurn: 0.5, costPerTurn: 0.002, agreement: 0.5, missing: 0 };
+    const row = (o) => ({ candidate: "c", timing: "step", threshold: 0.7, withinBarOnTune: true, ...o, held: { ...held, ...o.held } });
+    expect(recommend([row({})])).not.toBeNull();
+    expect(recommend([row({ withinBarOnTune: false })])).toBeNull();
+    expect(recommend([row({ held: { switchesPerTurn: 0 } })])).toBeNull();
+    expect(recommend([row({ held: { lagCost: 0.05 } })])).toBeNull();
+    expect(recommend([row({ held: { missing: 2 } })])).toBeNull();
+    const cheap = row({ candidate: "cheap", held: { costPerTurn: 0.001 } });
+    expect(recommend([row({}), cheap]).candidate).toBe("cheap");
+  });
+});
 
 describe("timing simulation", () => {
   test("points timing asks only at decision points", async () => {
