@@ -62,7 +62,7 @@ const AUDIT_COST_SAMPLES = 3;
 const MIN_STEPS_PER_MONTH = 5000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOOKBACK_MS = 30 * DAY_MS;
-const DEFAULT_ROUTER_MODEL = "haiku-low";
+const DEFAULT_ROUTER_MODEL = "haiku-high";
 const MODES = ["off", "shadow", "on"];
 
 const isString = (v) => typeof v === "string" && v !== "";

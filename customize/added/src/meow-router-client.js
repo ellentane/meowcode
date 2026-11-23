@@ -6,7 +6,7 @@
 import { KINDS, LEVELS, THRESHOLDS } from "./meow-router.js";
 
 // the router model choices the user can pick from (`routerModel`); the evaluation picks the
-// shipped default, haiku at low (the replay of 2026-11-23)
+// shipped default, haiku at high (the replay of 2026-11-23, Ruling 26)
 export const ROUTER_MODELS = {
   "haiku-low": { model: "haiku", effort: "low" },
   "haiku-medium": { model: "haiku", effort: "medium" },
@@ -14,7 +14,7 @@ export const ROUTER_MODELS = {
   "sonnet-low": { model: "sonnet", effort: "low" },
   "sonnet-medium": { model: "sonnet", effort: "medium" },
 };
-const DEFAULT_CHOICE = "haiku-low";
+const DEFAULT_CHOICE = "haiku-high";
 
 const REASON_WORDS = 15;
 

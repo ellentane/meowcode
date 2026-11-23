@@ -5,7 +5,7 @@
 //   subagentMaxEffort    low | medium | high | xhigh, null = no cap ("max" is not a cap)
 //   subagentPromptCheck  "on" | "warn" | "off"
 //   routerMode           "off" | "shadow" | "on", default off
-//   routerModel          a key of ROUTER_MODELS, default haiku-low
+//   routerModel          a key of ROUTER_MODELS, default haiku-high
 //   routerTiming         "step" | "points", default points
 //   routerRows           true | false, default true (the router's transcript rows)
 //   routerBudget         dollars a month for the router, default 20
@@ -37,7 +37,7 @@ export function normalizeSubagentSettings(raw) {
     maxEffort: pick(MAX_EFFORTS, c.subagentMaxEffort, null),
     promptCheck: pick(PROMPT_CHECKS, c.subagentPromptCheck, "on"),
     routerMode: pick(ROUTER_MODES, c.routerMode, c.subagentSelfRouting === true ? "shadow" : "off"),
-    routerModel: pick(Object.keys(ROUTER_MODELS), c.routerModel, "haiku-low"),
+    routerModel: pick(Object.keys(ROUTER_MODELS), c.routerModel, "haiku-high"),
     routerTiming: pick(ROUTER_TIMINGS, c.routerTiming, "points"),
     routerRows: on(c.routerRows),
     routerBudget: budget(c.routerBudget, 20),
