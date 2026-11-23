@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { at } from "../lib/store.js";
+import { askClaude } from "../lib/ask.js";
 import { PHRASES, WORDS } from "../../../customize/rebrand.js";
 
 export const CHANGELOG_URL = "https://raw.githubusercontent.com/anthropics/claude-code/refs/heads/main/CHANGELOG.md";
@@ -110,25 +111,10 @@ Return JSON with:
 - highlights: the numbers of up to 6 notes most worth this reader's attention, most important first.`;
 }
 
-const SUMMARY_TIMEOUT = 120_000;
-
-// `claude -p` in an empty directory, no tools; prompt on stdin. Returns {summary, highlights}.
+// `claude -p` (lib/ask.js), the answer held to the schema. Returns {summary, highlights, cost}.
 async function askModel(prompt, model, dir) {
-  const jail = path.join(dir, "jail");
-  fs.mkdirSync(jail, { recursive: true });
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE") delete env[k];
-  if (!Bun.which("claude")) throw new Error("the claude command isn't installed");
-  const proc = Bun.spawn(["claude", "-p", "--model", model, "--effort", "low", "--tools", "", "--output-format", "json",
-    "--json-schema", JSON.stringify(SCHEMA)], { cwd: jail, env, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => proc.kill(), SUMMARY_TIMEOUT);
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  clearTimeout(timer);
-  let j = null;
-  try { j = JSON.parse(out); } catch {}
-  const answer = j && !j.is_error ? j.structured_output : null;
-  if (!answer?.summary) throw new Error((j?.result ?? (err || out || "no answer")).trim().split("\n").pop().slice(0, 200));
-  return { ...answer, cost: j.total_cost_usd ?? 0 };
+  const { answer, cost } = await askClaude(prompt, { model, dir, schema: SCHEMA, check: (a) => !!a?.summary });
+  return { ...answer, cost };
 }
 
 export async function summarize(from, to, flat, { model = SUMMARY_MODEL, ask = askModel, dir = at("notes") } = {}) {
