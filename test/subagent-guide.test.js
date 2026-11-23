@@ -170,6 +170,10 @@ suite("model entries", () => {
     expect(opus).toContain("*Effort:* low for routine coding and lookups");
     expect(opus.match(/\*Effort:\*/g)).toHaveLength(1);
     expect(opus).toEndWith("so only where that is clearly worth it.");
+    // the hand-written observations kept for the models they were written for
+    expect(opus).toContain('lower effort rather than writing "be brief". *Effort:*');
+    if (GUIDE_TEXT.includes("**sonnet: Claude Sonnet 5.5"))
+      expect(GUIDE_TEXT).toContain('It takes "minimize tool calls" literally and under-explores; asking it to think less does nothing. *Effort:*');
   });
 
   test("a model without a prompting guide gets a facts-only entry", () => {

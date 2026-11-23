@@ -40,11 +40,13 @@ export const MEASURED = [
   { ids: [HAIKU, SONNET, OPUS], family: "sonnet", slot: "useFor", text: "Sonnet medium is the cheapest strong agent and beats Opus low on agentic work for less." },
   { ids: [HAIKU, SONNET, OPUS, FABLE], family: "sonnet", slot: "useFor", text: "Sonnet xhigh has the best agentic score of any option at about 40% less than Opus xhigh." },
   { ids: [SONNET, OPUS], family: "sonnet", slot: "notFor", text: "Opus high scores higher than Sonnet xhigh and costs less, and Opus medium beats Sonnet high by 8.6 points on Terminal-Bench." },
+  { ids: [SONNET], family: "sonnet", slot: "failureModes", text: 'It takes "minimize tool calls" literally and under-explores; asking it to think less does nothing.' },
 
   // opus
   { ids: [OPUS], family: "opus", slot: "param", text: "judgment, hard coding, review, verification" },
   { ids: [OPUS], family: "opus", slot: "scores", text: "low 42 / 31.3 / 52.9 ($0.55), medium 51 / 52.5 / 61.2 ($1.34), high 54 / 56.6 / 63.2 ($1.82), xhigh 56 / 59.6 / 65.0 ($3.46)." },
   { ids: [HAIKU, SONNET, OPUS], family: "opus", slot: "notFor", text: "Bulk reading and mechanical edits cost a fraction on Haiku or Sonnet." },
+  { ids: [OPUS], family: "opus", slot: "failureModes", text: 'It thinks more per turn than earlier Opus at the same setting, so lower effort rather than writing "be brief".' },
   { ids: [OPUS], family: "opus", slot: "effort", mode: "replace", text: "low for routine coding and lookups, where it comes close to medium for less; medium, its default, for most coding and knowledge work; high for work that must be right, the best value for important work; xhigh adds about 2 points for about 1.9× the cost, so only where that is clearly worth it." },
 
   // fable
