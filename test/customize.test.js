@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openTree, fileWith, specifier, AnchorMissing } from "../tools/fork/lib/patch.js";
-import { resolveAddedImports, loadPatches, staleGuideModels } from "../tools/fork/stages/customize.js";
+import { resolveAddedImports, loadPatches, staleGuideModels, releaseModels } from "../tools/fork/stages/customize.js";
 
 const tree = (files) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-customize-"));
@@ -87,13 +87,26 @@ describe("loading patches", () => {
 });
 
 describe("subagent guide freshness", () => {
-  const GUIDE = "- **haiku: Claude Haiku 5.5** ... - **opus: Claude Opus 5.5** ...";
+  // the generated entries, as meow-subagent-models.js holds them
+  const MODELS = '[{ "family": "haiku", "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5" }, { "family": "opus", "id": "claude-opus-5-5", "name": "Claude Opus 5.5" }]';
+  test("the release's models: the newest id of each family, in the guide's order", () => {
+    const t = tree({ "models.js": 'x("claude-opus-6"); y("claude-haiku-5-5"); z("claude-sonnet-5-7"); w("claude-sonnet-5");\n' });
+    expect([...releaseModels(t)]).toEqual([
+      ["haiku", { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }],
+      ["sonnet", { id: "claude-sonnet-5-7", name: "Claude Sonnet 5.7" }],
+      ["opus", { id: "claude-opus-6", name: "Claude Opus 6" }],
+    ]);
+  });
   test("the newest model of each family the release names must be in the guide", () => {
     const t = tree({ "models.js": 'const a = ["claude-opus-4-8", "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-5"];\n' });
-    expect(staleGuideModels(t, GUIDE)).toEqual([]);
+    expect(staleGuideModels(t, MODELS)).toEqual([]);
   });
   test("a newer model than the guide names is reported, a family the release lacks is not", () => {
     const t = tree({ "models.js": 'x("claude-opus-6"); y("claude-haiku-5-5"); z("claude-sonnet-5-7");\n' });
-    expect(staleGuideModels(t, GUIDE)).toEqual(["Claude Sonnet 5.7", "Claude Opus 6"]);
+    expect(staleGuideModels(t, MODELS)).toEqual(["Claude Sonnet 5.7", "Claude Opus 6"]);
+  });
+  test("an id is matched whole: claude-opus-5 is not described by an entry for claude-opus-5-5", () => {
+    const t = tree({ "models.js": 'x("claude-opus-5");\n' });
+    expect(staleGuideModels(t, MODELS)).toEqual(["Claude Opus 5"]);
   });
 });

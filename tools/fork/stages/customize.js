@@ -140,22 +140,33 @@ export async function checkTree(target, { settled = null } = {}) {
   return { ok: problems.length === 0, problems, patches };
 }
 
-// The subagent guide (added/src/meow-subagent-guide.js) is written by hand: each model's price,
-// scores and failure modes. A release whose code knows a newer model of a family than the guide
-// names ("Claude Opus 5.5") is reported, so the guide gets updated rather than going stale
-// unnoticed. A warning, not a failure: the guide still describes models that exist.
+// The newest model of each family the release's code names ("claude-opus-5-5"), as
+// Map(family -> {id, name}), in the guide's family order. An id without a minor version
+// (claude-opus-6) is named without one, as a release would be.
 const FAMILIES = ["haiku", "sonnet", "opus", "fable"];
-export function staleGuideModels(tree, guideText) {
+export function releaseModels(tree) {
   const newest = new Map();
   for (const f of tree.grepFiles('"claude-'))
     for (const [, family, major, minor] of tree.read(f).matchAll(/"claude-(haiku|sonnet|opus|fable)-(\d)(?:-(\d))?"/g)) {
       const v = [Number(major), Number(minor ?? 0), minor !== undefined], had = newest.get(family);
       if (!had || v[0] > had[0] || (v[0] === had[0] && v[1] > had[1])) newest.set(family, v);
     }
-  // an id without a minor version (claude-opus-6) is named without one, as a release would be
-  const name = (family, [major, minor, hasMinor]) => `Claude ${family[0].toUpperCase()}${family.slice(1)} ${hasMinor ? `${major}.${minor}` : major}`;
-  return FAMILIES.filter((f) => newest.has(f)).map((f) => name(f, newest.get(f))).filter((n) => !guideText.includes(n));
+  const out = new Map();
+  for (const f of FAMILIES.filter((x) => newest.has(x))) {
+    const [major, minor, hasMinor] = newest.get(f);
+    const version = hasMinor ? `${major}.${minor}` : `${major}`;
+    out.set(f, { id: `claude-${f}-${version.replace(".", "-")}`, name: `Claude ${f[0].toUpperCase()}${f.slice(1)} ${version}` });
+  }
+  return out;
 }
+
+// The subagent guide's model entries (added/src/meow-subagent-models.js) are generated from
+// Anthropic's docs by `bun fork guide`, which `bun fork update` runs. A release whose code knows
+// a newer model of a family than they describe (by its quoted id, "claude-opus-5-5") is reported
+// by name, so they get regenerated rather than going stale unnoticed. A warning, not a failure:
+// the guide still describes models that exist.
+export const staleGuideModels = (tree, modelsText) =>
+  [...releaseModels(tree).values()].filter((m) => !modelsText.includes(`"${m.id}"`)).map((m) => m.name);
 
 export async function customize(named, out) {
   if (fs.existsSync(out)) fs.rmSync(out, { recursive: true, force: true });
@@ -184,8 +195,8 @@ export async function customize(named, out) {
   const gate = await checkTree(tree, { settled });
   if (!gate.ok) throw Object.assign(new Error(`customize: ${gate.problems.length} problem(s):\n  ${gate.problems.slice(0, 12).join("\n  ")}`), { gate });
   log(`customize: ${results.length} patches applied, brand clean (code + assets)`);
-  const stale = staleGuideModels(tree, fs.readFileSync(path.join(ADDED, "meow-subagent-guide.js"), "utf8"));
-  if (stale.length) log(`subagent guide: this release knows ${stale.join(", ")}, which the guide doesn't describe yet (customize/added/src/meow-subagent-guide.js)`);
+  const stale = staleGuideModels(tree, fs.readFileSync(path.join(ADDED, "meow-subagent-models.js"), "utf8"));
+  if (stale.length) log(`subagent guide: this release knows ${stale.join(", ")}, which the guide doesn't describe yet: run \`bun fork guide\` (customize/added/src/meow-subagent-models.js)`);
   // what the fork depends on finding: the upstream files patches edited, and the ones the added
   // files import (the drill moves exactly these)
   const imported = added.flatMap((f) => [...tree.read(f).matchAll(/^import [^"]*"(\.\.?\/[^"]+)";$/gm)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]))));

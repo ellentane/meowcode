@@ -4,13 +4,14 @@
 //   latest [--notes]       check the newest release (a few bytes); --notes also readies its notes
 //   notes [<from> <to>]    what changed upstream since the installed release (--json for /update)
 //   skip <version>         don't offer this release again (the statusline stops showing it)
-//   update [<version>]     fetch -> names -> customize (-> repair) -> build -> verify -> install
+//   update [<version>]     fetch -> names (-> guide) -> customize (-> repair) -> build -> verify -> install
 //   build                  customize + build + verify the current upstream tree, then drill; no install
 //   drill                  move every file the fork touches; it must still customize, build, start
 //   rollback               back to the previous build (instant)
 //   dev [args...]          generate src/ and run it from source
 //   diff                   edits in src/ that the pipeline would not reproduce
 //   names                  name what carry-over left unnamed (LLM, background; slow)
+//   guide                  regenerate the subagent guide's model entries from Anthropic's docs
 //   gc [--apply]           list (or delete) store data nothing needs anymore
 //   doctor                 launcher, updater, store health
 //
@@ -31,6 +32,7 @@ import { repair } from "./stages/repair.js";
 import { install, rollback, buildBin, prune } from "./stages/install.js";
 import { normalize, BUNFS } from "./stages/normalize.js";
 import { releaseNotes, formatNotes } from "./stages/notes.js";
+import { guideForUpdate, refreshGuide, releaseModelsIn, MODULE as GUIDE_MODULE } from "./stages/guide.js";
 
 const BRANCH = "upstream";
 const SRC = path.join(REPO, "src");
@@ -139,9 +141,12 @@ async function namedTree(version) {
 
 // `repair`: a customize that fails is handed to stages/repair.js, which fixes customize/, has
 // this build, verify and drill the fix, and commits it (update only: `build` is for your edits)
-async function produce(version, { label, repair: mayRepair = false }) {
+// `guide`: regenerate the subagent guide's model entries for the release first (update only:
+// `build` stays offline), so the build describes the models the release knows
+async function produce(version, { label, repair: mayRepair = false, guide = false }) {
   stage("names", label);
   const named = await namedTree(version);
+  if (guide) await guideForUpdate(named.dir, version);
   try {
     return await make(version, named, label);
   } catch (e) {
@@ -200,7 +205,7 @@ async function cmdUpdate(args) {
     else { version = await latest(); updateState({ latest: { version, at: new Date().toISOString() } }); }
     await fetchRelease(version);
     const label = `update ${version}`;
-    const { id, tree, carried, repaired } = await produce(version, { label, repair: true });
+    const { id, tree, carried, repaired } = await produce(version, { label, repair: true, guide: true });
     const st = readState();
     // a repair made a new build, so it never ends here
     if (st.installed?.id === id && fs.realpathSync(CURRENT) === buildBin(id) && !args.includes("--force")) {
@@ -234,6 +239,18 @@ async function cmdBuild() {
   const { drill } = await import("./stages/drill.js");
   await drill(BRANCH);
   console.log(`  install it with: bun fork update ${version} --force`);
+}
+
+// the guide's model entries for the release the upstream branch holds, from the docs; the
+// advice comes from the cache unless the docs changed
+async function cmdGuide() {
+  const models = releaseModelsIn(await commitTree(BRANCH));
+  log(`release models: ${models.map((m) => m.id).join(", ")}`);
+  const r = await refreshGuide(models, { force: true });
+  if (r.status === "failed") throw new Error(`guide: ${r.why} (${path.relative(REPO, GUIDE_MODULE)} kept as it was)`);
+  for (const u of r.urls ?? []) log(`  read ${u}`);
+  for (const e of r.entries ?? []) log(`  ${e.family}: ${e.name} (${e.id}) ${e.price}${e.advice ? "" : ", facts only (no prompting guide)"}`);
+  console.log(`${r.status === "written" ? "wrote" : "unchanged:"} ${path.relative(REPO, GUIDE_MODULE)} (model step $${r.cost.toFixed(2)})`);
 }
 
 async function cmdLatest(args) {
@@ -372,11 +389,12 @@ try {
   else if (cmd === "rollback") { const r = rollback(); console.log(`rolled back ${r.from} -> ${r.to}. New sessions use it.`); }
   else if (cmd === "dev") cmdDev(args);
   else if (cmd === "diff") cmdDiff();
+  else if (cmd === "guide") await cmdGuide();
   else if (cmd === "names") { const { nameRest } = await import("./stages/llm-names.js"); await nameRest(args); }
   else if (cmd === "gc") cmdGc(args);
   else if (cmd === "doctor") cmdDoctor();
   else if (cmd === "check") { const g = await checkTree(SRC); console.log(g.ok ? "src/ is clean" : g.problems.join("\n")); process.exitCode = g.ok ? 0 : 1; }
-  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names|gc [--apply]|doctor|check"); process.exit(2); }
+  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names|guide|gc [--apply]|doctor|check"); process.exit(2); }
 } catch (e) {
   console.error(`fork: ${e.message}`);
   process.exit(1);

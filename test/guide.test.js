@@ -1,0 +1,207 @@
+// guide: the subagent guide's model entries, generated from Anthropic's docs. The docs are pages
+// recorded in test/fixtures/guide-docs (never the network), the model step a stand-in.
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  LLMS_URL, OVERVIEW_URL, parseModelPage, lineupNote, readDocs, generate, refreshGuide, guideForUpdate,
+  renderModule, recordedInputs, releaseModelsIn, advicePrompt,
+} from "../tools/fork/stages/guide.js";
+import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
+import { modelsSection } from "../customize/added/src/meow-subagent-guide.js";
+
+const FIXTURES = new URL("./fixtures/guide-docs", import.meta.url).pathname;
+const page = (name) => fs.readFileSync(path.join(FIXTURES, name), "utf8");
+
+// the recorded pages, by URL; anything else is a 404. `fetched` lists what was asked for.
+function docsFetch() {
+  const fetched = [];
+  const impl = async (url, opts) => {
+    fetched.push(url);
+    expect(opts.headers["user-agent"]).not.toMatch(/meow|alice/i);
+    let m;
+    const file = url === LLMS_URL ? "llms.txt"
+      : url === OVERVIEW_URL ? "models-overview.md"
+      : (m = /\/docs\/en\/models\/([\w-]+)\/overview\.md$/.exec(url)) ? `model-${m[1]}.md`
+      : (m = /\/prompting-claude-([\w-]+)\.md$/.exec(url)) ? `prompting-${m[1]}.md`
+      : null;
+    if (!file || !fs.existsSync(path.join(FIXTURES, file))) return new Response("not found", { status: 404 });
+    return new Response(page(file));
+  };
+  return Object.assign(impl, { fetched });
+}
+
+const ADVICE = { useFor: "hard multistep work", notFor: "routine edits, which go to sonnet", failureModes: "it may stop early; say to finish", effort: "high for hard coding" };
+function fakeAsk() {
+  const prompts = [];
+  const ask = async (prompt, opts) => { prompts.push(prompt); expect(opts.schema.required).toEqual(["useFor", "notFor", "failureModes", "effort"]); return { answer: ADVICE, cost: 0.25 }; };
+  return Object.assign(ask, { prompts });
+}
+const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+
+const FABLE = { family: "fable", id: "claude-fable-5-2" };
+const HAIKU = { family: "haiku", id: "claude-haiku-5-5" };
+const SONNET_46 = { family: "sonnet", id: "claude-sonnet-4-6" };
+
+describe("a model's page", () => {
+  test("gives the name, id, description, price and prompting guide as written", () => {
+    expect(parseModelPage(page("model-fable-5-2.md"))).toEqual({
+      name: "Claude Fable 5.2",
+      id: "claude-fable-5-2",
+      description: "For demanding reasoning and long-horizon agentic work",
+      price: "$8 / $40",
+      prompting: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2",
+    });
+    // a tiered price, as the comparison table gives it
+    expect(parseModelPage(page("model-haiku-5-5.md")).price).toBe("From $0.10 / $0.50");
+  });
+
+  test("a legacy page has no description and, here, no prompting guide", () => {
+    const p = parseModelPage(page("model-sonnet-4-6.md"));
+    expect(p).toMatchObject({ name: "Claude Sonnet 4.6", id: "claude-sonnet-4-6", description: null, price: "$3 / $15", prompting: null });
+  });
+
+  test("without a comparison row the price comes from the line under the id", () => {
+    const md = "---\ntitle: Claude Opus 9\n---\n\n**Latest.** Released.\n\nFor things\n\nModel ID: `claude-opus-9`\n\nContext window: 1M tokens · Input pricing: $3 / MTok · Output pricing: $9 / MTok\n";
+    expect(parseModelPage(md)).toMatchObject({ id: "claude-opus-9", description: "For things", price: "$3 / $9" });
+  });
+
+  test("the overview's advice on where to start", () => {
+    expect(lineupNote(page("models-overview.md"))).toStartWith("If you’re unsure which model to use, start with [Claude Opus 5.5]");
+  });
+});
+
+describe("generating the entries", () => {
+  test("facts from the docs, advice from the model step, looked up through llms.txt", async () => {
+    const fetchImpl = docsFetch(), ask = fakeAsk();
+    const r = await generate([HAIKU, FABLE], { fetchImpl, ask, dir: tmp("guide-") });
+    expect(r.entries.map((e) => [e.family, e.id, e.name, e.price])).toEqual([
+      ["haiku", "claude-haiku-5-5", "Claude Haiku 5.5", "From $0.10 / $0.50"],
+      ["fable", "claude-fable-5-2", "Claude Fable 5.2", "$8 / $40"],
+    ]);
+    expect(r.entries[1].description).toBe("For demanding reasoning and long-horizon agentic work");
+    expect(r.entries[1].advice).toEqual(ADVICE);
+    expect(r.cost).toBe(0.5);
+    // the prompt carries the guide's text and the lineup
+    expect(ask.prompts[1]).toContain("Start at `high`, the default for Claude Fable 5.2");
+    expect(ask.prompts[1]).toContain("- haiku: Claude Haiku 5.5 (claude-haiku-5-5).");
+    expect(fetchImpl.fetched).toContain("https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2.md");
+  });
+
+  test("a model without a prompting guide gets a facts-only entry, and no model step", async () => {
+    const ask = fakeAsk();
+    const r = await generate([SONNET_46], { fetchImpl: docsFetch(), ask, dir: tmp("guide-") });
+    expect(r.entries).toEqual([{
+      family: "sonnet", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", price: "$3 / $15", description: null,
+      page: "https://platform.claude.com/docs/en/models/sonnet-4-6/overview", prompting: null, advice: null,
+    }]);
+    expect(ask.prompts).toEqual([]);
+    expect(modelsSection(r.entries, MEASURED)).toEndWith("\n\n- **sonnet: Claude Sonnet 4.6 ($3 / $15).**");
+  });
+
+  test("the model step's answer is cached by the prompt", async () => {
+    const dir = tmp("guide-"), ask = fakeAsk();
+    await generate([FABLE], { fetchImpl: docsFetch(), ask, dir });
+    const again = await generate([FABLE], { fetchImpl: docsFetch(), ask, dir });
+    expect(ask.prompts).toHaveLength(1);
+    expect(again.cost).toBe(0);
+  });
+
+  test("a model the docs have no page for is an error", async () => {
+    await expect(readDocs([{ family: "opus", id: "claude-opus-9" }], { fetchImpl: docsFetch() })).rejects.toThrow(/no page for claude-opus-9/);
+  });
+
+  test("the prompt asks for advice the launching agent can act on", () => {
+    const p = advicePrompt({ family: "fable", name: "Claude Fable 5.2", guide: "---\ntitle: x\n---\nbody" }, { lineup: "Start here.", models: [] });
+    expect(p).toContain("max is not available");
+    expect(p).toContain("<guide>\nbody\n</guide>");
+    expect(p).toContain("Start here.");
+  });
+});
+
+describe("the generated module", () => {
+  test("the hand-kept entries for an older model are dropped under the newer one", async () => {
+    const r = await generate([HAIKU, FABLE], { fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("guide-") });
+    const text = modelsSection(r.entries, MEASURED);
+    expect(text).toContain("- **fable: Claude Fable 5.2 ($8 / $40).** For demanding reasoning and long-horizon agentic work. *Use for:* hard multistep work.");
+    // tagged claude-fable-5-1 (and opus, which these entries don't describe either)
+    expect(text).not.toContain("Only when the user asks for Fable by name");
+    // haiku's own scores stay; its comparison with sonnet goes, no current sonnet here
+    expect(text).toContain("xhigh 41 / 29.3 / 36.0 ($0.12)");
+    expect(text).not.toContain("matches Sonnet at low");
+  });
+
+  test("records what it was made from, and is valid JavaScript", async () => {
+    const dir = tmp("guide-mod-");
+    const r = await generate([FABLE], { fetchImpl: docsFetch(), ask: fakeAsk(), dir });
+    const file = path.join(dir, "models.js");
+    fs.writeFileSync(file, renderModule(r));
+    expect(recordedInputs(fs.readFileSync(file, "utf8"))).toBe(r.inputs);
+    const mod = await import(file);
+    expect(mod.MODEL_DOCS).toEqual(r.entries);
+  });
+});
+
+describe("refreshing", () => {
+  test("writes the file, then leaves it alone while the release and the docs are unchanged", async () => {
+    const dir = tmp("guide-"), file = path.join(dir, "models.js"), ask = fakeAsk();
+    expect((await refreshGuide([FABLE], { file, fetchImpl: docsFetch(), ask, dir })).status).toBe("written");
+    const before = fs.readFileSync(file, "utf8");
+    // a fresh cache: unchanged inputs mean no model step at all
+    const r = await refreshGuide([FABLE], { file, fetchImpl: docsFetch(), ask, dir: tmp("guide-") });
+    expect(r.status).toBe("unchanged");
+    expect(ask.prompts).toHaveLength(1);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+    // a new model of a family changes the inputs
+    expect((await refreshGuide([HAIKU, FABLE], { file, fetchImpl: docsFetch(), ask, dir })).status).toBe("written");
+  });
+
+  test("a fetch that fails keeps the file and says why", async () => {
+    const dir = tmp("guide-"), file = path.join(dir, "models.js");
+    fs.writeFileSync(file, "// committed\n");
+    const r = await refreshGuide([FABLE], { file, fetchImpl: async () => { throw new Error("getaddrinfo ENOTFOUND"); }, ask: fakeAsk(), dir });
+    expect(r).toMatchObject({ status: "failed", why: "getaddrinfo ENOTFOUND" });
+    expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
+  });
+
+  test("a model step that fails keeps the file too", async () => {
+    const dir = tmp("guide-"), file = path.join(dir, "models.js");
+    fs.writeFileSync(file, "// committed\n");
+    const r = await refreshGuide([FABLE], { file, fetchImpl: docsFetch(), ask: async () => { throw new Error("the claude command isn't installed"); }, dir });
+    expect(r.status).toBe("failed");
+    expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
+  });
+});
+
+describe("during an update", () => {
+  const release = () => {
+    const dir = tmp("guide-release-");
+    fs.writeFileSync(path.join(dir, "models.js"), 'const m = ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-4-8"];\n');
+    return dir;
+  };
+
+  test("the release's models are the newest of each family it names", () => {
+    expect(releaseModelsIn(release())).toEqual([
+      { family: "haiku", id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+      { family: "opus", id: "claude-opus-4-8", name: "Claude Opus 4.8" },
+      { family: "fable", id: "claude-fable-5-2", name: "Claude Fable 5.2" },
+    ]);
+  });
+
+  test("never fails the update when the docs can't be fetched", async () => {
+    const dir = tmp("guide-"), file = path.join(dir, "models.js");
+    fs.writeFileSync(file, "// committed\n");
+    const r = await guideForUpdate(release(), "2.1.999", { file, commit: false, dir, fetchImpl: async () => new Response("down", { status: 503 }) });
+    expect(r.status).toBe("failed");
+    expect(r.why).toContain("HTTP 503");
+    expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
+  });
+
+  test("nor when reading the release goes wrong", async () => {
+    const dir = tmp("guide-"), file = path.join(dir, "models.js");
+    const r = await guideForUpdate(path.join(dir, "missing"), "2.1.999", { file, commit: false, dir, fetchImpl: docsFetch() });
+    expect(r.status).toBe("failed");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+});

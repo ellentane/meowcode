@@ -1,0 +1,242 @@
+// guide: the subagent guide's per-model entries, from Anthropic's public docs, keyed by model id.
+//
+//   bun fork guide             regenerate customize/added/src/meow-subagent-models.js for the
+//                              release the upstream branch holds
+//   (bun fork update runs it for each release, and commits what changed)
+//
+// For each family the current model is the newest one the release's code names (releaseModels,
+// as customize's stale-guide warning reads it). Its entry takes from the docs, as written there:
+// the name, the API id, the price (input / output) and the one-line description, from the
+// model's page (llms.txt is the index the page is looked up in). Its advice (use for, not for,
+// failure modes, effort) is condensed from the model's prompting guide by a model, the answer
+// cached by the prompt's hash; a model without a prompting guide gets a facts-only entry. Scores
+// and comparisons are not in the docs: they are kept by hand (meow-subagent-measured.js) and
+// joined in by the guide module.
+//
+// The generated file is committed, so `bun fork build` stays offline and reproducible. It
+// records a hash of everything it was made from (the ids, the facts, the prompts); an update
+// whose release and docs give the same hash changes nothing and asks no model. Fetching the docs
+// or asking the model may fail: an update then keeps the committed file and says why.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { REPO, sh, log } from "../lib/run.js";
+import { at } from "../lib/store.js";
+import { cachedAsk } from "../lib/ask.js";
+import { releaseModels } from "./customize.js";
+
+export const DOCS = "https://platform.claude.com";
+export const LLMS_URL = `${DOCS}/llms.txt`;
+export const OVERVIEW_URL = `${DOCS}/docs/en/models/overview.md`;
+export const MODULE = path.join(REPO, "customize/added/src/meow-subagent-models.js");
+export const ADVICE_MODEL = "claude-opus-5-5";
+// a public page: a generic client name, nothing about who asks
+const HEADERS = { "user-agent": "Mozilla/5.0 (compatible; docs-reader)", accept: "text/markdown, text/plain" };
+// bump when the prompt or what the entries hold changes, so the next update regenerates
+const FORMAT = 1;
+
+// ---- the release's models ------------------------------------------------------------
+// releaseModels over a tree on disk, reading only the files that name a model
+export function releaseModelsIn(dir) {
+  const files = sh("grep", ["-rlIF", '"claude-', dir], { allowFail: true }).stdout.split("\n").filter(Boolean);
+  const tree = { grepFiles: () => files, read: (f) => fs.readFileSync(f, "utf8") };
+  return [...releaseModels(tree)].map(([family, m]) => ({ family, ...m }));
+}
+
+// ---- the docs -------------------------------------------------------------------------
+async function get(url, fetchImpl) {
+  const r = await fetchImpl(url, { headers: HEADERS, signal: AbortSignal.timeout(20_000) });
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return await r.text();
+}
+
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// a page's .md link in llms.txt, by its path (/docs/en/models/opus-5-5/overview)
+export function linkIn(llms, pagePath) {
+  const m = new RegExp(`\\((https://[^)\\s]*${escape(pagePath)}\\.md)\\)`).exec(llms);
+  return m ? m[1] : null;
+}
+
+const cell = (row) => row.split("|").slice(1, -1).map((c) => c.trim());
+
+// What a model's page says about it, as written there:
+//   name         the page title ("Claude Fable 5.2")
+//   id           "Model ID: `claude-fable-5-2`"
+//   description  the line under the status ("For demanding reasoning and ..."); a legacy
+//                model's page has a migration note there instead, and no description
+//   price        "input / output" per MTok, from the comparison table's row for this model
+//                ("From $0.10 / $0.50"), else from the pricing line under the id
+//   prompting    the page's link to the model's prompting guide, if it has one
+export function parseModelPage(md) {
+  const name = /^title:\s*"?(.+?)"?\s*$/m.exec(md)?.[1] ?? null;
+  const id = /^Model ID: `([^`]+)`/m.exec(md)?.[1] ?? null;
+  const lines = md.split("\n");
+  const status = lines.findIndex((l) => /^\*\*[A-Z][\w ]*\.\*\*/.test(l));
+  const idAt = lines.findIndex((l) => l.startsWith("Model ID:"));
+  let description = null;
+  if (status >= 0 && idAt > status) {
+    const between = lines.slice(status + 1, idAt).map((l) => l.trim()).filter(Boolean);
+    if (between.length === 1 && !/\]\(|^</.test(between[0])) description = between[0].replace(/\.$/, "");
+  }
+  let price = null;
+  const row = lines.find((l) => l.startsWith("|") && l.includes("(this model)"));
+  if (row) {
+    const head = lines.slice(0, lines.indexOf(row)).reverse().find((l) => /^\|\s*Model\s*\|/.test(l));
+    const col = head ? cell(head).indexOf("Price / MTok") : -1;
+    if (col >= 0) price = cell(row)[col] || null;
+  }
+  if (!price) {
+    const m = /Input pricing: ([^·\n]+?) \/ MTok · Output pricing: ([^·\n]+?) \/ MTok/.exec(md);
+    if (m) price = `${m[1]} / ${m[2]}`;
+  }
+  const prompting = /\(?(https:\/\/platform\.claude\.com\/docs\/en\/build-with-claude\/prompt-engineering\/prompting-claude-[\w-]+)/.exec(md)?.[1] ?? null;
+  return { name, id, description, price, prompting };
+}
+
+// the overview's paragraph on which current model to start with
+export function lineupNote(overview) {
+  const at = overview.indexOf("## Latest models");
+  if (at < 0) return null;
+  return overview.slice(at).split("\n").slice(1).map((l) => l.trim()).find((l) => l && !l.startsWith("|") && !l.startsWith("<")) ?? null;
+}
+
+// The docs for `models` ([{family, id}]): each one's facts and the text of its prompting guide.
+// Throws when a model has no page, or its page doesn't name it.
+export async function readDocs(models, { fetchImpl = fetch } = {}) {
+  const llms = await get(LLMS_URL, fetchImpl);
+  const lineup = lineupNote(await get(OVERVIEW_URL, fetchImpl));
+  const out = [];
+  for (const { family, id } of models) {
+    const slug = id.replace(/^claude-/, "");
+    const pageUrl = linkIn(llms, `/docs/en/models/${slug}/overview`);
+    if (!pageUrl) throw new Error(`the docs index has no page for ${id}`);
+    const facts = parseModelPage(await get(pageUrl, fetchImpl));
+    if (facts.id !== id) throw new Error(`${pageUrl} names ${facts.id ?? "no model id"}, not ${id}`);
+    if (!facts.name || !facts.price) throw new Error(`${pageUrl}: no ${facts.name ? "price" : "name"} found`);
+    // the guide the page links to, as the index lists it
+    const guideUrl = facts.prompting && linkIn(llms, new URL(facts.prompting).pathname);
+    const guide = guideUrl ? await get(guideUrl, fetchImpl) : null;
+    out.push({ family, ...facts, page: pageUrl.replace(/\.md$/, ""), prompting: guideUrl ? guideUrl.replace(/\.md$/, "") : null, guide });
+  }
+  return { lineup, models: out };
+}
+
+// ---- the advice -----------------------------------------------------------------------
+const ADVICE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["useFor", "notFor", "failureModes", "effort"],
+  properties: { useFor: { type: "string" }, notFor: { type: "string" }, failureModes: { type: "string" }, effort: { type: "string" } },
+};
+const isAdvice = (a) => !!a && ["useFor", "notFor", "failureModes", "effort"].every((k) => typeof a[k] === "string" && a[k].trim());
+
+const strip = (guide) => guide.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
+
+export function advicePrompt(model, { lineup, models }) {
+  const roster = models.map((m) => `- ${m.family}: ${m.name} (${m.id}). ${m.description ? `${m.description}. ` : ""}Price per million tokens, input / output: ${m.price}.`).join("\n");
+  return `You condense Anthropic's prompting guide for one Claude model into short notes for a coding agent. The agent launches subagents and picks each one's model, by family (haiku, sonnet, opus or fable), and its effort level (low, medium, high or xhigh; max is not available to subagents). Your notes go into the agent's tool description, under the model's name, price and one-line description, which it already sees.
+
+The current lineup${lineup ? `, and Anthropic's advice on choosing within it:\n\n${lineup}\n` : ":\n"}
+${roster}
+
+The model to write about: ${model.name} (${model.family}).
+
+Its prompting guide:
+
+<guide>
+${strip(model.guide)}
+</guide>
+
+Return JSON with four fields. Each is one or two plain sentences, at most 40 words, and says only what the guide or the lineup above supports:
+- useFor: the kinds of subagent work to give this model.
+- notFor: work to give another model of the lineup instead, naming which.
+- failureModes: what tends to go wrong with this model as a subagent, and what the launching agent can do about it: a line to put in the brief, or an effort to pick.
+- effort: which effort level suits which kind of task, from low to xhigh.
+
+Write for the agent choosing a subagent, not for someone calling the API. That agent controls only the model, the effort and what the brief says, so leave out API parameters, beta headers, max_tokens, prefix checks, prompt caching, refusal handling, tools to add and system prompt edits. The harness already gives subagents today's date, and the agent is already told not to ask for written-out reasoning: don't repeat either. Give no figures the source doesn't. Start each field in lower case, as a continuation of its label (the label is printed before it, like "Use for:"), for example "code search and inventories, reading and summarizing files, ..." or "low for one-shot lookups, medium for ...". No hype or filler ("significant", "robust", "seamless", "powerful", "various"), no exclamation marks, no dashes used as punctuation.`;
+}
+
+// ---- the whole set -----------------------------------------------------------------------
+const facts = (m) => ({ family: m.family, id: m.id, name: m.name, price: m.price, description: m.description, page: m.page, prompting: m.prompting });
+
+// What the entries are made from, as one hash: the ids, the facts and every prompt.
+export function inputsHash(docs) {
+  const h = crypto.createHash("sha256").update(`${FORMAT}\0${ADVICE_MODEL}\0`);
+  for (const m of docs.models) h.update(JSON.stringify(facts(m))).update("\0").update(m.guide ? advicePrompt(m, docs) : "").update("\0");
+  return h.digest("hex").slice(0, 16);
+}
+
+// The entries for `models`: [{family, id, name, price, description, page, prompting, advice}].
+export async function generate(models, { fetchImpl = fetch, ask, dir = at("guide"), docs: given } = {}) {
+  const docs = given ?? await readDocs(models, { fetchImpl });
+  let cost = 0;
+  const entries = [];
+  for (const m of docs.models) {
+    let advice = null;
+    if (m.guide) {
+      const r = await cachedAsk(advicePrompt(m, docs), { model: ADVICE_MODEL, dir, ask, schema: ADVICE_SCHEMA, effort: "medium", timeout: 300_000, check: isAdvice });
+      if (!isAdvice(r.answer)) throw new Error(`the advice for ${m.id} came back incomplete`);
+      if (!r.cached) cost += r.cost; // what this run spent
+      advice = Object.fromEntries(Object.entries(r.answer).map(([k, v]) => [k, v.replace(/\s+/g, " ").trim()]));
+    }
+    entries.push({ ...facts(m), advice });
+  }
+  return { entries, inputs: inputsHash(docs), cost, urls: [LLMS_URL, OVERVIEW_URL, ...docs.models.flatMap((m) => [`${m.page}.md`, ...(m.prompting ? [`${m.prompting}.md`] : [])])] };
+}
+
+export function renderModule({ entries, inputs }) {
+  return `// Generated by \`bun fork guide\` (tools/fork/stages/guide.js) from Anthropic's docs; don't edit it,
+// regenerate it. One entry per family, for the newest model the release names: the name, id,
+// price (input / output per million tokens) and description as the model's page gives them, and
+// advice condensed from the model's prompting guide (null when it has none). The guide module
+// (meow-subagent-guide.js) adds the hand-kept scores and comparisons (meow-subagent-measured.js).
+
+// a hash of what these were made from: an update that would make the same skips regenerating
+export const MODEL_DOCS_INPUTS = ${JSON.stringify(inputs)};
+
+export const MODEL_DOCS = ${JSON.stringify(entries, null, 2)};
+`;
+}
+
+// the inputs hash a generated file records
+export const recordedInputs = (text) => /^export const MODEL_DOCS_INPUTS = "([0-9a-f]+)";$/m.exec(text ?? "")?.[1] ?? null;
+
+// Regenerate `file` for `models`. `force`: regenerate even when the inputs are unchanged (the
+// advice still comes from the cache). Never throws: a failure leaves the file as it was.
+//   -> {status: "written" | "unchanged" | "failed", why?, cost, entries?, urls?}
+export async function refreshGuide(models, { file = MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide") } = {}) {
+  try {
+    if (!models.length) throw new Error("the release names no model of the guide's families");
+    const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    const docs = await readDocs(models, { fetchImpl });
+    if (!force && old && recordedInputs(old) === inputsHash(docs)) return { status: "unchanged", cost: 0 };
+    const r = await generate(models, { ask, dir, docs });
+    const text = renderModule(r);
+    if (text === old) return { status: "unchanged", cost: r.cost, entries: r.entries, urls: r.urls };
+    fs.writeFileSync(`${file}.tmp`, text);
+    fs.renameSync(`${file}.tmp`, file);
+    return { status: "written", cost: r.cost, entries: r.entries, urls: r.urls };
+  } catch (e) {
+    return { status: "failed", why: e.message, cost: 0 };
+  }
+}
+
+// What `bun fork update` does for a release (its named tree `dir`): regenerate, and commit the
+// file when it changed. Never throws; a fetch or model failure keeps the committed file and logs
+// why, and customize's stale-guide warning then points at `bun fork guide`.
+export async function guideForUpdate(dir, version, { file = MODULE, repo = REPO, commit = true, ...opts } = {}) {
+  let r;
+  try { r = await refreshGuide(releaseModelsIn(dir), { file, ...opts }); }
+  catch (e) { r = { status: "failed", why: e.message, cost: 0 }; }
+  if (r.status === "failed") log(`subagent guide: kept the committed model entries (${r.why})`);
+  else if (r.status === "unchanged") log("subagent guide: model entries up to date");
+  else {
+    log(`subagent guide: regenerated the model entries from the docs ($${r.cost.toFixed(2)})`);
+    if (commit) {
+      const rel = path.relative(repo, file);
+      const c = sh("git", ["-C", repo, "commit", "-q", "-m", `chore(customize): regenerate the subagent guide's models for ${version}`, "--", rel], { allowFail: true });
+      log(c.status === 0 ? `subagent guide: committed ${rel}` : `subagent guide: left ${rel} uncommitted (${(c.stderr || c.stdout).trim().split("\n").pop()})`);
+    }
+  }
+  return r;
+}
