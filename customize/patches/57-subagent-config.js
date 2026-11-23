@@ -1,18 +1,24 @@
-// Five /config entries, right after "Dynamic workflow size" and built
+// Eight /config entries, right after "Dynamic workflow size" and built
 // the same way (an enum row, saved to the global config, the row's value re-read on each draw):
 //   Subagent max model            off / haiku / sonnet / opus / fable      subagentMaxModel
 //   Subagent max effort           off / low / medium / high / xhigh        subagentMaxEffort
 //   Subagent prompt check         on / warn only / off                     subagentPromptCheck
-//   Self-routing (experimental)   off / on                                 subagentSelfRouting
+//   Effort router                 off / shadow / on                        routerMode
+//   Router model                  the keys of ROUTER_MODELS                routerModel
+//   Router timing                 step / points                            routerTiming
+//   Router transcript rows        on / off (saved as true / false)         routerRows
 //   Cat                           off / calm / adaptive / lively           meowCat
 // The rows are not behind the workflow switches the size row sits behind: they govern every
-// subagent. The values are read by customize/added/src/meow-subagent-settings.js (the cat's by
+// subagent and the main session's effort router. The router's budgets and audit model have no
+// row; they are set by hand. The values are read by customize/added/src/meow-subagent-settings.js
+// (the cat's by
 // meow-pet/settings.js, which the living cat reads on every heartbeat). The names the
 // size row uses for saving, updating the open dialog and the change log are read from its code.
 import { specifier, ensureImport, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
+import { ROUTER_MODELS } from "../added/src/meow-router-client.js";
 
 const ANCHOR = '"Dynamic workflow size"';
-const LABELS = ["Subagent max model", "Subagent max effort", "Subagent prompt check", "Self-routing (experimental)", "Cat"];
+const LABELS = ["Subagent max model", "Subagent max effort", "Subagent prompt check", "Effort router", "Router model", "Router timing", "Router transcript rows", "Cat"];
 const MARK = "// meowcode: subagent config";
 
 // the size row, to its closing `}] : []), `: no other row's `id:` in between, and exactly one
@@ -61,25 +67,39 @@ function row({ id, label, key, options, shownExpr, storedExpr, save, update, log
   }`;
 }
 
+// each entry's id, label and options, in order: what the assert checks the applied rows against
+const ROWS = [
+  { id: "subagentMaxModel", label: LABELS[0], options: ["off", "haiku", "sonnet", "opus", "fable"] },
+  { id: "subagentMaxEffort", label: LABELS[1], options: ["off", "low", "medium", "high", "xhigh"] },
+  { id: "subagentPromptCheck", label: LABELS[2], options: ["on", "warn only", "off"] },
+  { id: "routerMode", label: LABELS[3], options: ["off", "shadow", "on"] },
+  { id: "routerModel", label: LABELS[4], options: Object.keys(ROUTER_MODELS) },
+  { id: "routerTiming", label: LABELS[5], options: ["step", "points"] },
+  { id: "routerRows", label: LABELS[6], options: ["on", "off"] },
+  { id: "meowCat", label: LABELS[7], options: ["off", "calm", "adaptive", "lively"] },
+];
+const head = ({ id, label, options }) => `id: ${escapeRe(JSON.stringify(id))},\\s*label: ${escapeRe(JSON.stringify(label))},\\s*value: [^\\n]*,\\s*options: ${escapeRe(JSON.stringify(options))},\\s*type: "enum"`;
+
 function rows(save, update, log) {
   const common = { save, update, log };
   return [
-    row({ ...common, id: "subagentMaxModel", label: LABELS[0], key: "subagentMaxModel", options: ["off", "haiku", "sonnet", "opus", "fable"],
+    row({ ...common, ...ROWS[0], key: "subagentMaxModel",
       shownExpr: `readSubagentSettings().maxModel ?? "off"`, storedExpr: `choice === "off" ? null : choice` }),
-    row({ ...common, id: "subagentMaxEffort", label: LABELS[1], key: "subagentMaxEffort", options: ["off", "low", "medium", "high", "xhigh"],
+    row({ ...common, ...ROWS[1], key: "subagentMaxEffort",
       shownExpr: `readSubagentSettings().maxEffort ?? "off"`, storedExpr: `choice === "off" ? null : choice` }),
-    row({ ...common, id: "subagentPromptCheck", label: LABELS[2], key: "subagentPromptCheck", options: ["on", "warn only", "off"],
+    row({ ...common, ...ROWS[2], key: "subagentPromptCheck",
       shownExpr: `readSubagentSettings().promptCheck === "warn" ? "warn only" : readSubagentSettings().promptCheck`, storedExpr: `choice === "warn only" ? "warn" : choice` }),
-    row({ ...common, id: "subagentSelfRouting", label: LABELS[3], key: "subagentSelfRouting", options: ["off", "on"],
-      shownExpr: `readSubagentSettings().selfRouting ? "on" : "off"`, storedExpr: `choice === "on"` }),
-    row({ ...common, id: "meowCat", label: LABELS[4], key: "meowCat", options: ["off", "calm", "adaptive", "lively"],
-      shownExpr: `readCatSetting()`, storedExpr: `choice` }),
+    row({ ...common, ...ROWS[3], key: "routerMode", shownExpr: `readSubagentSettings().routerMode`, storedExpr: `choice` }),
+    row({ ...common, ...ROWS[4], key: "routerModel", shownExpr: `readSubagentSettings().routerModel`, storedExpr: `choice` }),
+    row({ ...common, ...ROWS[5], key: "routerTiming", shownExpr: `readSubagentSettings().routerTiming`, storedExpr: `choice` }),
+    row({ ...common, ...ROWS[6], key: "routerRows", shownExpr: `readSubagentSettings().routerRows ? "on" : "off"`, storedExpr: `choice === "on"` }),
+    row({ ...common, ...ROWS[7], key: "meowCat", shownExpr: `readCatSetting()`, storedExpr: `choice` }),
   ].join(", ");
 }
 
 export default {
   id: "subagent-config",
-  description: "/config entries for the subagent model and effort caps, the prompt check and self-routing",
+  description: "/config entries for the subagent model and effort caps, the prompt check and the effort router",
   async apply(tree) {
     const file = target(tree);
     let text = tree.read(file);
@@ -102,7 +122,10 @@ export default {
     if (!m || !oneRow(m[0])) throw new AnchorMissing(`${file}: the "Dynamic workflow size" row is not one enum row`);
     if (!text.startsWith(MARK, m.index + m[0].length)) throw new AnchorMissing(`${file}: the entries do not follow the size row's own end`);
     for (const label of LABELS) if (!text.includes(`label: ${JSON.stringify(label)},`)) throw new AnchorMissing(`${file}: the ${JSON.stringify(label)} entry is missing`);
-    if (!new RegExp(`${escapeRe(MARK)}\\s*\\{\\s*id: "subagentMaxModel"`).test(text)) throw new AnchorMissing(`${file}: the entries are not where the size row ends`);
+    // the entries follow the mark in order, each with its id, label and options
+    const entries = new RegExp(`${escapeRe(MARK)}\\s*\\{\\s*` + ROWS.map(head).join(`[\\s\\S]*?\\},\\s*\\{\\s*`));
+    if (!entries.test(text)) throw new AnchorMissing(`${file}: the entries after the size row are not ${ROWS.map((r) => r.id).join(", ")} with their labels and options`);
+    if (text.includes('label: "Self-routing (experimental)",')) throw new AnchorMissing(`${file}: the old self-routing entry is still there`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: meow-subagent-settings import missing`);
     if (!text.includes(catImportOf(file))) throw new AnchorMissing(`${file}: meow-pet/settings import missing`);
   },
