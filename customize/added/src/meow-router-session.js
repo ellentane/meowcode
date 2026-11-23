@@ -7,7 +7,8 @@
 //
 // How a turn goes, as patch 74 calls in (spec §2–§4):
 // - onUserTurn: a main turn starts. The level returns to the user's, the turn-start decision
-//   starts, and the user's message is classified against the previous turn.
+//   starts (unless the last request showed the turn can't be routed), and the user's message is
+//   classified against the previous turn.
 // - beforeRequest, then levelForRequest: each main request. In mode on the turn's first request
 //   waits up to turnStartWaitMs for the turn-start decision. Every request gets the level the
 //   router has committed for it, and reports through ran() the level it went out at.
@@ -123,6 +124,7 @@ function freshState() {
     headless: false, // a headless or SDK run: nothing is routed or written for the rest of the process
     mode: undefined, // the last mode seen, for mode records
     standing: null, // the stand-down period in force, for stand-down and stand-up records
+    hookHeld: false, // the last turn's first request was held by a hook's effort
     turn: null, // the main turn in progress
     step: null, // the step whose request went out last and whose record isn't written yet
     ending: null, // an ended turn waiting for its last usage: { turn, step, timer }
@@ -580,6 +582,12 @@ function startTurn({ messages, human, baseline, model }) {
   rt.previous = null;
   if (human === true && previous && s.routerMode !== "off" && !overBudget(s)) classify(previous, turn, s);
 
+  // A turn the router can't route asks nothing, so its first request waits for nothing: the last
+  // request on this model could carry no per-message effort (or no effort at all), or a hook held
+  // the last turn's first request. The next request that can be routed clears either, so after a
+  // change of model or hook at most one turn starts without a turn-start decision.
+  const unfit = (rt.standing === "no-per-message" || rt.standing === "no-effort") && rt.lastCeiling?.model === model;
+  if (unfit || rt.hookHeld) return token;
   if ((s.routerMode === "shadow" || s.routerMode === "on") && !rt.policy.paused && base !== null && !overBudget(s) && cfg.envEffort() == null) {
     startDecision("turn", 0, {
       request: turn.request,
@@ -744,6 +752,7 @@ function reset(sessionChanged) {
     else if (rt.step) closeStep(rt.step);
     rt.previous = null;
     rt.standing = null;
+    rt.hookHeld = false;
     rt.marked.clear();
     cancel(rt.idle);
     rt.idle = null;
@@ -906,6 +915,8 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
   step.routable = !held && (standDown === null || standDown === "off" || standDown === "paused" || standDown === "budget");
 
   const first = !!turn && step.index === 0;
+  // a hook's effort holds a whole turn, so the next turn's start reads it from this first request
+  if (first && !retry) rt.hookHeld = hookEffort != null;
   // a new baseline is an /effort or model change: the router returns to it and decides afresh.
   // At the turn's first request it only settles the estimate onUserTurn had, so the turn-start
   // decision stays.

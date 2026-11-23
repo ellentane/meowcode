@@ -117,9 +117,9 @@ function harness({ settings = {}, history = [] } = {}) {
   return h;
 }
 
-function userTurn(h, { uuid = `u${++h.msg}`, text = "Fix the failing date test", human = true, baseline = "high" } = {}) {
+function userTurn(h, { uuid = `u${++h.msg}`, text = "Fix the failing date test", human = true, baseline = "high", model = MODEL } = {}) {
   const messages = [{ type: "user", uuid, message: { role: "user", content: text } }];
-  onUserTurn({ messages, human, baseline, model: MODEL });
+  onUserTurn({ messages, human, baseline, model });
   return uuid;
 }
 
@@ -949,20 +949,20 @@ describe("standing down", () => {
     // a model without per-message effort
     expect(send(h, { perMessage: false }).effort).toBeUndefined();
     endTurn({});
-    // a model that takes no effort
+    // a model that takes no effort (after a stand-down on the same model a turn asks nothing)
     userTurn(h);
-    await answer(h.decisions()[1], reply("low"));
+    expect(h.decisions()).toHaveLength(1);
     expect(send(h, { baseline: undefined }).effort).toBeUndefined();
     endTurn({});
     // a hook's effort holds the level
     userTurn(h);
-    await answer(h.decisions()[2], reply("low"));
+    expect(h.decisions()).toHaveLength(1);
     expect(send(h, { hookEffort: "medium" }).effort).toBeUndefined();
     endTurn({});
     // so does CLAUDE_CODE_EFFORT_LEVEL, and no decision is asked for under it
     h.env = "medium";
     userTurn(h);
-    expect(h.decisions()).toHaveLength(3);
+    expect(h.decisions()).toHaveLength(1);
     expect(send(h).effort).toBeUndefined();
     endTurn({});
 
@@ -993,6 +993,77 @@ describe("standing down", () => {
     expect(g.calls).toEqual([]);
     expect(g.steps().map((s) => s.standDown)).toEqual(["budget", "budget"]);
     expect(g.sessions().map((s) => [s.event, s.reason])).toEqual([["stand-down", "budget"]]);
+  });
+
+  test("a turn the router can't route makes no call and never waits", async () => {
+    const SONNET = "claude-sonnet-5-5";
+    const h = harness();
+    // a quick turn: nothing waits, nothing is asked
+    const quickTurn = async (over = {}, turnOver = {}) => {
+      const t0 = h.t;
+      const asked = h.decisions().length;
+      userTurn(h, turnOver);
+      expect(h.decisions()).toHaveLength(asked);
+      let quick = false;
+      beforeRequest().then(() => (quick = true));
+      await flush();
+      expect(quick).toBe(true);
+      expect(h.t).toBe(t0);
+      send(h, over);
+      endTurn({});
+    };
+    // a router that takes 700 ms: the first turn on a model without per-message effort asks and waits
+    userTurn(h, { model: SONNET });
+    let done = false;
+    beforeRequest().then(() => (done = true));
+    h.advance(700);
+    await answer(h.decisions()[0], reply("low"));
+    expect(done).toBe(true);
+    expect(send(h, { model: SONNET, perMessage: false }).effort).toBeUndefined();
+    endTurn({});
+    // every turn after it on that model goes at once and pays nothing
+    await quickTurn({ model: SONNET, perMessage: false }, { model: SONNET });
+    await quickTurn({ model: SONNET, perMessage: false }, { model: SONNET });
+    expect(h.steps().map((s) => s.standDown)).toEqual(["no-per-message", "no-per-message", "no-per-message"]);
+    expect(h.turns()).toHaveLength(3);
+
+    // a change to a routable model decides again, and its first request waits for it
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(2);
+    done = false;
+    beforeRequest().then(() => (done = true));
+    h.advance(700);
+    await answer(h.decisions()[1], reply("low"));
+    expect(done).toBe(true);
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+
+    // the same model losing per-message effort: one turn asks, the next does not; once a request
+    // can carry it again, the turn after that decides again
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(3);
+    await answer(h.decisions()[2], reply("low"));
+    send(h, { perMessage: false });
+    endTurn({});
+    await quickTurn({}, {});
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(4);
+    await answer(h.decisions()[3], reply("low"));
+    send(h);
+    endTurn({});
+
+    // a turn whose first request a hook held: the next turn neither asks nor waits; one that isn't
+    // held clears it
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(5);
+    await answer(h.decisions()[4], reply("low"));
+    expect(send(h, { hookEffort: "medium" }).effort).toBeUndefined();
+    endTurn({});
+    await quickTurn({}, {});
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(6);
+    endTurn({});
+    expect(h.turns()).toHaveLength(10);
   });
 
   test("headless stands down and writes nothing", async () => {
