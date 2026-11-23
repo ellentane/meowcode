@@ -208,8 +208,8 @@ come from an offline replay of 400 recorded steps against a stronger model's lab
 ([docs/router/2026-11-23-replay.md](docs/router/2026-11-23-replay.md)). On the held-out half
 `haiku-high` agreed with the labels 11 points more often than running every step at your level,
 picked too low a level on 6% of steps, and changed level 0.28 times a turn. `haiku-low` also met
-the bar more cheaply but hardly ever changed level, and with step timing no candidate kept too low
-under 10%.
+the bar more cheaply but hardly ever changed level, and with step timing no candidate that routed
+kept too low under 10%.
 `subagentMaxEffort` and a permission layer's turn effort cap how far the router raises a level
 but never pull it below yours; the model's own ceiling caps everything. A hook's turn effort or
 `CLAUDE_CODE_EFFORT_LEVEL` holds the level, and the router stands aside. An `/effort` change
@@ -223,10 +223,14 @@ to 1.5 seconds for its decision. A mid-turn change adds one short line to the to
 per-message effort after new input; the line is stored with the turn, so history stays
 append-only and the prompt cache holds. The router stands down where a request can't carry a
 per-message effort, where the model has no effort, before a session's first message, after three
-failed router calls in a row (for the rest of the session) and once `routerBudget` is spent for
-the month. A router timeout (8 seconds), error or unreadable answer keeps the level in force; no
-router problem ever fails a request. The footer reads `◐ xhigh → ● medium (router)` while a
-routed level is in force, and the spinner says "with medium effort (router)".
+failed router calls in a row (for the rest of the session: `/clear` and compaction keep the pause)
+and once `routerBudget` is spent for the month (a UTC month, as the log's files are). Once a
+request on a model has stood down because it can't carry a per-message effort or any effort, or
+a hook's effort held a turn's first request, the turns after it ask the router nothing and don't
+wait until a request can be routed again; the first turn after such a change still asks once.
+A router timeout (8 seconds), error or unreadable answer keeps the level in force; no router
+problem ever fails a request. The footer reads `◐ xhigh → ● medium (router)` while a routed level
+is in force, and the spinner says "with medium effort (router)".
 
 `/route stats [7d | 30d | all]` (7 days by default; plain `/route` is the same) reads the log.
 It shows the router's calls, cost, latency and how often a decision was ready in time; requests
@@ -260,9 +264,9 @@ stored: reasons and audit notes are the model's description of the kind of work,
 that looks like a path or a long id redacted, and audits find their content through the session
 and request ids in the transcript. Several sessions write to the same file, a whole line at a
 time. The router's calls count in the session's `/cost`. In the replay `haiku-high` at points
-timing cost about $0.002 a turn and the classifier about $0.0002 a message; audit sampling plans
-on $0.05 an audit until the log has its own figure. `routerBudget` and `routerAuditBudget` cap the
-month.
+timing cost about $0.002 a turn; the classifier is the spec's estimate of about $0.0002 a message,
+which the replay did not measure; audit sampling plans on $0.05 an audit until the log has its own
+figure. `routerBudget` and `routerAuditBudget` cap the month.
 
 Every Agent launch is logged to `meowcode/subagent-log.jsonl` in the same config directory: the
 agent type, the model as capped, the effort as resolved, the context path (with the briefing's
