@@ -840,14 +840,13 @@ const startBlock = (i, n) => `${i}${TURN_MARK} starts the
 ${i}// router at the level its requests will run at before any routing, whether the user's own message
 ${i}// starts it or the session does (a task notification). The process's first turn starts before any
 ${i}// request has configured the router. A headless or SDK run (upstream's non-interactive test) never
-${i}// starts one, so its requests never wait for a decision.
-${i}let meowRouterTurn = false;
+${i}// starts one, so its requests never wait for a decision. The turn's token is kept for its end.
+${i}let meowRouterTurn;
 ${i}if (${n.isMain}) {
 ${i}  try {
-${i}    meowRouterTurn = !isNonInteractive();
-${i}    if (meowRouterTurn) {
+${i}    if (!isNonInteractive()) {
 ${i}      ensureRouterConfigured();
-${i}      onUserTurn({
+${i}      meowRouterTurn = onUserTurn({
 ${i}        messages: ${n.newMessages},
 ${i}        human: ${n.newMessages}.some(isHumanUserMessage),
 ${i}        baseline: turnLevel({ model: ${n.model}, turnEffort: ${n.turnEffort}, sessionEffort: resolveSessionEffort(${n.store}.getState(), ${n.model}) }),
@@ -858,10 +857,11 @@ ${i}  } catch {}
 ${i}}
 `;
 const endBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the turn the router started ends, with whether it was
-${i}// interrupted and its last reply, from the transcript as the turn leaves it
+${i}// interrupted and its last reply, from the transcript as the turn leaves it. Its token ends only this
+${i}// run's turn: a turn cancelled with Esc may still be unwinding here after the next one started.
 ${i}if (meowRouterTurn) {
 ${i}  try {
-${i}    endTurn({ interrupted: ${n.abort}.signal.aborted, lastReply: lastReplyText(${n.transcript}.getSnapshot()) });
+${i}    endTurn({ turn: meowRouterTurn, interrupted: ${n.abort}.signal.aborted, lastReply: lastReplyText(${n.transcript}.getSnapshot()) });
 ${i}  } catch {}
 ${i}}
 `;
@@ -1111,14 +1111,16 @@ export const runCode = (code, scope, ret = "") => {
 // The turn's start, run: every main turn of an interactive session configures the router, then
 // starts its turn with the turn's new messages, whether one is the user's own, and the turn's
 // baseline from run's model, turn effort and the session's effort; a headless run and another
-// turn do neither; nothing the router does throws into the turn. The end, run: the turn the router
-// started ends with whether it was aborted and the last reply of the transcript's snapshot.
+// turn do neither; nothing the router does throws into the turn; the run keeps the turn's token. The
+// end, run: the turn the router started ends, by its token, with whether it was aborted and the last
+// reply of the transcript's snapshot.
 function checkTurn(code, file) {
   const fail = (what, got) => {
     throw new AnchorMissing(`${file}: the router's turn, run: ${what}${got === undefined ? "" : ` (got ${JSON.stringify(got)})`}`);
   };
   const n = code.names;
   const HUMAN = { type: "user", uuid: "u1", human: true };
+  const TOKEN = Object.freeze({});
   const STATE = { effortValue: "xhigh" };
   const start = ({ main = true, headless = false, messages = [HUMAN], configure, turn } = {}) => {
     const order = [];
@@ -1137,7 +1139,7 @@ function checkTurn(code, file) {
         resolveSessionEffort: (state, model) => (asked.push(["session", state, model]), "high"),
         turnLevel: (args) => (asked.push(["level", args]), "medium"),
         ensureRouterConfigured: () => (order.push("ensure"), configure?.()),
-        onUserTurn: (args) => (order.push("turn"), asked.push(["turn", args]), turn?.()),
+        onUserTurn: (args) => (order.push("turn"), asked.push(["turn", args]), turn ? turn() : TOKEN),
       }, "return meowRouterTurn;");
     } catch (e) {
       threw = e?.message ?? String(e);
@@ -1146,7 +1148,7 @@ function checkTurn(code, file) {
   };
   const main = start();
   const turnArgs = main.asked.find(([k]) => k === "turn")?.[1];
-  if (main.threw || main.order.join() !== "ensure,turn" || main.started !== true) fail("a main turn configures the router, then starts its turn", main);
+  if (main.threw || main.order.join() !== "ensure,turn" || main.started !== TOKEN) fail("a main turn configures the router, then starts its turn and keeps its token", main);
   if (!turnArgs || Object.keys(turnArgs).sort().join() !== "baseline,human,messages,model" || turnArgs.messages[0] !== HUMAN || turnArgs.human !== true || turnArgs.baseline !== "medium" || turnArgs.model !== "m") fail("with its new messages, whether the user's own is one, its baseline and its model", turnArgs);
   const level = main.asked.find(([k]) => k === "level")?.[1];
   const session = main.asked.find(([k]) => k === "session");
@@ -1154,15 +1156,15 @@ function checkTurn(code, file) {
   const task = start({ messages: [{ type: "user", uuid: "n1" }] });
   if (task.order.join() !== "ensure,turn" || task.asked.find(([k]) => k === "turn")[1].human !== false) fail("a turn the session starts starts the router too, as not the user's", task.asked);
   const headless = start({ headless: true });
-  if (headless.order.length || headless.started !== false || headless.threw) fail("a headless or SDK run starts no router turn", headless);
+  if (headless.order.length || headless.started !== undefined || headless.threw) fail("a headless or SDK run starts no router turn", headless);
   const other = start({ main: false });
-  if (other.order.length || other.started !== false || other.threw) fail("another turn starts no router turn", other);
+  if (other.order.length || other.started !== undefined || other.threw) fail("another turn starts no router turn", other);
   for (const [what, opts] of [["a router that throws", { turn: () => { throw new Error("x"); } }], ["a configuration that throws", { configure: () => { throw new Error("x"); } }]]) {
     if (start(opts).threw) fail(`${what} fails the turn`);
   }
 
   const SNAPSHOT = [{ type: "assistant" }];
-  const end = ({ started = true, aborted = false, endTurn } = {}) => {
+  const end = ({ started = TOKEN, aborted = false, endTurn } = {}) => {
     const calls = [];
     const read = [];
     let threw = null;
@@ -1180,9 +1182,9 @@ function checkTurn(code, file) {
     return { calls, read, threw };
   };
   const ended = end({ aborted: true });
-  if (ended.threw || ended.calls.length !== 1 || JSON.stringify(ended.calls[0]) !== JSON.stringify({ interrupted: true, lastReply: "Done." }) || ended.read[0] !== SNAPSHOT) fail("the router's turn ends once, with whether it was aborted and the transcript's last reply", ended);
+  if (ended.threw || ended.calls.length !== 1 || ended.calls[0].turn !== TOKEN || JSON.stringify(ended.calls[0]) !== JSON.stringify({ turn: {}, interrupted: true, lastReply: "Done." }) || ended.read[0] !== SNAPSHOT) fail("the router's turn ends once, by its token, with whether it was aborted and the transcript's last reply", ended);
   if (end().calls[0]?.interrupted !== false) fail("a turn that ran out is not interrupted");
-  const none = end({ started: false });
+  const none = end({ started: null });
   if (none.calls.length || none.threw) fail("a turn the router didn't start doesn't end one", none);
   if (end({ endTurn: () => { throw new Error("x"); } }).threw) fail("a router that throws fails the turn's end");
 }

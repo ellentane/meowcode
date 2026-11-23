@@ -1465,6 +1465,44 @@ describe("audits on demand", () => {
   });
 });
 
+describe("overlapping turns", () => {
+  test("a turn's end closes only its own turn", async () => {
+    const h = harness();
+    // run A starts and sends a request; Esc releases upstream's guard while A unwinds
+    const a = onUserTurn({ messages: [{ type: "user", uuid: "A", message: { role: "user", content: "do A" } }], human: true, baseline: "high", model: MODEL });
+    expect(a).toBeDefined();
+    send(h);
+    h.advance(1000);
+    // run B starts before A's end has run
+    const b = onUserTurn({ messages: [{ type: "user", uuid: "B", message: { role: "user", content: "do B" } }], human: true, baseline: "high", model: MODEL });
+    expect(b).toBeDefined();
+    expect(b).not.toBe(a);
+    const inflight = h.decisions().at(-1);
+    let aborted = false;
+    inflight.args.signal?.addEventListener?.("abort", () => (aborted = true));
+    // A's end, with A's token: B goes on untouched
+    endTurn({ turn: a, interrupted: true, lastReply: "A reply" });
+    expect(aborted).toBe(false);
+    expect(h.turns().map((t) => t.turn)).toEqual(["A"]);
+    await answer(inflight, reply("low"));
+    expect(send(h).effort).toBe("low");
+    expect(h.steps().at(-1).standDown).toBeNull();
+    // B's own end writes B's record, not interrupted
+    endTurn({ turn: b, interrupted: false, lastReply: "B reply" });
+    h.advance(5000);
+    expect(h.turns().map((t) => [t.turn, t.interrupted])).toEqual([["A", false], ["B", false]]);
+    expect(h.steps().filter((s) => s.turn === "B").every((s) => s.standDown === null)).toBe(true);
+    // a stale token never ends a later turn; no token ends the current one
+    const c = onUserTurn({ messages: [{ type: "user", uuid: "C", message: { role: "user", content: "do C" } }], human: true, baseline: "high", model: MODEL });
+    endTurn({ turn: b });
+    expect(h.turns().map((t) => t.turn)).toEqual(["A", "B"]);
+    endTurn({});
+    h.advance(5000);
+    expect(h.turns().map((t) => t.turn)).toEqual(["A", "B", "C"]);
+    expect(c).toBeDefined();
+  });
+});
+
 describe("display", () => {
   test("the display store follows the level the last request ran at", async () => {
     const h = harness();

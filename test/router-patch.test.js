@@ -85,7 +85,7 @@ function unpatchSession(text) {
     .replace('import { onUserTurn, endTurn } from "../../meow-router-session.js";\n', "")
     .replace('import { ensureRouterConfigured } from "../../meow-router-query.js";\n', "")
     .replace('import { useRouterLevel, routerLabel, turnLevel, lastReplyText } from "../../meow-router-ui.js";\n', "")
-    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterTurn = false;\n\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
+    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterTurn;\n\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): the turn the router started[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(meowRouterTurn\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-ui\.js\): the router's level beside[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterLevel = useRouterLevel\(\);\n\1[\w$]+ = routerLabel\([^\n]*\n\1[\w$]+ = routerLabel\([^\n]*\n/m, "");
   if (/meowRouter|effort router|routerLabel|onUserTurn|endTurn\(|lastReplyText/.test(out)) throw new Error("the turn controller still holds some of patch 74 after taking it out");
@@ -254,15 +254,17 @@ suite("patch 74: the request builder", () => {
     };
     const sessionBroken = {
       "the turn's runtime not imported": (t) => t.replace('import { onUserTurn, endTurn } from "../../meow-router-session.js";\n', ""),
-      "a headless run starts a turn": (t) => t.replace("meowRouterTurn = !isNonInteractive();", "meowRouterTurn = true;"),
-      "the router not configured first": (t) => t.replace(/^( *)ensureRouterConfigured\(\);\n(\1onUserTurn\(\{)/m, "$2"),
+      "a headless run starts a turn": (t) => t.replace("if (!isNonInteractive()) {", "if (true) {"),
+      "the turn's end without its token": (t) => t.replace("endTurn({ turn: meowRouterTurn, ", "endTurn({ "),
+      "the turn's token not kept": (t) => t.replace("meowRouterTurn = onUserTurn({", "onUserTurn({"),
+      "the router not configured first": (t) => t.replace(/^( *)ensureRouterConfigured\(\);\n(\1meowRouterTurn = onUserTurn\(\{)/m, "$2"),
       "every turn the user's": (t) => t.replace(/(\n +human: )\w+\.some\(isHumanUserMessage\),\n/, "$1true,\n"),
       "the baseline without the turn's effort": (t) => t.replace(/(baseline: turnLevel\(\{ model: \w+, turnEffort: )\w+,/, "$1undefined,"),
       "the turn's start after its model override": (t) => {
-        const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterTurn = false;\n\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m.exec(t)[0];
+        const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterTurn;\n\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m.exec(t)[0];
         return t.replace(block, "").replace(/^( *)this\._turnModelOverride = [^\n]*\n(?:\1  [^\n]*\n)*\1\};\n/m, (m) => m + block);
       },
-      "the turn's start not wrapped": (t) => t.replace(/^( *)  try \{\n(\1    meowRouterTurn = )/m, "$1  {\n$2"),
+      "the turn's start not wrapped": (t) => t.replace(/^( *)  try \{\n(\1    if \(!isNonInteractive\(\)\) \{\n)/m, "$1  {\n$2"),
       "the turn's end without the interrupt": (t) => t.replace(/interrupted: \w+\.signal\.aborted, lastReply/, "interrupted: false, lastReply"),
       "the turn's end for every turn": (t) => t.replace("if (meowRouterTurn) {", "if (true) {"),
       "the waiting label without the router": (t) => t.replace(/^( *)([\w$]+) = routerLabel\(\2, [^\n]*\n(\1[\w$]+ = routerLabel\()/m, "$3"),
@@ -391,7 +393,7 @@ suite("patch 74: the turn, the display and the reset", () => {
         return { started, seen };
       };
       const human = go([userMessage("u1")]);
-      expect(human.started).toBe(true);
+      expect(typeof human.started).toBe("object");
       expect(human.seen[0]).toBe("configured");
       expect(human.seen[1]).toEqual({ model: "claude-opus-5-5", turnEffort: "high", sessionEffort: "xhigh" });
       expect(human.seen[2]).toMatchObject({ human: true, baseline: "high", model: "claude-opus-5-5" });
@@ -404,7 +406,7 @@ suite("patch 74: the turn, the display and the reset", () => {
       // a headless or SDK run, and another turn, start none
       for (const opts of [{ headless: true }, { main: false }]) {
         const none = go([userMessage("u2")], opts);
-        expect(none.started).toBe(false);
+        expect(none.started).toBeUndefined();
         expect(none.seen).toEqual([]);
       }
       expect(h.decisions()).toHaveLength(2);
@@ -418,14 +420,24 @@ suite("patch 74: the turn, the display and the reset", () => {
     const code = turnCode(session());
     const n = code.names;
     const ui = await import(path.join(SRC, "meow-router-ui.js"));
-    const h = await harness({ routerMode: "off" });
+    const h = await harness({ routerMode: "shadow" });
     try {
-      h.runtime.onUserTurn({ messages: [userMessage("u-end")], human: true, baseline: "high", model: "claude-opus-5-5" });
+      const usage = (requestId) => h.runtime.recordUsage({ usage: { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, costUsd: 0.01, requestId, ms: 1000, ttftMs: 200 });
+      const end = (token, uuid, aborted) => runCode(code.end, { meowRouterTurn: token, [n.abort]: { signal: { aborted } }, [n.transcript]: { getSnapshot: () => [userMessage(uuid), { type: "assistant", message: { id: `m-${uuid}`, role: "assistant", content: [{ type: "text", text: "Done." }] } }] }, [n.newMessages]: [userMessage(uuid)], lastReplyText: ui.lastReplyText, endTurn: h.runtime.endTurn });
+      // run A is cancelled with Esc and still unwinding when run B starts: A's end, by its token,
+      // leaves B's turn alone
+      const a = h.runtime.onUserTurn({ messages: [userMessage("u-a")], human: true, baseline: "high", model: "claude-opus-5-5" });
       h.request("high").ran("high");
-      h.runtime.recordUsage({ usage: { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, costUsd: 0.01, requestId: "req_end", ms: 1000, ttftMs: 200 });
-      const snapshot = [userMessage("u-end"), { type: "assistant", message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Done." }] } }];
-      runCode(code.end, { meowRouterTurn: true, [n.abort]: { signal: { aborted: true } }, [n.transcript]: { getSnapshot: () => snapshot }, lastReplyText: ui.lastReplyText, endTurn: h.runtime.endTurn });
-      expect(h.records.filter((r) => r.type === "turn")).toEqual([expect.objectContaining({ turn: "u-end", human: true, steps: 1, interrupted: true })]);
+      usage("req_a");
+      const b = h.runtime.onUserTurn({ messages: [userMessage("u-b")], human: true, baseline: "high", model: "claude-opus-5-5" });
+      end(a, "u-a", true);
+      expect(h.records.filter((r) => r.type === "turn").map((r) => r.turn)).toEqual(["u-a"]);
+      h.request("high").ran("high");
+      usage("req_b");
+      end(b, "u-b", true);
+      expect(h.records.filter((r) => r.type === "turn")).toEqual([expect.objectContaining({ turn: "u-a" }), expect.objectContaining({ turn: "u-b", human: true, steps: 1, interrupted: true })]);
+      // B's step ran inside its own turn, not as a step with no turn
+      expect(h.records.filter((r) => r.type === "step" && r.turn === "u-b").map((r) => r.standDown)).toEqual([null]);
     } finally {
       h.done();
     }

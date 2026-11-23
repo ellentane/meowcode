@@ -530,9 +530,10 @@ function replyText(v) {
 
 // Every main turn: the user's own message, or one the session started (a task notification);
 // `human` tells which. `baseline` is the level the turn's requests will run at before any
-// routing.
+// routing. Returns the turn's token, which its own end hands back to endTurn (undefined when no
+// turn started: a headless run, or a failure).
 export function onUserTurn(args) {
-  guard(() => startTurn(args && typeof args === "object" ? args : {}));
+  return guard(() => startTurn(args && typeof args === "object" ? args : {}), undefined);
 }
 
 function startTurn({ messages, human, baseline, model }) {
@@ -571,6 +572,8 @@ function startTurn({ messages, human, baseline, model }) {
     request: messageText(prompt?.message?.content ?? prompt?.content),
     baseline: base,
   }));
+  const token = Object.freeze({});
+  turn.token = token;
 
   // the user's message against the previous turn, once
   const previous = rt.previous;
@@ -591,6 +594,7 @@ function startTurn({ messages, human, baseline, model }) {
       recent: rt.policy.recent,
     });
   }
+  return token;
 }
 
 function classify(previous, turn, s) {
@@ -622,13 +626,17 @@ function classify(previous, turn, s) {
 
 // The turn's end: anything in flight is aborted and a decision that lands later is dropped. The
 // last step's record and the turn record wait for the last request's usage, up to USAGE_WAIT_MS.
-// `lastReply` stays in memory for the next turn's classification.
+// `lastReply` stays in memory for the next turn's classification. `turn` is the token onUserTurn
+// returned: a turn's end closes only its own turn. A turn cancelled with Esc can still be unwinding
+// when the next one starts, and its end must not close the new one. Without a token, the current
+// turn ends.
 export function endTurn(args) {
   guard(() => {
     if (rt.headless) return;
     follow();
-    const { interrupted, lastReply } = args && typeof args === "object" ? args : {};
+    const { turn, interrupted, lastReply } = args && typeof args === "object" ? args : {};
     if (!rt.turn) return;
+    if (turn !== undefined && rt.turn.token !== turn) return;
     closeTurn(rt.turn, { interrupted, lastReply, wait: true });
     scheduleAudits();
   });
