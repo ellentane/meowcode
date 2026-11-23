@@ -507,32 +507,65 @@ export function endRouteTurn() {
 }
 
 // ---- the summary -----------------------------------------------------------------------------
+// the level most of a turn's requests ran at; a tie goes to the level other than the baseline,
+// then to the higher one. Null for a line without request levels (older lines).
+function mostRun(requestEfforts, base) {
+  if (!requestEfforts || typeof requestEfforts !== "object") return null;
+  const n = (l) => requestEfforts[l];
+  const before = (l, best) => (n(l) !== n(best) ? n(l) > n(best) : (l !== base) !== (best !== base) ? l !== base : rank(l) > rank(best));
+  let best = null;
+  for (const l of Object.keys(requestEfforts)) if (Number.isFinite(n(l)) && n(l) > 0 && (best === null || before(l, best))) best = l;
+  return best;
+}
 
-// /route stats: turns by level (a routed turn at the highest level it routed to, an unrouted one
-// at its baseline), with their total cost and time, the routed turns against the unrouted, and
-// the Route calls that changed nothing. A turn is routed when it ran at a level other than its
-// baseline: one whose routes all asked for the baseline ran at the baseline. Lines from before
-// noopRoutes was logged list such calls in routedEfforts, and they count as no-ops here.
+// /route stats: turns by the level they mostly ran at (by requests; older lines without request
+// levels: a routed turn at the highest level it routed to, a carried one at its carried level,
+// an unrouted one at its baseline), turns by model, and the routed, carried and unrouted turns
+// against each other, each with cost, cache reads and writes and time; and the Route calls that
+// changed nothing. A turn is routed when it routed to a level other than its baseline itself;
+// one that only carried an earlier turn's level over is carried, not routed. Older lines: a
+// carried level was logged as the first route, with the reason CARRIED, and no-op calls were
+// listed in routedEfforts before noopRoutes was logged; both are read that way here.
 export function summarizeRouteLog(lines) {
+  const blank = () => ({ turns: 0, costUsd: 0, cacheReadTokens: 0, cacheWriteTokens: 0, elapsedMs: 0 });
   const byLevel = {};
-  const sums = { routed: { turns: 0, costUsd: 0, elapsedMs: 0 }, unrouted: { turns: 0, costUsd: 0, elapsedMs: 0 } };
+  const byModel = {};
+  const sums = { routed: blank(), carried: blank(), unrouted: blank() };
   let noops = 0;
+  const num = (v) => (Number.isFinite(v) ? v : 0);
   for (const e of Array.isArray(lines) ? lines : []) {
     if (!e || typeof e !== "object") continue;
-    const routes = Array.isArray(e.routedEfforts) ? e.routedEfforts.filter((l) => typeof l === "string" && l) : [];
+    let raw = Array.isArray(e.routedEfforts) ? e.routedEfforts : [];
+    const reasons = Array.isArray(e.reasons) ? e.reasons : [];
+    let carried = typeof e.carriedEffort === "string" && e.carriedEffort ? e.carriedEffort : null;
+    if (!("carriedEffort" in e) && raw.length && reasons[0] === CARRIED) {
+      carried = typeof raw[0] === "string" && raw[0] ? raw[0] : null;
+      raw = raw.slice(1);
+    }
+    const routes = raw.filter((l) => typeof l === "string" && l);
     const base = typeof e.baselineEffort === "string" && e.baselineEffort ? e.baselineEffort : null;
-    const isRouted = routes.some((l) => l !== base);
     if (Number.isFinite(e.noopRoutes)) noops += Math.max(0, e.noopRoutes);
     else noops += routes.filter((l) => l === base).length;
-    const level = isRouted ? routes.reduce((a, b) => (rank(b) > rank(a) ? b : a)) : base ?? "default";
-    const cost = Number.isFinite(e.costUsd) ? e.costUsd : 0;
-    const ms = Number.isFinite(e.elapsedMs) ? e.elapsedMs : 0;
-    for (const s of [(byLevel[level] ??= { turns: 0, costUsd: 0, elapsedMs: 0 }), sums[isRouted ? "routed" : "unrouted"]]) {
-      s.turns += 1;
-      s.costUsd += cost;
-      s.elapsedMs += ms;
+    const own = routes.filter((l) => l !== base);
+    const kind = own.length ? "routed" : carried && carried !== base ? "carried" : "unrouted";
+    const level = mostRun(e.requestEfforts, base) ?? (kind === "routed" ? routes.reduce((a, b) => (rank(b) > rank(a) ? b : a)) : kind === "carried" ? carried : base ?? "unknown");
+    const model = typeof e.model === "string" && e.model ? e.model : "unknown";
+    const m = (byModel[model] ??= { ...blank(), routed: 0 });
+    if (kind === "routed") m.routed += 1;
+    for (const t of [(byLevel[level] ??= blank()), m, sums[kind]]) {
+      t.turns += 1;
+      t.costUsd += num(e.costUsd);
+      t.cacheReadTokens += num(e.cacheReadTokens);
+      t.cacheWriteTokens += num(e.cacheWriteTokens);
+      t.elapsedMs += num(e.elapsedMs);
     }
   }
-  const avg = (s) => ({ turns: s.turns, avgCostUsd: s.turns ? s.costUsd / s.turns : null, avgElapsedMs: s.turns ? s.elapsedMs / s.turns : null });
-  return { byLevel, routed: avg(sums.routed), unrouted: avg(sums.unrouted), noops };
+  const avg = (t) => ({
+    turns: t.turns,
+    avgCostUsd: t.turns ? t.costUsd / t.turns : null,
+    avgCacheReadTokens: t.turns ? t.cacheReadTokens / t.turns : null,
+    avgCacheWriteTokens: t.turns ? t.cacheWriteTokens / t.turns : null,
+    avgElapsedMs: t.turns ? t.elapsedMs / t.turns : null,
+  });
+  return { byLevel, byModel, routed: avg(sums.routed), carried: avg(sums.carried), unrouted: avg(sums.unrouted), noops };
 }

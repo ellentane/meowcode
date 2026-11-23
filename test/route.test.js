@@ -378,21 +378,56 @@ const FIXTURE = [
   { baselineEffort: "low", routedEfforts: [], reasons: [], costUsd: 0.375, elapsedMs: 3000 },
 ].map((e, i) => ({ time: `2026-10-21T10:0${i}:00.000Z`, sessionId: "s1", inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 0, ...e }));
 
+// lines as this build logs them: a routed turn that mostly ran at low, a turn that carried an
+// earlier turn's low over, and an unrouted one on another model
+const NEW = [
+  { model: "claude-opus-5-5", baselineEffort: "high", carriedEffort: null, routedEfforts: ["low"], reasons: ["a line count"], requestEfforts: { high: 1, low: 3 }, noopRoutes: 0, costUsd: 0.5, cacheReadTokens: 120000, cacheWriteTokens: 4000, elapsedMs: 8000 },
+  { model: "claude-opus-5-5", baselineEffort: "high", carriedEffort: "low", routedEfforts: [], reasons: [], requestEfforts: { low: 2 }, noopRoutes: 0, costUsd: 0.25, cacheReadTokens: 60000, cacheWriteTokens: 1500, elapsedMs: 3000 },
+  { model: "claude-fable-5-2", baselineEffort: "high", carriedEffort: null, routedEfforts: [], reasons: [], requestEfforts: { high: 4 }, noopRoutes: 1, costUsd: 2, cacheReadTokens: 2500000, cacheWriteTokens: 900, elapsedMs: 150000 },
+];
+const CARRIED_OLD = "carried over from the previous turn"; // how older builds logged a carried level, as a route
+
 suite("summarizeRouteLog", () => {
+  const avg = (turns, cost, read, write, ms) => ({ turns, avgCostUsd: cost, avgCacheReadTokens: read, avgCacheWriteTokens: write, avgElapsedMs: ms });
+  const none = avg(0, null, null, null, null);
   test("routed against unrouted turns, with exact averages", () => {
     const s = summarizeRouteLog(FIXTURE);
-    expect(s.routed).toEqual({ turns: 3, avgCostUsd: 0.5, avgElapsedMs: 20000 });
-    expect(s.unrouted).toEqual({ turns: 3, avgCostUsd: 0.25, avgElapsedMs: 11000 });
+    expect(s.routed).toEqual(avg(3, 0.5, 100, 0, 20000));
+    expect(s.unrouted).toEqual(avg(3, 0.25, 100, 0, 11000));
+    expect(s.carried).toEqual(none);
   });
-  test("turns by level: a routed turn counts at the highest level it routed to, an unrouted one at its baseline", () => {
-    expect(summarizeRouteLog(FIXTURE).byLevel).toEqual({
-      high: { turns: 2, costUsd: 1.25, elapsedMs: 54000 },
-      low: { turns: 2, costUsd: 0.625, elapsedMs: 9000 },
-      medium: { turns: 2, costUsd: 0.375, elapsedMs: 30000 },
-    });
+  test("older lines without request levels: a routed turn counts at the highest level it routed to, an unrouted one at its baseline", () => {
+    const t = (turns, costUsd, elapsedMs) => ({ turns, costUsd, cacheReadTokens: 100 * turns, cacheWriteTokens: 0, elapsedMs });
+    expect(summarizeRouteLog(FIXTURE).byLevel).toEqual({ high: t(2, 1.25, 54000), low: t(2, 0.625, 9000), medium: t(2, 0.375, 30000) });
+  });
+  test("a turn counts at the level most of its requests ran at, not the highest it routed to", () => {
+    const s = summarizeRouteLog([{ baselineEffort: "high", routedEfforts: ["xhigh", "low"], requestEfforts: { xhigh: 1, low: 5 }, costUsd: 1, elapsedMs: 10 }]);
+    expect(Object.keys(s.byLevel)).toEqual(["low"]);
+    // a tie goes to the level other than the baseline
+    expect(Object.keys(summarizeRouteLog([{ baselineEffort: "high", routedEfforts: ["low"], requestEfforts: { high: 2, low: 2 } }]).byLevel)).toEqual(["low"]);
+  });
+  test("a carried level is not a route: carried turns count apart, at their carried level", () => {
+    const s = summarizeRouteLog(NEW);
+    expect(s.routed).toEqual(avg(1, 0.5, 120000, 4000, 8000));
+    expect(s.carried).toEqual(avg(1, 0.25, 60000, 1500, 3000));
+    expect(s.unrouted).toEqual(avg(1, 2, 2500000, 900, 150000));
+    expect(Object.keys(s.byLevel).sort()).toEqual(["high", "low"]);
+    expect(s.byLevel.low.turns).toBe(2);
+    expect(s.noops).toBe(1);
+    // older lines logged the carried level as the turn's first route
+    const old = summarizeRouteLog([{ baselineEffort: "high", routedEfforts: ["low"], reasons: [CARRIED_OLD], costUsd: 0.5, elapsedMs: 1 }, { baselineEffort: "high", routedEfforts: ["low", "medium"], reasons: [CARRIED_OLD, "mid"], costUsd: 0.5, elapsedMs: 1 }]);
+    expect([old.carried.turns, old.routed.turns]).toEqual([1, 1]);
+    expect(Object.keys(old.byLevel).sort()).toEqual(["low", "medium"]);
+  });
+  test("turns by model, with how many were routed", () => {
+    const s = summarizeRouteLog(NEW);
+    expect(s.byModel["claude-opus-5-5"]).toEqual({ turns: 2, routed: 1, costUsd: 0.75, cacheReadTokens: 180000, cacheWriteTokens: 5500, elapsedMs: 11000 });
+    expect(s.byModel["claude-fable-5-2"]).toMatchObject({ turns: 1, routed: 0 });
+    // older lines have no model
+    expect(Object.keys(summarizeRouteLog(FIXTURE).byModel)).toEqual(["unknown"]);
   });
   test("an empty log, and lines that aren't entries", () => {
-    const empty = { byLevel: {}, routed: { turns: 0, avgCostUsd: null, avgElapsedMs: null }, unrouted: { turns: 0, avgCostUsd: null, avgElapsedMs: null }, noops: 0 };
+    const empty = { byLevel: {}, byModel: {}, routed: none, carried: none, unrouted: none, noops: 0 };
     expect(summarizeRouteLog([])).toEqual(empty);
     expect(summarizeRouteLog([null, 3, "x"])).toEqual(empty);
   });
@@ -405,12 +440,12 @@ suite("summarizeRouteLog", () => {
     const real = { baselineEffort: "high", routedEfforts: ["low", "high"], noopRoutes: 0, costUsd: 0.25, elapsedMs: 250 };
     const s = summarizeRouteLog([old, now, real]);
     expect(s.noops).toBe(4);
-    expect(s.routed).toEqual({ turns: 1, avgCostUsd: 0.25, avgElapsedMs: 250 });
-    expect(s.unrouted).toEqual({ turns: 2, avgCostUsd: 0.75, avgElapsedMs: 750 });
-    expect(s.byLevel).toEqual({ high: { turns: 3, costUsd: 1.75, elapsedMs: 1750 } });
+    expect(s.routed).toEqual(avg(1, 0.25, 0, 0, 250));
+    expect(s.unrouted).toEqual(avg(2, 0.75, 0, 0, 750));
+    expect(s.byLevel).toEqual({ high: { turns: 3, costUsd: 1.75, cacheReadTokens: 0, cacheWriteTokens: 0, elapsedMs: 1750 } });
   });
-  test("a turn without a known baseline counts as default", () => {
-    expect(summarizeRouteLog([{ baselineEffort: null, routedEfforts: [], costUsd: 0.5, elapsedMs: 1000 }]).byLevel).toEqual({ default: { turns: 1, costUsd: 0.5, elapsedMs: 1000 } });
+  test("a turn without a known baseline counts as unknown, never as a level it didn't have", () => {
+    expect(Object.keys(summarizeRouteLog([{ baselineEffort: null, routedEfforts: [], costUsd: 0.5, elapsedMs: 1000 }]).byLevel)).toEqual(["unknown"]);
   });
 });
 
@@ -591,46 +626,72 @@ suite("display", () => {
 });
 
 const cmdPresent = fs.existsSync(`${SRC}/commands/route-command.js`);
-const { routeStatsText, call: routeCall } = cmdPresent ? await import(`${SRC}/commands/route-command.js`) : {};
+const { routeStatsText, SELF_SELECTED, call: routeCall } = cmdPresent ? await import(`${SRC}/commands/route-command.js`) : {};
 
 (cmdPresent ? describe : describe.skip)("/route stats", () => {
   test("a missing or empty log is one line", () => {
     expect(routeStatsText([], { on: true, file: "~/.claude/meowcode/route-log.jsonl" })).toBe("Self-routing: no turns logged yet (~/.claude/meowcode/route-log.jsonl).");
     expect(routeStatsText([], { on: false, file: "~/x.jsonl" })).toBe("Self-routing: no turns logged yet (~/x.jsonl). Turn it on in /config: Self-routing (experimental).");
   });
-  test("the table: levels in order, then routed against unrouted, per turn", () => {
+  test("older lines: levels in order, then routed against unrouted, then by model, per turn, and what the averages compare", () => {
     expect(routeStatsText(FIXTURE, { on: true, file: "~/log.jsonl" }).split("\n")).toEqual([
       "Self-routing (on): 6 turns in ~/log.jsonl, 3 routed (50%)",
       "",
-      "level      turns  cost/turn  time/turn",
-      "low            2    $0.3125       4.5s",
-      "medium         2    $0.1875      15.0s",
-      "high           2    $0.6250      27.0s",
+      "level      turns  cost/turn  read/turn write/turn  time/turn",
+      "low            2    $0.3125        100          0       4.5s",
+      "medium         2    $0.1875        100          0      15.0s",
+      "high           2    $0.6250        100          0      27.0s",
       "",
-      "routed         3    $0.5000      20.0s",
-      "unrouted       3    $0.2500      11.0s",
+      "routed         3    $0.5000        100          0      20.0s",
+      "unrouted       3    $0.2500        100          0      11.0s",
+      "",
+      "model      turns routed  cost/turn  read/turn write/turn",
+      "unknown        6      3    $0.3750        100          0",
+      "",
+      SELF_SELECTED,
       "",
       "Route calls that changed nothing: 0",
     ]);
   });
+  test("carried turns apart from routed ones, cache reads and writes, models", () => {
+    expect(routeStatsText(NEW, { on: true, file: "f" }).split("\n")).toEqual([
+      "Self-routing (on): 3 turns in f, 1 routed (33%), 1 carried over",
+      "",
+      "level      turns  cost/turn  read/turn write/turn  time/turn",
+      "low            2    $0.3750      90.0k       2.8k       5.5s",
+      "high           1    $2.0000       2.5M        900     2m 30s",
+      "",
+      "routed         1    $0.5000     120.0k       4.0k       8.0s",
+      "carried        1    $0.2500      60.0k       1.5k       3.0s",
+      "unrouted       1    $2.0000       2.5M        900     2m 30s",
+      "",
+      "model             turns routed  cost/turn  read/turn write/turn",
+      "claude-opus-5-5       2      1    $0.3750      90.0k       2.8k",
+      "claude-fable-5-2      1      0    $2.0000       2.5M        900",
+      "",
+      SELF_SELECTED,
+      "",
+      "Route calls that changed nothing: 1",
+    ]);
+    expect(SELF_SELECTED).toContain("routed and unrouted turns are different work");
+  });
   test("a group without turns shows dashes; long times in minutes", () => {
     const lines = routeStatsText([{ baselineEffort: "xhigh", routedEfforts: [], costUsd: 2, elapsedMs: 150000 }, { baselineEffort: null, routedEfforts: [], costUsd: 1, elapsedMs: 500 }], { on: false, file: "f" }).split("\n");
-    expect(lines).toEqual([
+    expect(lines.slice(0, 9)).toEqual([
       "Self-routing (off): 2 turns in f, 0 routed (0%)",
       "",
-      "level      turns  cost/turn  time/turn",
-      "xhigh          1    $2.0000     2m 30s",
-      "default        1    $1.0000       0.5s",
+      "level      turns  cost/turn  read/turn write/turn  time/turn",
+      "xhigh          1    $2.0000          0          0     2m 30s",
+      "unknown        1    $1.0000          0          0       0.5s",
       "",
-      "routed         0          –          –",
-      "unrouted       2    $1.5000     1m 15s",
+      "routed         0          –          –          –          –",
+      "unrouted       2    $1.5000          0          0     1m 15s",
       "",
-      "Route calls that changed nothing: 0",
     ]);
   });
   test("a time just under two minutes reads 2m 0s, never 1m 60s", () => {
     const lines = routeStatsText([{ baselineEffort: "high", routedEfforts: [], costUsd: 1, elapsedMs: 119500 }], { on: true, file: "f" }).split("\n");
-    expect(lines[3]).toBe("high           1    $1.0000      2m 0s");
+    expect(lines[3]).toBe("high           1    $1.0000          0          0      2m 0s");
   });
   test("other arguments get the usage line", async () => {
     expect(await routeCall("frobnicate")).toEqual({ type: "text", value: "Usage: /route stats" });

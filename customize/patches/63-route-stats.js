@@ -117,7 +117,7 @@ const AFTER = "updateCommand, "; // patch 40's, first in the list and the set
 const DEF = (file) => `var routeCommand = {
   type: "local",
   name: "route",
-  description: "Self-routing (experimental): turns, cost and time by effort level",
+  description: "Self-routing (experimental): turns, cost, cache and time by effort level and model",
   argumentHint: "[stats]",
   get isHidden() {
     return !readSubagentSettings().selfRouting;
