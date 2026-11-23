@@ -9,9 +9,12 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainTurnEffort, routeEffectText } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, routeEffectText, NO_EFFORT, NO_REQUEST, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
+// a main-session request as the request builder reports one: the user's setting resolves to
+// `baseline`, any other level resolves to itself, and it can carry the per-message marker
+const request = (baseline, { perMessage = true, levelFor = (l) => l, model = "claude-opus-5-5" } = {}) => mainRouteRequest({ model, baseline, perMessage, levelFor });
 
 suite("routedEffortFor: only a new user turn clears the routed effort", () => {
   test("a route sets it; tool results and queued input keep it; the next user turn clears it", () => {
@@ -90,7 +93,7 @@ suite("Route: a call that changes nothing says so and isn't counted as a route",
     const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     reset();
-    mainTurnEffort("high");
+    request("high");
     try {
       const r = await RouteTool.create(main).call({ effort: "high", reason: "must be right" });
       expect(r.data).toMatchObject({ effort: "high", noop: true });
@@ -106,9 +109,13 @@ suite("Route: a call that changes nothing says so and isn't counted as a route",
     const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     reset();
-    mainTurnEffort("high");
+    request("high");
     try {
       const down = await RouteTool.create(main).call({ effort: "low", reason: "a lookup" });
+      // the next request applies it, and once it has run at it the footer shows it
+      const next = request("high");
+      expect(next.effort).toBe("low");
+      next.ran("low");
       expect(routedEffort()).toBe("low");
       expect(routeResultText(down.data)).toBe("effort now: low (routed from high)");
       // the transcript's dim line, and the note that makes the level apply (below)
@@ -132,6 +139,85 @@ suite("Route: a call that changes nothing says so and isn't counted as a route",
       reset();
       if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
     }
+  });
+});
+
+// The request builder reports each main-session request (mainRouteRequest) and, once its body is
+// built, the level it went out at (ran). Route and the footer go by those, not by what was asked.
+suite("the level a request actually runs at", () => {
+  const env = () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    return () => { if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before; };
+  };
+  const reset = () => routeEvent({ type: "user_turn" });
+  test("the footer shows a routed level once a request has run at it, and not before", async () => {
+    const restore = env();
+    reset();
+    try {
+      request("high").ran("high");
+      await RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+      expect(routedEffort()).toBeNull();
+      const next = request("high");
+      expect(next.effort).toBe("low");
+      next.ran("low");
+      expect(routedEffort()).toBe("low");
+      // a request that went out at another level (the route did not reach it) is not shown as routed
+      const other = request("high");
+      other.ran("high");
+      expect(routedEffort()).toBeNull();
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("a level a hook's effort holds: Route says so and changes nothing", async () => {
+    const restore = env();
+    reset();
+    try {
+      request("xhigh", { levelFor: () => "xhigh" });
+      const r = await RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+      expect(r.data).toMatchObject({ effort: "xhigh", noop: true });
+      expect(routeResultText(r.data)).toBe("effort is already xhigh; nothing changed (low runs at xhigh here: a hook's effort or the model's ceiling sets it)");
+      expect(routedEffort()).toBeNull();
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("a model's ceiling below the asked level: the route is to the level that will run", async () => {
+    const restore = env();
+    reset();
+    try {
+      request("medium", { levelFor: (l) => (l === "xhigh" ? "high" : l) });
+      const r = await RouteTool.create({}).call({ effort: "xhigh", reason: "hard" });
+      expect(r.data).toMatchObject({ effort: "high", baseline: "medium" });
+      expect(routeResultText(r.data)).toBe("effort now: high (routed from medium, xhigh runs at high here: a hook's effort or the model's ceiling sets it)");
+      expect(request("medium").effort).toBe("high");
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("a model that takes no effort, or thinking off: Route is refused", async () => {
+    const restore = env();
+    reset();
+    try {
+      request(undefined, { levelFor: () => undefined });
+      expect(routeRefusal({})).toBe(NO_EFFORT);
+      expect(await RouteTool.create({}).validateInput({ effort: "low", reason: "x" })).toMatchObject({ result: false, message: NO_EFFORT });
+      await expect(RouteTool.create({}).call({ effort: "low", reason: "x" })).rejects.toThrow(NO_EFFORT);
+      expect(routedEffort()).toBeNull();
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("the reason is one line, cut to its limit", () => {
+    expect(reasonText("  a lookup,\n  then  done ")).toBe("a lookup, then done");
+    const long = "word ".repeat(100);
+    expect(reasonText(long).length).toBeLessThanOrEqual(REASON_MAX);
+    expect(reasonText(long).endsWith("...")).toBe(true);
   });
 });
 
@@ -160,7 +246,7 @@ const enginePresent = present && fs.existsSync(`${SRC}/meowcode-engine.js`);
     const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     routeEvent({ type: "user_turn" });
-    mainTurnEffort("high");
+    request("high");
     try {
       const human = eng.createUserMessage({ content: "Fix the bug, then count the lines." });
       const asst = { type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), perTurnEffort: "high",
@@ -358,7 +444,7 @@ suite("display", () => {
   test("the tool result", () => {
     expect(routeResultText({ effort: "high", baseline: "medium", notes: [] })).toBe("effort now: high (routed from medium)");
     expect(routeResultText({ effort: "medium", baseline: "low", notes: ["effort capped from xhigh"] })).toBe("effort now: medium (routed from low, effort capped from xhigh)");
-    expect(routeResultText({ effort: "low", baseline: null, notes: [] })).toBe("effort now: low (routed from default)");
+    expect(routeResultText({ effort: "low", baseline: null, notes: [] })).toBe("effort now: low (routed)");
     expect(routeResultText({ effort: "high", baseline: "high", noop: true, notes: [] })).toBe("effort is already high; nothing changed");
     expect(routeResultText({ effort: "medium", baseline: "high", noop: true, notes: ["effort capped from xhigh"] })).toBe("effort is already medium; nothing changed (effort capped from xhigh)");
     expect(routeResultText({ effort: "high", baseline: "high", back: true, notes: [] })).toBe("effort now: high (back to the user's setting)");
@@ -435,6 +521,7 @@ suite("Route refuses in call() too (a runner path can skip validateInput)", () =
   test("the main session (no agent context, or the main one) may route", () => {
     const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    request("high");
     try {
       expect(routeRefusal({})).toBeUndefined();
       expect(routeRefusal({ agentContext: { agentType: "main" } })).toBeUndefined();

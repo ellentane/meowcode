@@ -7,10 +7,13 @@
 //     Subagents, workflow agents and teammates assemble their own pools and never get it; a
 //     fork's tool list is the parent's (its cache depends on it), and the tool turns a fork away;
 //   - the request (engine, where patch 54 reads an agent's own turn effort): a foreground
-//     main-session request notes the level the user's setting resolves to (the baseline) and
-//     takes the routed level as its own turn effort, so patch 54 states it in the per-message
-//     effort marker, which upstream also copies to the top-level effort; without per-message
-//     effort it goes top-level only (patch 54's fallback);
+//     main-session request reports to meow-route.js (mainRouteRequest) the level the user's
+//     setting resolves to for it (the baseline), whether it can carry the per-message marker and
+//     how it would resolve another level (patch 54's helpers), and takes the routed level as its
+//     own turn effort, so patch 54 states it in the per-message effort marker, which upstream
+//     also copies to the top-level effort. Once its body is built it reports the level it went
+//     out at, its last marker's or else its top-level effort: Route, the footer, the spinner and
+//     the log go by that level, not by the one asked for;
 //   - the reset (TurnController.run, after the turn is admitted, before anything runs): a main
 //     turn whose new messages hold the user's own message (upstream's isHumanUserMessage, the
 //     test its prompt boundaries use) clears the routed level. Input the user typed while a turn
@@ -21,8 +24,8 @@
 //     session's), from meow-route.js routeTurnNote. It joins the turn's new messages, so it is
 //     stored with the turn and the history stays append-only. Without it the model can't see its
 //     level and is never asked to choose one;
-//   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while a
-//     routed level is in force the notice reads `◐ medium → ● high (routed)`. Upstream builds the
+//   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while the
+//     main session's last request ran at a routed level the notice reads `◐ medium → ● high (routed)`. Upstream builds the
 //     label twice, plain and with its waits-for-the-next-message flag (computed on its own line
 //     between the two), and shows the second, from the notice's effect and from the effect that
 //     re-posts it while the flag holds; the routed level comes from a store hook and is folded
@@ -41,6 +44,7 @@
 // Every upstream local the inserted code uses is captured from its function's own text;
 // module-level names are checked to be bound at module level.
 import { fileWith, specifier, ensureImport, functionContaining, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
+import { effortSlice, runEffortSlice, standIns } from "./54-fork-effort.js";
 
 const MARK = "// meowcode: self-routing";
 
@@ -146,7 +150,7 @@ ${m}`);
     const [, ci, msg, level, , prefix, , , shown] = call;
     const notice = NOTICE_RE(shown, msg).exec(text.slice(call.index, call.index + NOTICE_SPAN));
     if (!notice) throw new AnchorMissing(`${file}: the effort notice's notification (text: ${shown} ?? ${msg}, timeoutMs: 1e4)`);
-    text = text.replace(call[0], () => `${call[0]}${ci}${MARK}: the routed level beside the user's while it is in force, folded into the text the
+    text = text.replace(call[0], () => `${call[0]}${ci}${MARK}: the routed level beside the user's while requests run at it, folded into the text the
 ${ci}// notice's memo guard compares, so a route and its end both redraw the notice, and into the text it shows
 ${ci}let meowRoutedEffort = useSyncExternalStore(subscribeRoutedEffort, routedEffort);
 ${ci}${msg} = routedEffortLabel(${msg}, ${level}, meowRoutedEffort, ${prefix}, ${iconFn});
@@ -160,17 +164,57 @@ ${ci}${shown} = routedEffortLabel(${shown}, ${level}, meowRoutedEffort, ${prefix
 
 // ---- the engine -------------------------------------------------------------------------------
 const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
-const engineImport = (file) => `import { mainTurnEffort } from "${specifier(file, "meow-route.js")}";`;
+const engineImport = (file) => `import { mainRouteRequest } from "${specifier(file, "meow-route.js")}";`;
 // patch 54's own turn effort, and the foreground main-session test, in the request builder
 const OWN_RE = /^( *)let meowOwnEffort = (\w+) === undefined \? undefined : ownTurnEffort\((\w+)\.agentId\);/m;
-const OWN_MARK = "// meowcode: an agent's own turn effort";
 const FG_RE = (options) => new RegExp(`^ *let (\\w+) = \\w+\\(${escapeRe(options)}\\.agentContext\\) && \\(${escapeRe(options)}\\.querySource\\.startsWith\\("repl_main_thread"\\) \\|\\| ${escapeRe(options)}\\.querySource === "sdk"\\);\\n`, "m");
+// where the request body is built: its top-level effort is read (and kept for the refusal
+// fallback), then the last marker's effort (`let last = lastMarker(messages); hint = last.effort ?? null;`)
+const SENT_RE = /^( *)let (\w+) = \w+\.output_config\?\.effort;\n\1(\w+) = typeof \2 === "string" && isEffortLevel\(\2\) \? \2 : undefined;\n\1let (\w+) = \w+\(\w+\);\n\1(\w+) = \4\.effort \?\? null;\n/m;
+const HELPERS = ["let meowCeiling = () => ", "let meowResolveOwn = (meowTurnEffort) => ", "let meowLevelOf = (meowResolved) => ", "let meowPerMessage = () => "];
 
 function enclosing(text, at, file, what) {
   const start = Math.max(...["\nasync function ", "\nfunction ", "\nasync function* ", "\nfunction* "].map((s) => text.lastIndexOf(s, at))) + 1;
   const end = text.indexOf("\n}\n", at);
   if (start <= 0 || end < 0 || at < 0) throw new AnchorMissing(`${file}: the function around ${what}`);
   return [start, end + 3];
+}
+
+// What the request does with a route, run (patch 54's slice, with stand-ins for upstream's effort
+// functions): a foreground main-session request reports the user's level and its own resolution
+// of another level, and applies the routed level as its turn effort; an agent's request leaves
+// the route alone.
+function checkRoutedSlice(etext, engine) {
+  const slice = effortSlice(etext, engine);
+  const n = slice.names;
+  const isMain = new RegExp(`^ *let \\w+ = (\\w+)\\(${escapeRe(n.options)}\\.agentContext\\) && \\(${escapeRe(n.options)}\\.querySource\\.startsWith\\("repl_main_thread"\\)`, "m").exec(slice.code);
+  if (!isMain) throw new AnchorMissing(`${engine}: the foreground main-session test in the request's effort code`);
+  const BETA = { header: "per-message-effort" };
+  const run = ({ main = true, routedTo, thinking = { type: "adaptive" }, hook }) => {
+    const calls = [];
+    const r = runEffortSlice(slice, standIns({
+      [n.options]: { effortValue: "high", hookEffortValue: hook, agentId: main ? undefined : "a1", querySource: main ? "repl_main_thread" : "agent:custom", agentContext: { agentType: main ? "main" : "subagent" } },
+      [isMain[1]]: (c) => c.agentType === "main",
+      [n.thinking]: thinking, [n.betas]: [BETA], [n.beta]: BETA, [n.model]: "m", [n.bodyModel]: "m",
+      [n.wrap]: (f) => f(), [n.cap]: (level) => level,
+      resolveEffortLevel: (m, value, o = {}) => o.hookEffortValue ?? o.turnEffort ?? value,
+      supportsEffort: () => true, normalizeEffortLevel: (l) => l, supportsPerTurnEffort: () => true, resolveModelIdentity: (m) => m,
+      ownTurnEffort: () => undefined,
+      mainRouteRequest: (req) => (calls.push(req), { effort: routedTo }),
+    }));
+    return { ...r, calls };
+  };
+  const fail = (what, got) => { throw new AnchorMissing(`${engine}: the routed effort, run: ${what} (got ${JSON.stringify(got)})`); };
+  const routed = run({ routedTo: "low" });
+  if (routed.calls.length !== 1 || routed.calls[0].baseline !== "high" || routed.calls[0].perMessage !== true) fail("a main request reports the user's level and its marker", routed.calls);
+  if (routed.calls[0].levelFor("medium") !== "medium") fail("levelFor resolves another level as the request resolves its own", routed.calls[0].levelFor("medium"));
+  if (routed.perTurn !== "low" || routed.resolved !== "high") fail("the routed level is the main request's turn effort", routed);
+  const hooked = run({ routedTo: undefined, hook: "xhigh" });
+  if (hooked.calls[0].levelFor("low") !== "xhigh") fail("a hook's effort ranks above a routed level", hooked.calls[0].levelFor("low"));
+  const agent = run({ main: false, routedTo: "low" });
+  if (agent.calls.length !== 0 || agent.perTurn !== "high") fail("an agent's request leaves the route alone", agent);
+  const off = run({ routedTo: undefined, thinking: { type: "disabled", mechanical: true } });
+  if (off.calls[0]?.baseline !== undefined || off.calls[0].levelFor("low") !== undefined) fail("with thinking off there is no level to route", off.calls[0]);
 }
 
 function patchEngine(tree) {
@@ -182,13 +226,27 @@ function patchEngine(tree) {
     const own = OWN_RE.exec(body);
     const [, i, perTurn, options] = own;
     const fg = FG_RE(options).exec(body);
-    const comment = body.lastIndexOf(`${i}${OWN_MARK}`, own.index);
     if (!fg || fg.index > own.index) throw new AnchorMissing(`${file}: the foreground main-session test (agentContext && querySource "repl_main_thread" | "sdk") before the own turn effort`);
-    if (comment < 0 || !new RegExp(`^ *let ${escapeRe(perTurn)} = `, "m").test(body.slice(0, comment))) throw new AnchorMissing(`${file}: patch 54's block does not follow the per-turn effort`);
-    body = body.slice(0, comment) + `${i}${MARK} (meow-route.js): the main session's routed effort is its own turn effort, below; the
-${i}// level the user's setting resolves to is noted as the baseline
-${i}let meowRoutedEffort = ${fg[1]} ? mainTurnEffort(${perTurn}) : undefined;
-` + body.slice(comment).replace(own[0], () => `${own[0].slice(0, -1)} ?? meowRoutedEffort;`);
+    for (const h of HELPERS) if (body.lastIndexOf(`${i}${h}`, own.index) < 0) throw new AnchorMissing(`${file}: patch 54's ${h.trim()} before the own turn effort`);
+    if (!new RegExp(`^ *let ${escapeRe(perTurn)} = `, "m").test(body.slice(0, own.index))) throw new AnchorMissing(`${file}: patch 54's block does not follow the per-turn effort`);
+    const sent = SENT_RE.exec(body);
+    if (!sent || sent.index < own.index) throw new AnchorMissing(`${file}: where the request body's effort is read (let effort = body.output_config?.effort; ... hint = last.effort ?? null;)`);
+    const [sentLine, si, , refused, , hint] = sent;
+    body = body.replace(sentLine, () => `${sentLine}${si}${MARK}: the level this request goes out at, its last marker's, else its top-level effort
+${si}meowRoute?.ran(${hint} ?? ${refused});
+`);
+    body = body.replace(own[0], () => `${i}${MARK} (meow-route.js): the main session's request reports the level the user's setting
+${i}// resolves to (its per-turn effort before any route), whether it can carry the marker and how
+${i}// it would resolve another level; a routed level it may apply is its own turn effort, below
+${i}let meowRoute = ${fg[1]} ? mainRouteRequest({
+${i}  model: ${options}.model,
+${i}  baseline: ${perTurn},
+${i}  perMessage: meowPerMessage(),
+${i}  levelFor: (meowLevel) => ${perTurn} === undefined ? undefined : meowLevelOf(meowResolveOwn(meowLevel)),
+${i}  ceiling: meowCeiling()
+${i}}) : undefined;
+${i}let meowRoutedEffort = meowRoute?.effort;
+${own[0].slice(0, -1)} ?? meowRoutedEffort;`);
     tree.write(file, text.slice(0, a) + body + text.slice(b));
   }
   ensureImport(tree, file, engineImport(file));
@@ -285,10 +343,15 @@ export default {
     const engine = engineFile(tree);
     const etext = tree.read(engine);
     if (!etext.includes(engineImport(engine))) throw new AnchorMissing(`${engine}: missing ${engineImport(engine)}`);
-    if (!moduleBound(etext, "mainTurnEffort")) throw new AnchorMissing(`${engine}: mainTurnEffort is not bound at module level`);
-    const routedAt = etext.search(/^ *let meowRoutedEffort = \w+ \? mainTurnEffort\(\w+\) : undefined;$/m);
+    if (!moduleBound(etext, "mainRouteRequest")) throw new AnchorMissing(`${engine}: mainRouteRequest is not bound at module level`);
+    const routeAt = etext.search(/^ *let meowRoute = \w+ \? mainRouteRequest\(\{\n/m);
+    const routedAt = etext.search(/^ *let meowRoutedEffort = meowRoute\?\.effort;$/m);
     const ownAt = etext.search(/^ *let meowOwnEffort = \w+ === undefined \? undefined : ownTurnEffort\(\w+\.agentId\) \?\? meowRoutedEffort;$/m);
-    if (routedAt < 0 || ownAt < 0 || routedAt > ownAt) throw new AnchorMissing(`${engine}: the main session's routed effort is not its own turn effort`);
+    if (routeAt < 0 || routedAt < routeAt || ownAt < routedAt) throw new AnchorMissing(`${engine}: the main session's routed effort is not its own turn effort`);
+    const [ea, eb] = enclosing(etext, routeAt, engine, "the routed effort");
+    const ranAt = etext.slice(ea, eb).search(/^ *meowRoute\?\.ran\(\w+ \?\? \w+\);$/m);
+    if (ranAt < 0 || ea + ranAt < routeAt) throw new AnchorMissing(`${engine}: the request does not report the level it went out at`);
+    checkRoutedSlice(etext, engine);
 
     const sp = await functionContaining(tree, SPINNER_NEEDLE);
     const stext = tree.read(sp.file);

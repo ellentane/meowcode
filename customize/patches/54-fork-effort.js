@@ -151,19 +151,24 @@ function patchEngine(tree) {
     if (!beta) throw new AnchorMissing(`${file}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
     const perMessageBeta = beta[2];
     const block = `${i}${MARK_REQ} (meow-turn-effort.js): it goes in the per-message marker (upstream copies the
-${i}// last marker's level top-level as well); without per-message effort it goes top-level only
+${i}// last marker's level top-level as well); without per-message effort it goes top-level only.
+${i}// The helpers resolve another turn effort the way this request resolves its own (patch 62 uses
+${i}// them for the main session's routed level): hook effort and CLAUDE_CODE_EFFORT_LEVEL rank above
+${i}// a turn effort, and the model's ceiling caps it.
+${i}let meowCeiling = () => ${ceiling};
+${i}let meowResolveOwn = (meowTurnEffort) => ${cap}(${wrap}(() => resolveEffortLevel(${model}, ${options}.effortValue, {
+${i}  turnEffort: meowTurnEffort,
+${i}  hookEffortValue: ${options}.hookEffortValue,
+${i}  carriedEffort: ${carried}
+${i}})), meowCeiling());
+${i}let meowLevelOf = (meowResolved) => ${wrap}(() => supportsEffort(${model}) && meowResolved !== undefined ? normalizeEffortLevel(meowResolved) : undefined);
+${i}let meowPerMessage = () => ${betas}.includes(${perMessageBeta}) && ${perTurnTakes(tree).call(bodyModel)};
 ${i}let meowOwnEffort = ${perTurn} === undefined ? undefined : ownTurnEffort(${options}.agentId);
-${i}let meowOwnResolved;
-${i}let meowOwnLevel;
 ${i}if (meowOwnEffort !== undefined) {
-${i}  meowOwnResolved = ${cap}(${wrap}(() => resolveEffortLevel(${model}, ${options}.effortValue, {
-${i}    turnEffort: meowOwnEffort,
-${i}    hookEffortValue: ${options}.hookEffortValue,
-${i}    carriedEffort: ${carried}
-${i}  })), ${ceiling});
-${i}  meowOwnLevel = ${wrap}(() => supportsEffort(${model}) && meowOwnResolved !== undefined ? normalizeEffortLevel(meowOwnResolved) : undefined);
+${i}  let meowOwnResolved = meowResolveOwn(meowOwnEffort);
+${i}  let meowOwnLevel = meowLevelOf(meowOwnResolved);
 ${i}  if (meowOwnLevel !== undefined && meowOwnLevel !== ${perTurn}) {
-${i}    if (${betas}.includes(${perMessageBeta}) && ${perTurnTakes(tree).call(bodyModel)}) {
+${i}    if (meowPerMessage()) {
 ${i}      ${perTurn} = meowOwnLevel;
 ${i}    } else {
 ${i}      ${resolvedEffort} = meowOwnResolved;
@@ -273,7 +278,7 @@ export default {
     for (const name of TOOL_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the fork effort uses it`);
     const engine = engineFile(tree);
     const etext = tree.read(engine);
-    for (const s of [engineImport(engine), MARK_REQ, "ownTurnEffort("]) {
+    for (const s of [engineImport(engine), MARK_REQ, "ownTurnEffort(", "let meowCeiling = () => ", "let meowResolveOwn = (meowTurnEffort) => ", "let meowLevelOf = (meowResolved) => "]) {
       if (!etext.includes(s)) throw new AnchorMissing(`${engine}: missing ${s}`);
     }
     // the own effort is set after the per-turn effort and before the request is normalized with it
@@ -297,7 +302,7 @@ export default {
     for (const name of [...ENGINE_NAMES, beta[2]]) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);
     // the marker test is called the way the tree defines it
     const takes = perTurnTakes(tree);
-    const call = new RegExp(`\\.includes\\(\\w+\\) && ${escapeRe(takes.call("@@")).replaceAll("@@", "(\\w+)")}\\) \\{`).exec(etext.slice(at));
+    const call = new RegExp(`let meowPerMessage = \\(\\) => \\w+\\.includes\\(\\w+\\) && ${escapeRe(takes.call("@@")).replaceAll("@@", "(\\w+)")};\\n`).exec(etext.slice(at));
     if (!call) throw new AnchorMissing(`${engine}: the own turn effort does not call supportsPerTurnEffort ${takes.object ? "with { model, canonical }" : "with the model and its canonical id"}, as the tree defines it`);
   },
 };

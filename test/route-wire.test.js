@@ -45,7 +45,7 @@ async function setup() {
       get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : eng.get(k)),
       set: (t, k, v) => ((t[k] = v), true),
     });
-    const r = runEffortSlice(slice, scope);
+    const r = runEffortSlice(slice, scope, ["meowRoute"]);
     // the conversation so far: the user's turn at the user's level, then a tool round trip
     const user = { type: "user", message: { role: "user", content: "Fix the bug." } };
     const asst = { type: "assistant", perTurnEffort: "high", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Route", input: {} }] } };
@@ -57,6 +57,8 @@ async function setup() {
     const outputConfig = {};
     applyEffortParam(sent, outputConfig, {}, [], model);
     const markers = messages.filter((m) => m.type === "api_system" && m.outputConfig?.effort).map((m) => m.outputConfig.effort);
+    // patch 62, once the body is built: the level the request went out at, its last marker's, else its top-level effort
+    r.meowRoute?.ran(markers.at(-1) ?? outputConfig.effort);
     return { ...r, markers, topLevel: outputConfig.effort };
   }
   return { request, route, own };
@@ -69,12 +71,15 @@ suite("a routed request on the wire", () => {
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     route.routeEvent({ type: "user_turn" });
     try {
-      route.routeEvent({ type: "route", effort: "low", baseline: "high" });
+      request();
+      await route.RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+      expect(route.routedEffort()).toBeNull(); // not shown before a request has run at it
       const r = request();
       expect(r.markers.at(-1)).toBe("low");
       // upstream copies the last marker's level top-level (since 2.1.312): the user's level is not what is sent
       expect(r.topLevel).toBe("low");
       expect(r.resolved).toBe("high");
+      expect(route.routedEffort()).toBe("low");
     } finally {
       route.routeEvent({ type: "user_turn" });
       if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
