@@ -1,9 +1,11 @@
-// The effort router's digest, in one pure file (no imports): a compact text of the current step
-// for the router model to read. It is cut, never summarized: the user's request, where the turn
-// stands, the main model's last message and tool calls, the ends of each tool result, and the
-// last few decisions. It never carries the system prompt, CLAUDE.md, memory or file contents in
-// bulk, only the first and last lines of each result, and it goes to the router model only,
-// never to disk.
+// The effort router's digest, in one pure file (its only import is the router's pure tool
+// categories): a compact text of the current step for the router model to read. It is cut,
+// never summarized: the user's request, where the turn stands, the main model's last message and
+// tool calls, the ends of each tool result, and the last few decisions. It never carries the
+// system prompt, CLAUDE.md, memory or file contents in bulk, only the first and last lines of
+// each result, and it goes to the router model only, never to disk.
+
+import { toolCategory } from "./meow-router.js";
 
 export const DIGEST_LIMITS = {
   request: 1500,
@@ -98,21 +100,28 @@ function lastCount(text, re) {
   return n;
 }
 
-// What a tool result says, for the router: whether it failed (an error flag or a non-zero exit
-// code), the exit code from the "Exit code N" line upstream puts first in a failed command's
-// result (a later line saying so is the command's own output), the first and last lines, and
-// test counts when the output reports them (bun's "N pass", pytest's "N passed", jest's "Tests:
-// N failed, M passed"). The head and tail never overlap; each line is cut to the argument width.
-export function describeToolResult({ content, is_error } = {}) {
+// What a tool result says, for the router and for the session runtime, which counts failed steps
+// from it: whether it failed, the exit code, the first and last lines, and test counts. The exit
+// code and the test counts are read for a shell tool only (toolCategory's `shell`); another
+// tool's text that mentions failures or reads like an exit code (a file, a page) is its content.
+// The exit code comes from the "Exit code N" line upstream puts first in a failed command's
+// result (a later line saying so is the command's own output); test counts when the output
+// reports them (bun's "N pass", pytest's "N passed", jest's "Tests: N failed, M passed"). A
+// result failed when its is_error says so; the exit code decides only when it carries none, since
+// it can misread a command's output. The head and tail never overlap; each line is cut to the
+// argument width.
+export function describeToolResult({ name, content, is_error } = {}) {
   const text = resultText(content).trimEnd();
-  const exit = /^\s*Exit code (-?\d+)/.exec(text);
+  const shell = toolCategory([str(name)]) === "shell";
+  const exit = shell ? /^\s*Exit code (-?\d+)/.exec(text) : null;
   const exitCode = exit ? Number(exit[1]) : null;
-  const pass = lastCount(text, /(\d+)\s+pass(?:ed)?\b/gi);
-  const fail = lastCount(text, /(\d+)\s+fail(?:ed)?\b/gi);
+  const pass = shell ? lastCount(text, /(\d+)\s+pass(?:ed)?\b/gi) : null;
+  const fail = shell ? lastCount(text, /(\d+)\s+fail(?:ed)?\b/gi) : null;
+  const errored = typeof is_error === "boolean" ? is_error : exitCode !== null && exitCode !== 0;
   const lines = text ? text.split("\n") : [];
   const n = L.resultLines;
   return {
-    ok: !is_error && (exitCode === null || exitCode === 0),
+    ok: !errored,
     exitCode,
     head: lines.slice(0, n).map((l) => clip(l)),
     tail: lines.slice(Math.max(n, lines.length - n)).map((l) => clip(l)),

@@ -103,33 +103,58 @@ describe("meow-router-digest", () => {
   });
 
   test("reads exit codes and test counts", () => {
-    const failing = describeToolResult({ content: "Exit code 1\n 12 pass\n 2 fail\nRan 14 tests", is_error: true });
+    const failing = describeToolResult({ name: "Bash", content: "Exit code 1\n 12 pass\n 2 fail\nRan 14 tests", is_error: true });
     expect(failing.ok).toBe(false);
     expect(failing.exitCode).toBe(1);
     expect(failing.tests).toEqual({ pass: 12, fail: 2 });
 
     // the exit code is read from the first line only, where upstream writes it for a failed
     // command; a later line that says "Exit code" is the command's own output
-    const nonZero = describeToolResult({ content: "Exit code 2\nsome output" });
+    const nonZero = describeToolResult({ name: "Bash", content: "Exit code 2\nsome output" });
     expect(nonZero.ok).toBe(false);
     expect(nonZero.exitCode).toBe(2);
-    const printed = describeToolResult({ content: "some output\nExit code 2", is_error: false });
+    const printed = describeToolResult({ name: "Bash", content: "some output\nExit code 2", is_error: false });
     expect(printed.ok).toBe(true);
     expect(printed.exitCode).toBe(null);
 
-    const jest = describeToolResult({ content: [{ type: "text", text: "Tests: 1 failed, 9 passed, 10 total" }] });
+    const jest = describeToolResult({ name: "PowerShell", content: [{ type: "text", text: "Tests: 1 failed, 9 passed, 10 total" }] });
     expect(jest.ok).toBe(true);
     expect(jest.exitCode).toBe(null);
     expect(jest.tests).toEqual({ pass: 9, fail: 1 });
 
-    expect(describeToolResult({ content: "===== 5 passed in 0.3s =====" }).tests).toEqual({ pass: 5, fail: 0 });
-    expect(describeToolResult({ content: "Exit code 0\nall good" }).ok).toBe(true);
-    expect(describeToolResult({ content: "plain output" }).tests).toBe(null);
+    expect(describeToolResult({ name: "Bash", content: "===== 5 passed in 0.3s =====" }).tests).toEqual({ pass: 5, fail: 0 });
+    expect(describeToolResult({ name: "Bash", content: "Exit code 0\nall good" }).ok).toBe(true);
+    expect(describeToolResult({ name: "Bash", content: "plain output" }).tests).toBe(null);
 
     const lines = describeToolResult({ content: "1\n2\n3\n4\n5\n6\n7\n8" });
     expect(lines.head).toEqual(["1", "2", "3"]);
     expect(lines.tail).toEqual(["6", "7", "8"]);
     expect(describeToolResult({ content: "1\n2\n3\n4" })).toMatchObject({ head: ["1", "2", "3"], tail: ["4"] });
+  });
+
+  test("reads exit codes and test counts from shell tools only, as the runtime does", () => {
+    // another tool's text that mentions failures or reads like an exit code (a file, a page) is
+    // its content, not an outcome
+    const notes = describeToolResult({ name: "Read", content: "summary: 3 failed attempts, 2 passed reviews", is_error: false });
+    expect(notes).toMatchObject({ ok: true, exitCode: null, tests: null });
+    const log = describeToolResult({ name: "Read", content: "Exit code 1\nfrom an old log" });
+    expect(log).toMatchObject({ ok: true, exitCode: null });
+    expect(describeToolResult({ content: "Exit code 1\n3 failed" })).toMatchObject({ ok: true, exitCode: null, tests: null });
+    // an error flag is an error for any tool
+    expect(describeToolResult({ name: "Edit", content: "Exit code 1\nold_string not found", is_error: true })).toMatchObject({ ok: false, exitCode: null });
+    // a shell tool's is_error, when set, says whether it failed; the exit code is read without one
+    expect(describeToolResult({ name: "Bash", content: "Exit code 2\nwarning", is_error: false })).toMatchObject({ ok: true, exitCode: 2 });
+
+    const { assistant, results } = stepInputs(
+      assistantMessage("Checking the notes.", [
+        { name: "Read", input: { file_path: "/repo/notes.md" } },
+        { name: "Bash", input: { command: "bun test" } },
+      ]),
+      toolResults([{ content: "Exit code 1\n4 failed attempts", is_error: false }, { content: "12 pass\n2 fail" }]),
+    );
+    const digest = buildDigest({ ...base, assistant, results });
+    expect(digest).toContain("[1] Read: ok\n");
+    expect(digest).toContain("[2] Bash: ok, tests 12 pass 2 fail");
   });
 
   test("puts the sections in order and fences tool output as data", () => {
