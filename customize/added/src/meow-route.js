@@ -438,9 +438,27 @@ export const mainLoopTotals = () => ({ ...mainLoop });
 // a turn's own usage is the totals' growth over it (a ledger cleared meanwhile gives 0)
 const gain = (a, b) => Math.max(0, (Number(b) || 0) - (Number(a) || 0));
 
-// The spec's fields, in this order, then the Route calls that changed nothing (`noops`). `routes`
-// are [{effort, reason}] as the turn made them.
-export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, routes, noops = 0, start, end }) {
+// How many of a turn's requests went out at each level ({ high: 3, low: 1 }), and the model most
+// of them went to (the first of those tied). Requests that carried no effort aren't counted.
+export function requestLevels(requests = []) {
+  const out = {};
+  for (const r of requests) if (typeof r?.ran === "string" && r.ran) out[r.ran] = (out[r.ran] ?? 0) + 1;
+  return out;
+}
+export function turnModel(requests = []) {
+  const n = new Map();
+  for (const r of requests) if (typeof r?.model === "string" && r.model) n.set(r.model, (n.get(r.model) ?? 0) + 1);
+  let best = null;
+  for (const [m, k] of n) if (best === null || k > n.get(best)) best = m;
+  return best;
+}
+
+// The spec's fields, in this order, then the Route calls that changed nothing (`noops`), the main
+// model the turn's requests went to, a level carried over from an earlier turn (`carried`: the
+// turn started with a route in force, not with the user's message: a task notification, a cron
+// or a teammate's message) and how many requests ran at each level. `routes` are [{effort,
+// reason}] as the turn made them, its own only.
+export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, routes, noops = 0, start, end, model = null, carried = null, requests = {} }) {
   return {
     time: new Date(startedAt).toISOString(),
     sessionId: sessionId ?? null,
@@ -454,28 +472,35 @@ export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, route
     costUsd: Math.round(gain(start.costUsd, end.costUsd) * 1e8) / 1e8,
     elapsedMs: Math.max(0, endedAt - startedAt),
     noopRoutes: Number.isInteger(noops) && noops > 0 ? noops : 0,
+    model: typeof model === "string" && model ? model : null,
+    carriedEffort: typeof carried === "string" && carried ? carried : null,
+    requestEfforts: requests && typeof requests === "object" ? { ...requests } : {},
   };
 }
 
 // The main session's turn starts (after a new user turn has cleared the routed level). A level
-// still in force (the turn did not start with the user's message) is this turn's first route.
-export function beginRouteTurn() {
+// still in force (the turn did not start with the user's message) is carried over: logged as
+// such, not as a route of this turn's. Whether the experiment was on is read here, as the turn
+// starts: a turn that started with it on is logged even if it is turned off before the end, and
+// one that started with it off is not.
+export function beginRouteTurn(s = settings()) {
   try {
-    turn = { startedAt: Date.now(), start: mainLoopTotals(), routes: routed ? [{ effort: routed, reason: CARRIED }] : [], noops: 0, requests: [] };
+    turn = { startedAt: Date.now(), start: mainLoopTotals(), on: s?.selfRouting === true, carried: routed, routes: [], noops: 0, requests: [] };
   } catch {
     turn = null;
   }
 }
 
-// The turn ended: while the experiment is on, every turn that made a request is logged, routed
-// or not (the unrouted ones are the baseline).
+// The turn ended: every turn that started while the experiment was on and made a request is
+// logged, routed or not (the unrouted ones are the baseline).
 export function endRouteTurn() {
   const t = turn;
   turn = null;
   if (!t) return;
   try {
-    if (!settings().selfRouting) return;
-    const entry = turnEntry({ startedAt: t.startedAt, endedAt: Date.now(), sessionId: currentSessionId(), baselineEffort: last?.baseline ?? null, routes: t.routes, noops: t.noops, start: t.start, end: mainLoopTotals() });
+    if (!t.on) return;
+    const baselineEffort = t.requests.findLast((r) => r.baseline !== null)?.baseline ?? null;
+    const entry = turnEntry({ startedAt: t.startedAt, endedAt: Date.now(), sessionId: currentSessionId(), baselineEffort, routes: t.routes, noops: t.noops, start: t.start, end: mainLoopTotals(), model: turnModel(t.requests), carried: t.carried, requests: requestLevels(t.requests) });
     if (entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens === 0) return;
     logTurn(entry);
   } catch {}

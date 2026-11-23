@@ -1,10 +1,12 @@
 // The self-routing experiment's turn log and /route stats (spec §7; customize/added/src/
 // meow-route.js, commands/route-command.js):
 //   - TurnController.run (main-session.js): a main turn snapshots the cost tracker's session
-//     totals as it starts (after patch 62's reset, so a level still in force is a carried-over
-//     route) and, once it is done (where upstream marks the turn done), logs its line: while
-//     subagentSelfRouting is on, every turn that made a request appends one JSON line to
-//     meowcode/route-log.jsonl in the config directory, routed or not (unrouted turns are the baseline). The
+//     totals and the setting as it starts (after patch 62's reset, so a level still in force is
+//     carried over from an earlier turn, logged apart from the turn's own routes) and, once it is
+//     done (where upstream marks the turn done), logs its line: every turn that started while
+//     subagentSelfRouting was on and made a request appends one JSON line to
+//     meowcode/route-log.jsonl in the config directory, routed or not (unrouted turns are the
+//     baseline), with the model and the level each of its requests ran at (patch 62). The
 //     line's usage and cost are the growth over the turn of the main loop's own totals: where
 //     upstream logs a request's success (logApiSuccess) and counts it as the main loop's
 //     (isTrackedMainThreadSource, the same test its session usage totals use), the request's

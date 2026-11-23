@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, turnLevel, routeCall: routeWith, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, turnLevel, routeCall: routeWith, beginRouteTurn, endRouteTurn, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 // a main-session request as the request builder reports one: the user's setting resolves to
@@ -482,8 +482,8 @@ suite("turnEntry: a turn's line from the cost tracker's totals at its start and 
   const end = { costUsd: 1.75, inputTokens: 130, outputTokens: 90, cacheReadTokens: 3000, cacheWriteTokens: 260 };
   test("the spec's fields, in order, with the turn's own usage", () => {
     const e = turnEntry({ startedAt: Date.parse("2026-10-21T10:00:00.000Z"), endedAt: Date.parse("2026-10-21T10:00:12.500Z"), sessionId: "s1", baselineEffort: "medium", routes: [{ effort: "high", reason: "hard" }], start, end });
-    expect(Object.keys(e)).toEqual(["time", "sessionId", "baselineEffort", "routedEfforts", "reasons", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd", "elapsedMs", "noopRoutes"]);
-    expect(e).toEqual({ time: "2026-10-21T10:00:00.000Z", sessionId: "s1", baselineEffort: "medium", routedEfforts: ["high"], reasons: ["hard"], inputTokens: 30, outputTokens: 40, cacheReadTokens: 2000, cacheWriteTokens: 60, costUsd: 0.25, elapsedMs: 12500, noopRoutes: 0 });
+    expect(Object.keys(e)).toEqual(["time", "sessionId", "baselineEffort", "routedEfforts", "reasons", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd", "elapsedMs", "noopRoutes", "model", "carriedEffort", "requestEfforts"]);
+    expect(e).toEqual({ time: "2026-10-21T10:00:00.000Z", sessionId: "s1", baselineEffort: "medium", routedEfforts: ["high"], reasons: ["hard"], inputTokens: 30, outputTokens: 40, cacheReadTokens: 2000, cacheWriteTokens: 60, costUsd: 0.25, elapsedMs: 12500, noopRoutes: 0, model: null, carriedEffort: null, requestEfforts: {} });
   });
   test("calls that changed nothing are counted at the end", () => {
     const e = turnEntry({ startedAt: 0, endedAt: 1, sessionId: "s1", baselineEffort: "high", routes: [], noops: 2, start, end });
@@ -495,6 +495,49 @@ suite("turnEntry: a turn's line from the cost tracker's totals at its start and 
     expect([e.inputTokens, e.outputTokens, e.cacheReadTokens, e.cacheWriteTokens, e.costUsd]).toEqual([0, 0, 0, 0, 0]);
     expect(e.routedEfforts).toEqual([]);
     expect(e.baselineEffort).toBeNull();
+  });
+});
+
+suite("a turn's line from the turn as it ran", () => {
+  test("its model, its requests' levels, a carried level apart from its routes, logged by the setting as the turn started", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "route-log-"));
+    const before = process.env.HOME, beforeConfig = process.env.CLAUDE_CONFIG_DIR, beforeEnv = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    process.env.HOME = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 };
+    try {
+      routeEvent({ type: "user_turn" });
+      // a turn the user started: routes down for the line count, back up for the fix
+      beginRouteTurn({ selfRouting: true });
+      request("high").ran("high");
+      recordMainLoopUsage(usage, 0.01);
+      await RouteTool.create({}).call({ effort: "low", reason: "a line count" });
+      for (let i = 0; i < 3; i++) request("high").ran("low");
+      endRouteTurn();
+      let line = readRouteLog().at(-1);
+      expect(line).toMatchObject({ model: "claude-opus-5-5", baselineEffort: "high", carriedEffort: null, routedEfforts: ["low"], reasons: ["a line count"], requestEfforts: { high: 1, low: 3 } });
+      // the next turn starts with the route still in force (a task notification, not the user)
+      beginRouteTurn({ selfRouting: true });
+      request("high").ran("low");
+      recordMainLoopUsage(usage, 0.01);
+      endRouteTurn();
+      line = readRouteLog().at(-1);
+      expect(line).toMatchObject({ carriedEffort: "low", routedEfforts: [], reasons: [], requestEfforts: { low: 1 } });
+      // a turn that started with the experiment off is not logged
+      const n = readRouteLog().length;
+      beginRouteTurn({ selfRouting: false });
+      request("high").ran("low");
+      recordMainLoopUsage(usage, 0.01);
+      endRouteTurn();
+      expect(readRouteLog().length).toBe(n);
+    } finally {
+      routeEvent({ type: "user_turn" });
+      process.env.HOME = before;
+      if (beforeConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = beforeConfig;
+      if (beforeEnv !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = beforeEnv;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 
