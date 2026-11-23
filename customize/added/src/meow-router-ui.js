@@ -122,10 +122,19 @@ const textOf = (m) =>
 
 // The turn's last reply, from the transcript as the turn ends: the text of the last assistant
 // response that has any (upstream stores one message per content block, so the blocks of that
-// response, by its message id, are joined). An API error is not a reply. Null when there is none.
-export function lastReplyText(messages) {
+// response, by its message id, are joined). An API error is not a reply. With `since`, the uuid of
+// the turn's first new message, only the turn's own messages count, from that message on: a turn
+// that ends without a reply of its own has none, and an earlier turn's never stands in for it;
+// when that message isn't in the transcript (or `since` is null), there is none either. Null when
+// there is none.
+export function lastReplyText(messages, since) {
   try {
     if (!Array.isArray(messages)) return null;
+    if (since !== undefined) {
+      const from = typeof since === "string" ? messages.findLastIndex((m) => m?.uuid === since) : -1;
+      if (from < 0) return null;
+      messages = messages.slice(from);
+    }
     const isReply = (m) => m?.type === "assistant" && !m.isApiErrorMessage;
     let at = -1;
     for (let i = messages.length - 1; i >= 0; i--) {

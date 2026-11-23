@@ -838,7 +838,7 @@ const ENDED_RE = (isMain) => new RegExp(`if \\(${escapeRe(isMain)} && (\\w+)\\.g
 // the turn's end: the transcript's footer links are scanned from its snapshot, then `if
 // (didStartTurn) { markTurnDone(); }`, then the detached-turn test, and the guard is released
 // (once applied, this patch's end block sits between the two)
-const DONE_RE = /^( *)[\w$]+\((\w+)\.getSnapshot\(\), \w+\);\n\1if \((\w+)\) \{\n\1  (\w+)\(\);\n\1\}\n(?=(?:\1[^\n]*\n){0,8}?\1let (\w+) = [^\n]*;\n(?:[^\n]*\n){0,12}? *let \w+ = \5 \|\| this\.guard\.end\()/m;
+const DONE_RE = /^( *)[\w$]+\((\w+)\.getSnapshot\(\), \w+\);\n\1if \((\w+)\) \{\n\1  (\w+)\(\);\n\1\}\n(?=(?:\1[^\n]*\n){0,16}?\1let (\w+) = [^\n]*;\n(?:[^\n]*\n){0,12}? *let \w+ = \5 \|\| this\.guard\.end\()/m;
 const TURN_MARK = `${MARK} (meow-router-session.js): every main turn of an interactive session`;
 const TURN_DECL = `${MARK} (meow-router-session.js): the router's turn this run starts (its token)`;
 // where the run hands the turn on: `turnOutcome = await this._runImpl(...)`, after upstream's
@@ -875,11 +875,12 @@ ${i}  } catch {}
 ${i}}
 `;
 const endBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the turn the router started ends, with whether it was
-${i}// interrupted and its last reply, from the transcript as the turn leaves it. Its token ends only this
+${i}// interrupted and its last reply, from the transcript as the turn leaves it (from the turn's first
+${i}// new message on, so an earlier turn's reply never stands in for it). Its token ends only this
 ${i}// run's turn: a turn cancelled with Esc may still be unwinding here after the next one started.
 ${i}if (meowRouterTurn) {
 ${i}  try {
-${i}    endTurn({ turn: meowRouterTurn, interrupted: ${n.abort}.signal.aborted, lastReply: lastReplyText(${n.transcript}.getSnapshot()) });
+${i}    endTurn({ turn: meowRouterTurn, interrupted: ${n.abort}.signal.aborted, lastReply: lastReplyText(${n.transcript}.getSnapshot(), ${n.newMessages}[0]?.uuid ?? null) });
 ${i}  } catch {}
 ${i}}
 `;
@@ -1140,7 +1141,7 @@ export const runCode = (code, scope, ret = "") => {
 // baseline from run's model, turn effort and the session's effort; a headless run and another
 // turn do neither; nothing the router does throws into the turn; the run keeps the turn's token. The
 // end, run: the turn the router started ends, by its token, with whether it was aborted and the last
-// reply of the transcript's snapshot.
+// reply of the transcript's snapshot from the turn's first new message on.
 function checkTurn(code, file) {
   const fail = (what, got) => {
     throw new AnchorMissing(`${file}: the router's turn, run: ${what}${got === undefined ? "" : ` (got ${JSON.stringify(got)})`}`);
@@ -1191,7 +1192,7 @@ function checkTurn(code, file) {
   }
 
   const SNAPSHOT = [{ type: "assistant" }];
-  const end = ({ started = TOKEN, aborted = false, endTurn } = {}) => {
+  const end = ({ started = TOKEN, aborted = false, endTurn, messages = [HUMAN] } = {}) => {
     const calls = [];
     const read = [];
     let threw = null;
@@ -1200,7 +1201,8 @@ function checkTurn(code, file) {
         meowRouterTurn: started,
         [n.abort]: { signal: { aborted } },
         [n.transcript]: { getSnapshot: () => SNAPSHOT },
-        lastReplyText: (m) => (read.push(m), "Done."),
+        [n.newMessages]: messages,
+        lastReplyText: (m, since) => (read.push([m, since]), "Done."),
         endTurn: (args) => (calls.push(args), endTurn?.()),
       });
     } catch (e) {
@@ -1209,7 +1211,8 @@ function checkTurn(code, file) {
     return { calls, read, threw };
   };
   const ended = end({ aborted: true });
-  if (ended.threw || ended.calls.length !== 1 || ended.calls[0].turn !== TOKEN || JSON.stringify(ended.calls[0]) !== JSON.stringify({ turn: {}, interrupted: true, lastReply: "Done." }) || ended.read[0] !== SNAPSHOT) fail("the router's turn ends once, by its token, with whether it was aborted and the transcript's last reply", ended);
+  if (ended.threw || ended.calls.length !== 1 || ended.calls[0].turn !== TOKEN || JSON.stringify(ended.calls[0]) !== JSON.stringify({ turn: {}, interrupted: true, lastReply: "Done." }) || ended.read[0][0] !== SNAPSHOT || ended.read[0][1] !== "u1") fail("the router's turn ends once, by its token, with whether it was aborted and the transcript's last reply since the turn's first new message", ended);
+  if (end({ messages: [] }).read[0]?.[1] !== null) fail("a turn with no new messages bounds its reply by nothing it could find");
   if (end().calls[0]?.interrupted !== false) fail("a turn that ran out is not interrupted");
   const none = end({ started: null });
   if (none.calls.length || none.threw) fail("a turn the router didn't start doesn't end one", none);

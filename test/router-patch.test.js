@@ -257,6 +257,7 @@ suite("patch 74: the request builder", () => {
       "the turn's runtime not imported": (t) => t.replace('import { onUserTurn, endTurn } from "../../meow-router-session.js";\n', ""),
       "a headless run starts a turn": (t) => t.replace("if (!isNonInteractive()) {", "if (true) {"),
       "the turn's end without its token": (t) => t.replace("endTurn({ turn: meowRouterTurn, ", "endTurn({ "),
+      "the last reply not bounded by the turn": (t) => t.replace(/lastReplyText\((\w+)\.getSnapshot\(\), \w+\[0\]\?\.uuid \?\? null\)/, "lastReplyText($1.getSnapshot())"),
       "the turn's token not kept": (t) => t.replace("meowRouterTurn = onUserTurn({", "onUserTurn({"),
       "the router not configured first": (t) => t.replace(/^( *)ensureRouterConfigured\(\);\n(\1meowRouterTurn = onUserTurn\(\{)/m, "$2"),
       "every turn the user's": (t) => t.replace(/(\n +human: )\w+\.some\(isHumanUserMessage\),\n/, "$1true,\n"),

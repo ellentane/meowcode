@@ -184,6 +184,15 @@ suite("meow-router-ui.js", () => {
     expect(lastReplyText([{ type: "user", message: { content: "hi" } }])).toBeNull();
     expect(lastReplyText(undefined)).toBeNull();
     expect(lastReplyText([null, { type: "assistant" }])).toBeNull();
+    // bounded by the turn's first new message: a turn that ends without text of its own has no
+    // reply, never the previous turn's
+    const turn2 = [...snapshot, { type: "user", uuid: "u2", message: { role: "user", content: "Now push it" } }, a("m3", [{ type: "tool_use", id: "t2", name: "Bash", input: {} }])];
+    expect(lastReplyText(turn2)).toBe("Fixed the date test.\nAll green.");
+    expect(lastReplyText(turn2, "u2")).toBeNull();
+    expect(lastReplyText([...turn2, a("m4", [{ type: "text", text: "Pushed." }])], "u2")).toBe("Pushed.");
+    // its first message not in the transcript, or no first message: no reply
+    expect(lastReplyText(turn2, "gone")).toBeNull();
+    expect(lastReplyText(turn2, null)).toBeNull();
 
     // the runtime writes the turn's record when it ends
     const h = harness({ routerMode: "off" });
