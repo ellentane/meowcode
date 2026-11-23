@@ -45,8 +45,9 @@ export function capLevel(level, { baseline = null, caps = [], ceiling = null } =
   return out;
 }
 
-// `kind` is the kind of work of the decision behind the level in force, null while the user's
-// level stands; it moves with the level and never decides anything.
+// `kind` is the kind of work of the decision behind the level in force: null from a rebase until
+// a confident decision sets it, a confident keep included, so a step at the user's level can
+// carry one. It moves with the level and never decides anything.
 export function initialState() {
   return { baseline: null, level: null, kind: null, holdLeft: 0, recent: [], failures: 0, paused: false, step: 0 };
 }

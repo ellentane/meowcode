@@ -206,7 +206,9 @@ function usage(u) {
 
 // One per main-loop response. `decision` is the decision made for this step, if any; `kind` is the
 // kind of work of the decision behind the level in force, which in shadow is the one behind
-// `wouldHave` (null when no decision set it: the user's level, a stand-down, a hold, mode off).
+// `wouldHave` (null when no confident decision has set it since the turn's start or an /effort
+// change, and on a stand-down, a hook hold or mode off; a confident keep at the user's level
+// sets it).
 // Most steps under points timing have no decision of their own but do have a kind.
 export function stepRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
