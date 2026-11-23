@@ -1100,8 +1100,10 @@ function dispatched({ assistantText, toolUses, messageUuid, thinkingMs }) {
 }
 
 // The step's tool results, [{ tool_use_id, name, content, is_error, toolDenialKind }]. A result
-// failed when its is_error says so or when it reports failing tests; the digest's exit-code reading
-// is used only when a result carries no is_error, since it can misread a command's output. A call
+// failed when its is_error says so or, for a shell tool, when it reports failing tests; the
+// digest's exit-code reading is used only for a shell tool whose result carries no is_error, since
+// it can misread a command's output. Another tool's text that mentions failures (a file, a page)
+// says nothing about the step. A call
 // the user or a permission rule denied, or that was cancelled, carries upstream's toolDenialKind
 // (user-rejected, permission-rule, automode-*, interrupted, cancelled): it never ran, so it is
 // neither a failed check nor a failed step (no failure raise, no ask at a points-timing decision
@@ -1125,14 +1127,15 @@ function resultsIn({ results }) {
   let checks = 0;
   const digestResults = [];
   for (const r of list) {
-    const d = describeToolResult(r);
-    const tests = (d.tests?.fail ?? 0) > 0;
-    const errored = typeof r.is_error === "boolean" ? r.is_error : d.exitCode !== null && d.exitCode !== 0;
     const call = step.calls.find((c) => c.id !== undefined && c.id === r.tool_use_id);
     const name = isString(r.name) ? r.name : call?.name ?? "unknown";
+    const shell = toolCategory([name]) === "shell";
+    const d = describeToolResult(r);
+    const tests = shell && (d.tests?.fail ?? 0) > 0;
+    const errored = typeof r.is_error === "boolean" ? r.is_error : shell && d.exitCode !== null && d.exitCode !== 0;
     // a failed check: a failed command or failing tests, never a call that was denied or cancelled
     const denied = isString(r.toolDenialKind);
-    const failedCheck = !denied && (tests || (errored && toolCategory([name]) === "shell"));
+    const failedCheck = !denied && (tests || (errored && shell));
     const fact = { name, failed: errored || tests, failedCheck };
     if (call) facts.set(call, fact);
     else unmatched.push(fact);

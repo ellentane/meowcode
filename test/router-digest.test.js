@@ -108,9 +108,14 @@ describe("meow-router-digest", () => {
     expect(failing.exitCode).toBe(1);
     expect(failing.tests).toEqual({ pass: 12, fail: 2 });
 
-    const nonZero = describeToolResult({ content: "some output\nExit code 2", is_error: false });
+    // the exit code is read from the first line only, where upstream writes it for a failed
+    // command; a later line that says "Exit code" is the command's own output
+    const nonZero = describeToolResult({ content: "Exit code 2\nsome output" });
     expect(nonZero.ok).toBe(false);
     expect(nonZero.exitCode).toBe(2);
+    const printed = describeToolResult({ content: "some output\nExit code 2", is_error: false });
+    expect(printed.ok).toBe(true);
+    expect(printed.exitCode).toBe(null);
 
     const jest = describeToolResult({ content: [{ type: "text", text: "Tests: 1 failed, 9 passed, 10 total" }] });
     expect(jest.ok).toBe(true);

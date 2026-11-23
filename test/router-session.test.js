@@ -444,6 +444,35 @@ describe("deciding and applying", () => {
     expect(h.steps().map((st) => st.outcome)).toEqual(["error", "ok", "error", "ok", null]);
   });
 
+  test("test counts and exit codes are read from shell tools only", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    const step = (tools, outs) => {
+      const tu = dispatch(h, tools);
+      onToolResults({ results: tu.map((u, i) => ({ tool_use_id: u.id, name: u.name, ...outs[i] })) });
+      stepLine();
+      send(h);
+    };
+    const read = [{ name: "Read", input: { file_path: "/repo/notes.md" } }];
+    const bash = [{ name: "Bash", input: { command: "bun test" } }];
+    // a file that mentions failures, and one whose first line reads like an exit code
+    step(read, [{ content: "summary: 3 failed attempts were logged", is_error: false }]);
+    step(read, [{ content: "Exit code 1\nfrom an old log" }]);
+    // a command whose output prints "Exit code" on a later line, with no is_error
+    step(bash, [{ content: "echo done\nExit code 1" }]);
+    // a command that reports failing tests, and one whose first line is a non-zero exit code
+    step(bash, [{ content: "12 pass\n2 failed", is_error: false }]);
+    step(bash, [{ content: "Exit code 2\nmake: *** [all] Error 2" }]);
+    endTurn({});
+    expect(h.steps().map((st) => st.outcome)).toEqual(["ok", "ok", "ok", "test-fail", "error", null]);
+    expect(h.turns()[0].failedChecks).toBe(2);
+    // the failed steps so far, as each next decision's digest counts them
+    const failed = h.decisions().slice(1).map((d) => /, (\d+) failed\./.exec(d.args.userPrompt)?.[1]);
+    expect(failed).toEqual(["0", "0", "0", "0", "1"]);
+  });
+
   test("a denial on its own neither asks under points timing nor raises the level past a hold", async () => {
     const denied = (tu) => onToolResults({ results: [{ tool_use_id: tu[0].id, name: "Bash", content: "Permission to use Bash has been denied.", is_error: true, toolDenialKind: "permission-rule" }] });
     const bash = [{ name: "Bash", input: { command: "npm test" } }];

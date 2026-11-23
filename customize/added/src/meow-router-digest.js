@@ -99,12 +99,13 @@ function lastCount(text, re) {
 }
 
 // What a tool result says, for the router: whether it failed (an error flag or a non-zero exit
-// code), the exit code from Bash's "Exit code N" line, the first and last lines, and test counts
-// when the output reports them (bun's "N pass", pytest's "N passed", jest's "Tests: N failed,
-// M passed"). The head and tail never overlap; each line is cut to the argument width.
+// code), the exit code from the "Exit code N" line upstream puts first in a failed command's
+// result (a later line saying so is the command's own output), the first and last lines, and
+// test counts when the output reports them (bun's "N pass", pytest's "N passed", jest's "Tests:
+// N failed, M passed"). The head and tail never overlap; each line is cut to the argument width.
 export function describeToolResult({ content, is_error } = {}) {
   const text = resultText(content).trimEnd();
-  const exit = /^\s*Exit code (-?\d+)/m.exec(text);
+  const exit = /^\s*Exit code (-?\d+)/.exec(text);
   const exitCode = exit ? Number(exit[1]) : null;
   const pass = lastCount(text, /(\d+)\s+pass(?:ed)?\b/gi);
   const fail = lastCount(text, /(\d+)\s+fail(?:ed)?\b/gi);
