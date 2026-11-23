@@ -29,7 +29,8 @@ in both, balancing the steps at each baseline as far as the sessions allow. For 
 keeps the digest inputs, the judge's excerpt (`excerptAround`), the recorded `toolMs` and the time
 to the next step. A step whose only errors are calls that were denied or cancelled
 (`toolDenialKind`, or upstream's rejection text in older transcripts) is not a failed step, as in
-the app.
+the app, and failing test counts and exit codes make a failed step only for shell tools, also as
+in the app.
 
 **label** asks Opus 5.5 at high for the right level of each step under the router's own policy
 and worked examples, word for word.

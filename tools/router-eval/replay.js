@@ -722,10 +722,16 @@ function turnsOf(file, entries) {
   return turns;
 }
 
-// Whether a step failed, as the session runtime decides it: a result that is an error or reports
-// failing tests, never a call that was denied or cancelled (`denied`, from toolDenialKind).
+// Whether a step failed, as the session runtime decides it: a result that is an error (its
+// is_error, or for a shell tool without one a non-zero exit code) or a shell tool's that reports
+// failing tests, read by describeToolResult as the runtime reads it; never a call that was denied
+// or cancelled (`denied`, from toolDenialKind).
 export function stepFailed(results) {
-  return (Array.isArray(results) ? results : []).some((r) => !r?.denied && (r?.is_error === true || (describeToolResult(r ?? {}).tests?.fail ?? 0) > 0));
+  return (Array.isArray(results) ? results : []).some((r) => {
+    if (!r || typeof r !== "object" || r.denied) return false;
+    const d = describeToolResult(r);
+    return !d.ok || (d.tests?.fail ?? 0) > 0;
+  });
 }
 
 const DENIED_TEXT = [

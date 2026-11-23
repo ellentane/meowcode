@@ -100,6 +100,18 @@ describe("steps", () => {
     expect(stepFailed([{ name: "Bash", content: "3 pass 1 fail", is_error: false }])).toBe(true);
     expect(stepFailed([{ name: "Read", content: "ok", is_error: false }])).toBe(false);
   });
+
+  test("test counts and exit codes make a failed step for shell tools only, as in the app", () => {
+    // another tool's text that mentions failures or reads like an exit code is its content
+    expect(stepFailed([{ name: "Read", content: "summary: 3 failed attempts were logged", is_error: false }])).toBe(false);
+    expect(stepFailed([{ name: "Read", content: "Exit code 1\nfrom an old log" }])).toBe(false);
+    // a shell result with no is_error falls back to the exit code on its first line
+    expect(stepFailed([{ name: "Bash", content: "Exit code 2\nmake: *** [all] Error 2" }])).toBe(true);
+    expect(stepFailed([{ name: "Bash", content: "echo done\nExit code 1" }])).toBe(false);
+    expect(stepFailed([{ name: "PowerShell", content: "12 pass\n2 failed", is_error: false }])).toBe(true);
+    // a non-shell error is still an error
+    expect(stepFailed([{ name: "Edit", content: "old_string not found", is_error: true }])).toBe(true);
+  });
 });
 
 describe("the judge", () => {
