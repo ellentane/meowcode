@@ -8,7 +8,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine } = guide;
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText } = guide;
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -78,13 +78,17 @@ suite("subagent guide", () => {
 
   test("the model and effort sections for the workflow reference", () => {
     expect(MODEL_EFFORT_GUIDE_TEXT.startsWith("**Models.** Prices are input / output per million tokens.")).toBe(true);
-    expect(MODEL_EFFORT_GUIDE_TEXT).toContain("- **haiku: Claude Haiku 5.5 ($0.10 / $0.50).**");
+    expect(MODEL_EFFORT_GUIDE_TEXT).toContain("- **haiku: Claude Haiku 5.5 (From $0.10 / $0.50).**");
     expect(MODEL_EFFORT_GUIDE_TEXT).toContain("**Effort.** Effort sets how deeply the agent thinks");
     expect(MODEL_EFFORT_GUIDE_TEXT.endsWith("in Meow's measurements that matched running everything high at a little over half the cost.")).toBe(true);
     expect(MODEL_EFFORT_GUIDE_TEXT).not.toContain("Writing the prompt");
     expect(MODEL_EFFORT_GUIDE_TEXT).not.toContain("inherit_context");
     expect(GUIDE_TEXT).toContain(MODEL_EFFORT_GUIDE_TEXT);
   });
+  test("the models it describes are the generated ones, one per family", () => {
+    for (const f of MODELS) expect(GUIDE_TEXT).toMatch(new RegExp(`\\n- \\*\\*${f}: Claude ${f[0].toUpperCase()}${f.slice(1)} [\\d.]+ \\(`));
+  });
+
   test("parameter one-liners", () => {
     expect(MODEL_PARAM_TEXT).toStartWith("Choose by task, within the user's caps.");
     expect(MODEL_PARAM_TEXT).toEndWith("See Choosing a subagent.");
@@ -105,6 +109,62 @@ suite("subagent guide", () => {
       .toBe('model: sonnet (capped from opus) · effort: low (effort 3 not recognised, using high, effort capped from high) · context: fresh · notes: short: "x" \u2014 say more; "be thorough": effort controls depth');
     expect(launchLine({ model: "my-model", effort: "high", context: "fresh", notes: ["unknown model, not capped", "pressure: \"MUST\" (flagged on the last call too; launched anyway)"] }))
       .toBe('model: my-model (unknown model, not capped) · effort: high · context: fresh · notes: pressure: "MUST" (flagged on the last call too; launched anyway)');
+  });
+});
+
+// the per-model entries: generated docs entries joined with the hand-kept ones that still apply
+suite("model entries", () => {
+  const doc = (family, id, name, extra = {}) => ({ family, id, name, price: "$1 / $2", description: `For ${family} work`, advice: null, ...extra });
+  const HAIKU = doc("haiku", "claude-haiku-5-5", "Claude Haiku 5.5");
+  const SONNET = doc("sonnet", "claude-sonnet-5-5", "Claude Sonnet 5.5");
+  const OPUS = doc("opus", "claude-opus-5-5", "Claude Opus 5.5");
+  const MEASURED = [
+    { ids: ["claude-fable-5-1"], family: "fable", slot: "scores", text: "low 1 / 2 / 3 ($0.10)." },
+    { ids: ["claude-opus-5-5", "claude-fable-5-1"], family: "fable", slot: "lead", text: "Only when the user asks for Fable by name." },
+    { ids: ["claude-opus-5-5", "claude-fable-5-1"], family: "fable", slot: "param", text: "only when the user asks for it by name" },
+    { ids: ["claude-opus-5-5"], family: "opus", slot: "scores", text: "low 42 / 31.3 / 52.9 ($0.55)." },
+    { ids: ["claude-opus-5-5"], family: "opus", slot: "effort", text: "High is the best value." },
+    { ids: ["claude-haiku-5-5", "claude-sonnet-5-5"], family: "haiku", slot: "useFor", text: "Haiku at high matches Sonnet at low." },
+  ];
+
+  test("an entry naming a model that isn't the current one of its family is dropped", () => {
+    const at51 = [OPUS, doc("fable", "claude-fable-5-1", "Claude Fable 5.1")];
+    expect(currentMeasured(at51, MEASURED).map((m) => m.slot)).toEqual(["scores", "lead", "param", "scores", "effort"]);
+    const at52 = [OPUS, doc("fable", "claude-fable-5-2", "Claude Fable 5.2")];
+    expect(currentMeasured(at52, MEASURED).map((m) => m.family)).toEqual(["opus", "opus"]);
+    // a comparison needs every model it names: no current sonnet, no haiku-vs-sonnet line
+    expect(currentMeasured([HAIKU], MEASURED)).toEqual([]);
+    expect(currentMeasured([HAIKU, SONNET], MEASURED)).toHaveLength(1);
+    // so Fable 5.1's scores and standing never show under Fable 5.2
+    const section = modelsSection(at52, MEASURED);
+    expect(section).toContain("- **fable: Claude Fable 5.2 ($1 / $2).** For fable work.");
+    expect(section).not.toContain("low 1 / 2 / 3");
+    expect(section).not.toContain("asks for Fable by name");
+    expect(modelsSection(at51, MEASURED)).toContain("- **fable: Claude Fable 5.1 ($1 / $2).** For fable work. Only when the user asks for Fable by name. low 1 / 2 / 3 ($0.10).");
+  });
+
+  test("advice and hand-kept lines go under their labels, generated first", () => {
+    const opus = { ...OPUS, advice: { useFor: "hard coding", notFor: "bulk reading, which goes to haiku", failureModes: "it starts quickly", effort: "medium by default" } };
+    expect(modelEntry(opus, currentMeasured([opus], MEASURED))).toBe(
+      "- **opus: Claude Opus 5.5 ($1 / $2).** For opus work. low 42 / 31.3 / 52.9 ($0.55). *Use for:* hard coding. *Not for:* bulk reading, which goes to haiku. *Failure modes:* it starts quickly. *Effort:* medium by default. High is the best value.");
+  });
+
+  test("a model without a prompting guide gets a facts-only entry", () => {
+    expect(modelEntry(SONNET, [])).toBe("- **sonnet: Claude Sonnet 5.5 ($1 / $2).** For sonnet work.");
+    expect(modelEntry({ ...SONNET, description: null }, [])).toBe("- **sonnet: Claude Sonnet 5.5 ($1 / $2).**");
+  });
+
+  test("the scores note is there only while some scores are", () => {
+    expect(modelsSection([OPUS], MEASURED)).toContain("Scores by effort are");
+    expect(modelsSection([SONNET], MEASURED)).not.toContain("Scores by effort are");
+    expect(modelsSection([SONNET], MEASURED)).toStartWith("**Models.** Prices are input / output per million tokens. Omitting `model`");
+  });
+
+  test("the model parameter: the hand-kept clause, else the docs' description", () => {
+    const at51 = [OPUS, doc("fable", "claude-fable-5-1", "Claude Fable 5.1")];
+    expect(modelParamText(at51, MEASURED)).toContain("opus: for opus work. fable: only when the user asks for it by name.");
+    const at52 = [OPUS, doc("fable", "claude-fable-5-2", "Claude Fable 5.2")];
+    expect(modelParamText(at52, MEASURED)).toContain("fable: for fable work.");
   });
 });
 

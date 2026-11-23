@@ -1,9 +1,14 @@
-// Everything model-specific about launching a subagent, in one pure file (no imports) so a change
-// of lineup edits only this: the model and effort a subagent may run at and the user's caps on
-// them (clampSubagentChoice), the guide text spliced into the Agent tool description, the
-// parameter one-liners, the model vendor's per-model paragraphs for the subagent's prompt, the
-// guide for routing one's own effort, and the line the launch result carries. Patches import it
-// by name.
+// Everything model-specific about launching a subagent, in one file so a change of lineup
+// edits only this and its two data modules: the model and effort a subagent may run at and the
+// user's caps on them (clampSubagentChoice), the guide text spliced into the Agent tool
+// description, the parameter one-liners, the model vendor's per-model paragraphs for the
+// subagent's prompt, and the line the launch result carries. Patches import it by name.
+//
+// The guide's per-model entries come from meow-subagent-models.js, generated from Anthropic's
+// docs by `bun fork guide` (keyed by model id), and meow-subagent-measured.js, our own scores and
+// comparisons, kept by hand and tagged with the model ids they were measured on.
+import { MODEL_DOCS } from "./meow-subagent-models.js";
+import { MEASURED, SCORES_NOTE } from "./meow-subagent-measured.js";
 
 export const EFFORTS = ["low", "medium", "high", "xhigh"];
 // ordered: a cap lowers a model to the cap's model, so the order is the ranking
@@ -165,11 +170,6 @@ export function directiveWithParagraphs(directive, paragraphs) {
   return `${paragraphs.join("\n\n")}\n\n${directive}`;
 }
 
-export const MODEL_PARAM_TEXT = flow(`Choose by task, within the user's caps. haiku: lookups, reading, extraction, small
-  specified edits. sonnet: multistep tool use and specified repo work. opus: judgment, hard
-  coding, review, verification. fable: only when the user asks for it by name. Omit to use the
-  agent type's default, else your own model. See Choosing a subagent.`);
-
 export const EFFORT_PARAM_TEXT = flow(`Choose by task, up to xhigh (max is not available). low: lookups and short tool
   tasks. medium: most agentic work. high: work that must be right. xhigh: the hardest work,
   where the cost is clearly worth it. See Choosing a subagent.`);
@@ -177,11 +177,59 @@ export const EFFORT_PARAM_TEXT = flow(`Choose by task, up to xhigh (max is not a
 // SendMessage's `effort` parameter (spec §6).
 export const SEND_EFFORT_PARAM_TEXT = "Change the recipient's effort from its next turn. Local subagents and teammates you started only.";
 
+// The Models section: one entry per family, from the generated docs entries (name, price,
+// description, advice condensed from the model's prompting guide) and the hand-kept ones that
+// still apply (scores, comparisons). `docs` and `measured` default to the two modules; tests
+// pass their own.
+const ADVICE = [["useFor", "Use for"], ["notFor", "Not for"], ["failureModes", "Failure modes"], ["effort", "Effort"]];
+const sentence = (s) => { const t = String(s).trim(); return /[.!?:]$/.test(t) ? t : `${t}.`; };
+const inOrder = (docs) => MODELS.map((f) => docs.find((d) => d.family === f)).filter(Boolean);
+
+// the hand-kept entries that apply: every model id they name is the current one of its family
+export function currentMeasured(docs = MODEL_DOCS, measured = MEASURED) {
+  const current = new Set(docs.map((d) => d.id));
+  return measured.filter((m) => Array.isArray(m.ids) && m.ids.length > 0 && m.ids.every((id) => current.has(id)));
+}
+
+// one model's entry; a model without advice (no prompting guide) gets its facts and whatever
+// hand-kept entries apply
+export function modelEntry(doc, kept = []) {
+  const mine = (slot) => kept.filter((m) => m.family === doc.family && m.slot === slot).map((m) => sentence(m.text));
+  const parts = [`- **${doc.family}: ${doc.name}${doc.price ? ` (${doc.price})` : ""}.**`];
+  if (doc.description) parts.push(sentence(doc.description));
+  parts.push(...mine("lead"), ...mine("scores"));
+  for (const [slot, label] of ADVICE) {
+    const text = [...(doc.advice?.[slot] ? [sentence(doc.advice[slot])] : []), ...mine(slot)];
+    if (text.length) parts.push(`*${label}:* ${text.join(" ")}`);
+  }
+  return parts.join(" ");
+}
+
+export function modelsSection(docs = MODEL_DOCS, measured = MEASURED) {
+  const kept = currentMeasured(docs, measured);
+  const intro = [
+    "**Models.** Prices are input / output per million tokens.",
+    ...(kept.some((m) => m.slot === "scores") ? [SCORES_NOTE] : []),
+    "Omitting `model` uses the agent type's default, else your own model.",
+  ].join(" ");
+  return [intro, "", ...inOrder(docs).map((d) => modelEntry(d, kept))].join("\n");
+}
+
+// the `model` parameter's one-liner: each family's hand-kept clause, else its docs description
+const lowerFirst = (s) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+export function modelParamText(docs = MODEL_DOCS, measured = MEASURED) {
+  const kept = currentMeasured(docs, measured);
+  const clause = (d) => kept.find((m) => m.family === d.family && m.slot === "param")?.text ?? lowerFirst(d.description ?? d.name);
+  const families = inOrder(docs).map((d) => `${d.family}: ${clause(d).replace(/\.$/, "")}.`);
+  return ["Choose by task, within the user's caps.", ...families, "Omit to use the agent type's default, else your own model. See Choosing a subagent."].join(" ");
+}
+
+export const MODEL_PARAM_TEXT = modelParamText();
+
 // The section spliced into the Agent tool description (spec Appendix A, as written there; the
-// source keeps the spec's line breaks so it can be compared with it, unwrap joins them).
-// Scores are Artificial Analysis Intelligence Index / Terminal-Bench 4.0 / AutomationBench-AA and
-// cost per index task, as of October 2026.
-export const GUIDE_TEXT = unwrap(`### Choosing a subagent: context, model, effort
+// source keeps the spec's line breaks so it can be compared with it, unwrap joins them). The
+// Models section is put together from the generated and hand-kept entries above.
+const GUIDE_HEAD = `### Choosing a subagent: context, model, effort
 
 You choose each subagent's context, model and effort. When the user, CLAUDE.md or a skill
 names a model or effort, use that. The user's caps may lower your choice; the launch result
@@ -201,53 +249,9 @@ subagent starts with no prompt cache of its own and pays for everything it reads
   a true fork: same messages and tools, cache reused, cheap. Any other type or model gets a
   condensed briefing in which earlier file contents and command output are shortened, so name
   anything it must reread. Use it when restating the context would take more than a few
-  paragraphs, or the agent must know what was already tried.
+  paragraphs, or the agent must know what was already tried.`;
 
-**Models.** Prices are input / output per million tokens. Scores by effort are Artificial
-Analysis Intelligence Index / Terminal-Bench 4.0 / AutomationBench-AA, with cost per task.
-Omitting \`model\` uses the agent type's default, else your own model.
-
-- **haiku: Claude Haiku 5.5 ($0.10 / $0.50).** Built for subagent work. low 29 / 12.6 / 22.9
-  ($0.02), medium 34 / 15.2 / 28.6 ($0.05), high 38 / 21.7 / 33.7 ($0.08), xhigh 41 / 29.3 /
-  36.0 ($0.12). *Use for:* code search and inventories, reading and summarizing files,
-  extraction, classification, short knowledge questions, small fully specified edits. For
-  reasoning without many tool steps, Haiku at high or xhigh matches Sonnet at low or medium for
-  about a quarter of the price: raise Haiku's effort before switching to Sonnet. *Not for:*
-  long multistep tool use (its agentic score levels off near 36, below Sonnet at low) or
-  judgment calls. *Failure modes:* at low it stops early, skips a search or skips a check; low
-  to medium roughly halves early stopping and more than doubles output. Asking it to answer
-  directly doesn't stop it thinking. *Effort:* low for one-shot lookups, medium for multistep
-  or coding, high for strict instruction following, xhigh for its hardest reasoning.
-- **sonnet: Claude Sonnet 5.5 ($2 / $10).** The everyday agent for tool-heavy work. low 36 /
-  20.7 / 49.4 ($0.35), medium 41 / 29.8 / 54.9 ($0.48), high 47 / 43.9 / 59.4 ($0.88), xhigh 52
-  / 57.1 / 65.5 ($2.01). *Use for:* multistep tool use and specified repository work:
-  implementing a planned change, test-and-fix loops, migrations, reviews against stated
-  criteria. Sonnet medium is the cheapest strong agent and beats Opus low on agentic work for
-  less; Sonnet xhigh has the best agentic score of any option at about 40% less than Opus
-  xhigh. *Not for:* hard reasoning or coding on loosely specified tasks: Opus high scores higher
-  than Sonnet xhigh and costs less, and Opus medium beats Sonnet high by 8.6 points on
-  Terminal-Bench. *Failure modes:* at low or medium it may stop to check in, and at low skip
-  verification; from high up it adds unrequested tests, docs and review rounds; it takes
-  "minimize tool calls" literally and under-explores; asking it to think less does nothing.
-  *Effort:* medium for specified agentic work, high for longer or harder tasks, low for search
-  and extraction loops, xhigh only for long tool-heavy autonomous runs.
-- **opus: Claude Opus 5.5 ($4 / $20).** The model for judgment and hard coding. low 42 / 31.3
-  / 52.9 ($0.55), medium 51 / 52.5 / 61.2 ($1.34), high 54 / 56.6 / 63.2 ($1.82), xhigh 56 /
-  59.6 / 65.0 ($3.46). *Use for:* architecture, debugging with no lead, ambiguous or loosely
-  specified tasks, research synthesis, code review where catching real bugs matters,
-  independent verification, long autonomous coding. Its default medium matches the previous
-  Opus at high; high is the best value for important work; xhigh adds about 2 points for about
-  1.9× the cost. *Not for:* bulk reading or mechanical edits, which Haiku or Sonnet do for a
-  fraction. *Failure modes:* it thinks more per turn than earlier Opus at the same setting, so
-  lower effort rather than writing "be brief"; it starts working quickly, so on loosely
-  specified tasks tell it to look through the relevant code first. *Effort:* medium by
-  default, low for routine coding, high for work that must be right, xhigh only when the cost
-  is clearly worth it.
-- **fable: Claude Fable 5.1 ($10 / $50).** Only when the user asks for Fable by name. Opus
-  scores higher at every effort for less: Opus medium beats Fable low, Opus high beats Fable
-  xhigh at 30% of the cost.
-
-**Effort.** Effort sets how deeply the agent thinks, how many tool calls it makes and how much
+const GUIDE_TAIL = `**Effort.** Effort sets how deeply the agent thinks, how many tool calls it makes and how much
 it writes. Knowledge work levels off around medium; coding keeps improving with effort at a
 steeply rising cost. Judge cost per completed task: a cheap agent that must be re-run isn't
 cheap. When a piece comes back weak, re-run that piece one level higher rather than starting
@@ -277,7 +281,9 @@ result instead).
 
 A prompt that is too short for an agent with no context, has no stated goal or deliverable,
 uses pressure emphasis, or asks for written-out reasoning is returned to you to rewrite before
-the agent starts.`);
+the agent starts.`;
+
+export const GUIDE_TEXT = [unwrap(GUIDE_HEAD), modelsSection(), unwrap(GUIDE_TAIL)].join("\n\n");
 
 // The guide's model and effort sections on their own, for the Workflow script reference (patch
 // 60): scripts choose a model and effort per agent, for example a Haiku sweep and an Opus verifier.
