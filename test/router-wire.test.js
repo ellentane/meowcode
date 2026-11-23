@@ -1,9 +1,10 @@
 // What a main-session request sends with the effort router: the request builder's own effort code
 // from a built tree (patch 54's slice: upstream's resolution with patches 54 and 74 in it), the
 // router's runtime from that tree (meow-router-session.js, configured with a stand-in side query,
-// clock and log), then upstream's merge of adjacent user messages (mergeAdjacentUserMessages), its
-// marker placement (attachOutputConfig) and its top-level effort (the last marker's level, sent by
-// applyEffortParam). Each step goes through the query loop's own blocks from that tree (patch 74:
+// clock and log), then upstream's own normalization of the conversation (convertMessagesToApiFormat,
+// from the engine itself: it merges the tool-result turn and the line, and with the reminder fold and
+// no mid-conversation system messages folds the line into the tool result), its marker placement
+// (attachOutputConfig) and its top-level effort (the last marker's level, sent by applyEffortParam). Each step goes through the query loop's own blocks from that tree (patch 74:
 // the step's tool calls, its results and the effort line) and each response's usage through
 // logApiSuccess's own main-loop test and the router's usage block. Upstream's functions run as the
 // tree has them; only the leaves that read the session's config (the model's default effort, the
@@ -15,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { link } from "./upstream-link.js";
 import { effortSlice, runEffortSlice } from "../customize/patches/54-fork-effort.js";
-import { loopCode, runLoopBlock, usageCode } from "../customize/patches/74-effort-router.js";
+import { loopCode, routerLocals, runLoopBlock, usageCode } from "../customize/patches/74-effort-router.js";
 
 const SRC = path.resolve(process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname);
 const present = fs.existsSync(`${SRC}/meowcode-engine.js`);
@@ -31,6 +32,17 @@ const LINE = (level) => `<system-reminder>Effort: ${level}.</system-reminder>`;
 const flush = async () => {
   for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
 };
+
+// The module `rel` imports `name` from, as the tree has it: [its tree path, the module].
+async function providerOf(rel, name) {
+  const file = path.join(SRC, rel);
+  for (const m of fs.readFileSync(file, "utf8").matchAll(/^import \{([^}]*)\} from "([^"]+)";$/gm)) {
+    if (!m[1].split(",").some((p) => p.trim().split(/\s+as\s+/).at(-1) === name)) continue;
+    const to = path.resolve(path.dirname(file), m[2]);
+    return [path.relative(SRC, to), await import(to)];
+  }
+  throw new Error(`${rel} imports no ${name}`);
+}
 
 let loaded = null;
 async function upstream() {
@@ -48,9 +60,11 @@ async function upstream() {
   const loopText = fs.readFileSync(`${SRC}/agent/messaging/queued-prompt-host-hooks.js`, "utf8");
   let loop;
   let success;
+  let locals;
   try {
     loop = loopCode(loopText);
     success = usageCode(text);
+    locals = routerLocals(text);
   } catch (e) {
     throw new Error(`${SRC}: the query loop or logApiSuccess hands the router nothing (patch 74's loop and usage parts are not in this tree): ${e.message}`);
   }
@@ -66,7 +80,11 @@ async function upstream() {
     lastMarkerOr: eng.get(top[1]),
     attach: eng.get("attachOutputConfig"),
     applyEffortParam: eng.get("applyEffortParam"),
-    merge: eng.get("mergeAdjacentUserMessages"),
+    // upstream's normalizer, from the engine module itself (the request builder's own path to it)
+    convert: (await import(path.join(SRC, "meowcode-engine.js"))).convertMessagesToApiFormat,
+    // forgets the cached per-model answers (mid-conversation system), after a capability change
+    pruneModel: (await providerOf((await providerOf("meowcode-engine.js", "hasMidConversationSystemBeta"))[0], "pruneModelBetaCaches"))[1].pruneModelBetaCaches,
+    midConv: locals.midConv,
     createUserMessage: eng.get("createUserMessage"),
     BETA: eng.get(n.beta),
     loop,
@@ -202,7 +220,7 @@ function conversation(up, h, defaults = {}) {
   c.tools = async (level, opts, { late = false } = {}) => {
     const id = `toolu_${++c.seq}`;
     const use = { type: "tool_use", id, name: "Read", input: { file_path: "/repo/a.js" } };
-    const asst = { type: "assistant", uuid: `a${c.seq}`, perTurnEffort: c.last.perTurn, message: { role: "assistant", content: [use] } };
+    const asst = { type: "assistant", uuid: `a${c.seq}`, perTurnEffort: c.last.perTurn, message: { id: `msg_${c.seq}`, role: "assistant", content: [use] } };
     const result = { type: "user", uuid: `r${c.seq}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error: false }] } };
     c.messages.push(asst);
     const asked = h.decisions().length;
@@ -217,9 +235,12 @@ function conversation(up, h, defaults = {}) {
   return c;
 }
 
-// one request through the builder's effort code and upstream's marker and top-level effort code
-// (`options` replaces any of the request's options, as a side query's own would)
-function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookEffortValue, agentId, querySource, perMessageBeta = true, messages, credentials = { accessToken: "tok" }, thinking = { type: "adaptive" }, options: extra = {} } = {}) {
+// one request through the builder's effort code and upstream's normalization, marker and top-level
+// effort code (`options` replaces any of the request's options, as a side query's own would). The
+// body model the messages are normalized for is the request's model, which the builder hands both
+// its effort code and the normalizer; `normalizeAs` hands the normalizer another one only, standing
+// in for an upstream fold the request can't foresee. `reminderFold` is upstream's fold setting.
+function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookEffortValue, agentId, querySource, perMessageBeta = true, messages, credentials = { accessToken: "tok" }, thinking = { type: "adaptive" }, options: extra = {}, reminderFold = false, normalizeAs } = {}) {
   const { slice, n, eng, pe, BETA } = up;
   const main = agentId === undefined;
   const options = {
@@ -235,7 +256,7 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
   };
   const vars = {
     [n.options]: options, [n.model]: model, resolvedModel: model, [n.bodyModel]: model, [n.thinking]: thinking,
-    [n.betas]: perMessageBeta ? [BETA] : [], [n.wrap]: (f) => f(),
+    [n.betas]: perMessageBeta ? [BETA] : [], [n.wrap]: (f) => f(), [up.midConv]: model,
     // the builder's own bookkeeping the slice passes on: the context window size check
     getContextWindowLimit: () => undefined,
   };
@@ -245,8 +266,8 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
     set: (t, k, v) => ((t[k] = v), true),
   });
   const r = runEffortSlice(slice, scope, ["meowRouter"]);
-  // upstream's normalization merges adjacent user messages (the tool-result turn and the line)
-  const convo = up.merge(messages ?? [{ type: "user", message: { role: "user", content: "Fix the bug." } }]);
+  // upstream's normalization of the conversation for the body model
+  const convo = up.convert(messages ?? [{ type: "user", uuid: "u0", message: { role: "user", content: "Fix the bug." } }], [], normalizeAs ?? model, { reminderFold });
   // upstream's normalization attaches markers only where the beta is on and the model takes them
   const marks = vars[n.betas].includes(BETA) && eng.get("supportsPerTurnEffort")({ model, canonical: eng.get("resolveModelIdentity")(model) });
   const sentMessages = marks && r.perTurn !== undefined ? up.attach(convo, { effort: r.perTurn }) : convo;
@@ -506,7 +527,9 @@ suite("the router's level on the wire", () => {
   });
 });
 
-const reply = (uuid, block, extra = {}) => ({ type: "assistant", uuid, perTurnEffort: "high", ...extra, message: { role: "assistant", content: [block] } });
+// one assistant message of a response, as upstream yields one per content block; the blocks of one
+// response share its API message id, which upstream's normalization merges them by
+const reply = (uuid, block, { id = `msg_${uuid}`, ...extra } = {}) => ({ type: "assistant", uuid, perTurnEffort: "high", ...extra, message: { id, role: "assistant", content: [block] } });
 const toolResult = (id, content, isError = false) => ({ type: "user", uuid: `r-${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 
 suite("the query loop's router wiring", () => {
@@ -524,10 +547,10 @@ suite("the query loop's router wiring", () => {
     const read = { type: "tool_use", id: "toolu_read", name: "Read", input: { file_path: "/repo/src/config.js" } };
     const grep = { type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "loadConfig" } };
     const replies = [
-      reply("a-think", { type: "thinking", thinking: "Find where the config loads." }, { thinkingDurationMs: 2400 }),
-      reply("a-text", { type: "text", text: "I'll read the config and find its callers." }),
-      reply("a-read", read),
-      reply("a-grep", grep),
+      reply("a-think", { type: "thinking", thinking: "Find where the config loads." }, { id: "msg_where", thinkingDurationMs: 2400 }),
+      reply("a-text", { type: "text", text: "I'll read the config and find its callers." }, { id: "msg_where" }),
+      reply("a-read", read, { id: "msg_where" }),
+      reply("a-grep", grep, { id: "msg_where" }),
     ];
     let digest = null;
     const step = await loopStep(up, {
@@ -605,47 +628,90 @@ suite("the query loop's router wiring", () => {
   test("the line and the marker agree", async () => {
     saveEnv();
     const up = await upstream();
-    const h = harness(up);
-    const c = conversation(up, h);
-    c.user();
-    await answer(h, "high");
-    expect(c.request().markers).toEqual(["high"]);
-    const line = await c.tools("low");
-    expect(line).toBe(LINE("low"));
-    const r = c.request();
-    // [user, assistant tool_use, user tool_result + the line] as upstream's normalization merges
-    // them: the tool-result turn and the line are one user message, which takes the request's
-    // marker, the committed level, right after it; upstream copies it top-level
-    const sent = r.sentMessages;
-    const turn = sent.at(-2);
-    expect(turn.type).toBe("user");
-    expect(turn.message.content.map((b) => b.type)).toEqual(["tool_result", "text"]);
-    expect(turn.message.content.at(-1).text).toBe(line);
-    expect(sent.at(-1)).toMatchObject({ type: "api_system", outputConfig: { effort: "low" } });
-    expect([r.perTurn, r.markers.at(-1), r.topLevel]).toEqual(["low", "low", "low"]);
-    expect(line).toBe(LINE(r.markers.at(-1)));
-    // control: without the line, upstream places no new marker after a tool-result-only turn, so
-    // a marker the API would ignore never goes out (an upstream that drops the rule fails here)
-    const without = up.merge(c.messages.filter((m) => !m.isMeta));
-    const placed = up.attach(without, { effort: "low" });
-    expect(placed.at(-1).type).toBe("user");
-    expect(placed.filter((m) => m.type === "api_system").map((m) => m.outputConfig.effort)).toEqual(["high"]);
+    // on a model with mid-conversation system messages the line keeps its own block whether or not
+    // upstream folds reminders into tool results
+    for (const reminderFold of [false, true]) {
+      const h = harness(up);
+      const c = conversation(up, h, { reminderFold });
+      c.user();
+      await answer(h, "high");
+      expect(c.request().markers).toEqual(["high"]);
+      const line = await c.tools("low");
+      expect(line).toBe(LINE("low"));
+      const r = c.request();
+      // [user, assistant tool_use, user tool_result + the line] as upstream's normalization merges
+      // them: the tool-result turn and the line are one user message, which takes the request's
+      // marker, the committed level, right after it; upstream copies it top-level
+      const sent = r.sentMessages;
+      const turn = sent.at(-2);
+      expect([reminderFold, turn.type]).toEqual([reminderFold, "user"]);
+      expect(turn.message.content.map((b) => b.type)).toEqual(["tool_result", "text"]);
+      expect(turn.message.content.at(-1).text).toBe(line);
+      expect(sent.at(-1)).toMatchObject({ type: "api_system", outputConfig: { effort: "low" } });
+      expect([r.perTurn, r.markers.at(-1), r.topLevel]).toEqual(["low", "low", "low"]);
+      expect(line).toBe(LINE(r.markers.at(-1)));
+      // control: without the line, upstream places no new marker after a tool-result-only turn, so
+      // a marker the API would ignore never goes out (an upstream that drops the rule fails here)
+      const without = up.convert(c.messages.filter((m) => !m.isMeta), [], OPUS, { reminderFold });
+      const placed = up.attach(without, { effort: "low" });
+      expect(placed.at(-1).type).toBe("user");
+      expect(placed.filter((m) => m.type === "api_system").map((m) => m.outputConfig.effort)).toEqual(["high"]);
 
-    // a decision that lands after the line point waits for the next step's line: the request in
-    // between keeps the committed level, its marker and the log agree on it
-    expect(await c.tools("medium", { kind: "debug" }, { late: true })).toBeNull();
-    const held = c.request();
-    expect([held.perTurn, held.markers, held.topLevel]).toEqual(["low", ["high", "low"], "low"]);
-    expect(await c.tools(null)).toBe(LINE("medium"));
-    const moved = c.request();
-    expect([moved.perTurn, moved.markers, moved.topLevel]).toEqual(["medium", ["high", "low", "medium"], "medium"]);
-    expect(moved.sentMessages.at(-2).message.content.at(-1).text).toBe(LINE("medium"));
-    up.router.endTurn({});
-    // every step's logged level is the marker it went out with, and a line stands where it moved
-    expect(h.steps().map((s) => [s.level, s.line])).toEqual([["high", false], ["low", true], ["low", false], ["medium", true]]);
-    // the late decision is recorded on the step it was for, as not ready in time
-    expect(h.steps()[1].decision).toMatchObject({ at: "step", level: "low", ready: true });
-    expect(h.steps()[2].decision).toMatchObject({ at: "step", level: "medium", ready: false });
+      // a decision that lands after the line point waits for the next step's line: the request in
+      // between keeps the committed level, its marker and the log agree on it
+      expect(await c.tools("medium", { kind: "debug" }, { late: true })).toBeNull();
+      const held = c.request();
+      expect([held.perTurn, held.markers, held.topLevel]).toEqual(["low", ["high", "low"], "low"]);
+      expect(await c.tools(null)).toBe(LINE("medium"));
+      const moved = c.request();
+      expect([moved.perTurn, moved.markers, moved.topLevel]).toEqual(["medium", ["high", "low", "medium"], "medium"]);
+      expect(moved.sentMessages.at(-2).message.content.at(-1).text).toBe(LINE("medium"));
+      up.router.endTurn({});
+      // every step's logged level is the marker it went out with, and a line stands where it moved
+      expect(h.steps().map((s) => [s.level, s.line])).toEqual([["high", false], ["low", true], ["low", false], ["medium", true]]);
+      // the late decision is recorded on the step it was for, as not ready in time
+      expect(h.steps()[1].decision).toMatchObject({ at: "step", level: "low", ready: true });
+      expect(h.steps()[2].decision).toMatchObject({ at: "step", level: "medium", ready: false });
+    }
+  });
+
+  test("without mid-conversation system messages the router stands down", async () => {
+    saveEnv();
+    const up = await upstream();
+    const capabilities = process.env.CLAUDE_CODE_MODEL_CAPABILITIES;
+    process.env.CLAUDE_CODE_MODEL_CAPABILITIES = `${OPUS}=-mid_conv_system`;
+    up.pruneModel((key) => key === OPUS);
+    try {
+      // upstream folds the line into the tool result there, and places no marker after it: a
+      // line would claim a level the API never ran at
+      const user = { type: "user", uuid: "u-f", message: { role: "user", content: "Fix it." } };
+      const use = { type: "tool_use", id: "toolu_f", name: "Read", input: { file_path: "/repo/a.js" } };
+      const folded = up.convert([user, reply("a-f", use), toolResult("toolu_f", "ok"), up.createUserMessage({ content: LINE("low"), isMeta: true, turnCompanion: true })], [], OPUS, { reminderFold: true });
+      expect(folded.at(-1).message.content.map((b) => b.type)).toEqual(["tool_result"]);
+      expect(JSON.stringify(folded.at(-1).message.content[0].content)).toContain("Effort: low.");
+      expect(up.attach(folded, { effort: "low" }).filter((m) => m.type === "api_system").map((m) => m.outputConfig.effort)).toEqual(["high"]);
+
+      // so the router stands down: no decision applied, no line, the markers stay the user's
+      const h = harness(up);
+      const c = conversation(up, h, { reminderFold: true });
+      c.user();
+      await answer(h, "low");
+      const r = c.request();
+      expect([r.perTurn, r.markers, r.topLevel]).toEqual(["high", ["high"], "high"]);
+      expect(await c.tools("low")).toBeNull();
+      expect(c.request()).toMatchObject({ markers: ["high"], topLevel: "high" });
+      up.router.endTurn({});
+      expect(lines(c)).toEqual([]);
+      expect(h.steps().map((s) => [s.why, s.standDown, s.level, s.line])).toEqual([
+        ["stood-down", "no-per-message", "high", false],
+        ["stood-down", "no-per-message", "high", false],
+      ]);
+      expect(up.router.routerLevel()).toBeNull();
+    } finally {
+      if (capabilities === undefined) delete process.env.CLAUDE_CODE_MODEL_CAPABILITIES;
+      else process.env.CLAUDE_CODE_MODEL_CAPABILITIES = capabilities;
+      up.pruneModel((key) => key === OPUS);
+    }
   });
 
   test("no line and no decision for subagent loops", async () => {

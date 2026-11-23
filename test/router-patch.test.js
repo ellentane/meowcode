@@ -77,6 +77,14 @@ suite("patch 74: the request builder", () => {
     expect(slice.code.includes("let meowRouter = ")).toBe(true);
     expect(/levelForRequest\(\{\n(?: +[^\n]*\n)*? +hookEffort: \w+\.hookEffortValue,\n/.test(slice.code)).toBe(true);
     expect(/let meowOwnEffort = \w+ === undefined \? undefined : ownTurnEffort\(\w+\.agentId\) \?\? meowRouter\?\.effort;\n/.test(slice.code)).toBe(true);
+    // it can carry the marker and the line only with mid-conversation system messages for the body
+    // model its messages are normalized for (without them upstream folds the line into the result)
+    const gate = /\n +perMessage: meowPerMessage\(\) && \w+\(\(\) => hasMidConversationSystemBeta\((\w+)\)\),\n/.exec(slice.code);
+    expect(gate).not.toBeNull();
+    const at0 = text.indexOf(slice.code);
+    const builder0 = text.slice(text.lastIndexOf("\nasync function", at0), text.indexOf("\n}\n", at0));
+    expect(new RegExp(`\\n( *)let \\w+ = \\{\\n\\1  model: \\w+\\.model,\\n\\1  bodyModel: ${gate[1]},\\n`).test(builder0)).toBe(true);
+    expect(/^import \{[^}]*\bhasMidConversationSystemBeta\b[^}]*\} from/m.test(text)).toBe(true);
     // the slice runs synchronously; the wait ends right where it starts
     expect(/beforeRequest|\bawait\b/.test(slice.code)).toBe(false);
     const at = text.indexOf(slice.code);
@@ -151,6 +159,7 @@ suite("patch 74: the request builder", () => {
       "the wait inside the effort code": (t) => t.replace(/^( *)    await beforeRequest\(\);\n/m, "").replace(/^( *)let meowRouter = /m, (m, i) => `${i}await beforeRequest();\n${m}`),
       "the wait not awaited": (t) => t.replace("await beforeRequest();", "beforeRequest();"),
       "a hook's effort not handed on": (t) => t.replace(/(\n +hookEffort: )\w+\.hookEffortValue,\n/, "$1undefined,\n"),
+      "the marker without mid-conversation system messages": (t) => t.replace(/(\n +perMessage: meowPerMessage\(\)) && \w+\(\(\) => hasMidConversationSystemBeta\(\w+\)\),\n/, "$1,\n"),
       "the router's level not applied": (t) => t.replace(" ?? meowRouter?.effort;\n", ";\n"),
       "no report of the level sent": (t) => t.replace(/^ *meowRouter\?\.ran\([^\n]*\);\n/m, ""),
       "the runtime not imported": (t) => t.replace('import { beforeRequest, levelForRequest, recordUsage } from "./meow-router-session.js";\n', 'import { beforeRequest, levelForRequest } from "./meow-router-session.js";\n'),

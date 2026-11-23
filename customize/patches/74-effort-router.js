@@ -58,7 +58,7 @@ const engineImports = (file) => [
   `import { beforeRequest, levelForRequest, recordUsage } from "${specifier(file, "meow-router-session.js")}";`,
   `import { ensureRouterConfigured } from "${specifier(file, "meow-router-query.js")}";`,
 ];
-const ENGINE_NAMES = ["beforeRequest", "levelForRequest", "recordUsage", "ensureRouterConfigured"];
+const ENGINE_NAMES = ["beforeRequest", "levelForRequest", "recordUsage", "ensureRouterConfigured", "hasMidConversationSystemBeta"];
 
 // In the request builder: its main-query test (`let isMainQuery = classify(options.querySource) ===
 // "main" && !options.agentId;`), patch 54's own turn effort, the foreground main-session test, and
@@ -70,6 +70,12 @@ const OWN_RE = /^( *)let meowOwnEffort = (\w+) === undefined \? undefined : ownT
 const FG_RE = (options) => new RegExp(`^ *let (\\w+) = ([\\w$]+)\\(${escapeRe(options)}\\.agentContext\\) && \\(${escapeRe(options)}\\.querySource\\.startsWith\\("repl_main_thread"\\) \\|\\| ${escapeRe(options)}\\.querySource === "sdk"\\);\\n`, "m");
 const SENT_RE = /^( *)let (\w+) = \w+\.output_config\?\.effort;\n\1(\w+) = typeof \2 === "string" && isEffortLevel\(\2\) \? \2 : undefined;\n\1let (\w+) = \w+\(\w+\);\n\1(\w+) = \4\.effort \?\? null;\n/m;
 const HELPERS = ["let meowCeiling = () => ", "let meowResolveOwn = (meowTurnEffort) => ", "let meowLevelOf = (meowResolved) => ", "let meowPerMessage = () => "];
+// The body model the builder normalizes the request's messages for, after the effort code: `let
+// normalizationContext = { model: options.model, bodyModel: <its model facts>, ...`. Upstream's
+// normalizer keeps a system reminder as its own block only with mid-conversation system messages
+// (hasMidConversationSystemBeta of that body model); without them it may fold the effort line into
+// the tool result, which then takes no new per-message marker.
+const NORMALIZE_RE = (options) => new RegExp(`^( *)let \\w+ = \\{\\n\\1  model: ${escapeRe(options)}\\.model,\\n\\1  bodyModel: (\\w+),\\n`, "m");
 
 // module-level names (imports, classes, functions) only; every local is captured
 const moduleBound = (text, name) =>
@@ -99,14 +105,16 @@ ${i}    await beforeRequest();
 ${i}  } catch {}
 ${i}}
 `;
-const routerBlock = (i, fg, perTurn, options) => `${i}${MARK} (meow-router-session.js): a foreground main request hands the router the level the
-${i}// user's setting resolves to for it (its per-turn effort), whether it can carry the marker, how it would
-${i}// resolve another level, the model's ceiling, the permission layer's turn effort (a cap) and a hook's
-${i}// (a hold); the level the router returns is its own turn effort, below
+const routerBlock = (i, fg, perTurn, options, wrap, midConv) => `${i}${MARK} (meow-router-session.js): a foreground main request hands the router the level the
+${i}// user's setting resolves to for it (its per-turn effort), whether it can carry the marker and the effort
+${i}// line (the per-message beta, and mid-conversation system messages for the body model its messages are
+${i}// normalized for: without them upstream folds the line into the tool result), how it would resolve
+${i}// another level, the model's ceiling, the permission layer's turn effort (a cap) and a hook's (a hold);
+${i}// the level the router returns is its own turn effort, below
 ${i}let meowRouter = ${fg} ? levelForRequest({
 ${i}  model: ${options}.model,
 ${i}  baseline: ${perTurn},
-${i}  perMessage: meowPerMessage(),
+${i}  perMessage: meowPerMessage() && ${wrap}(() => hasMidConversationSystemBeta(${midConv})),
 ${i}  levelFor: (meowLevel) => ${perTurn} === undefined ? undefined : meowLevelOf(meowResolveOwn(meowLevel)),
 ${i}  ceiling: meowCeiling(),
 ${i}  turnEffort: ${options}.turnEffort,
@@ -145,8 +153,18 @@ function locate(text, file) {
   const sent = SENT_RE.exec(body);
   if (!sent || sent.index < own.index) throw new AnchorMissing(`${file}: where the request body's effort is read (let effort = body.output_config?.effort; ... hint = last.effort ?? null;), after the effort code`);
   const [sentText, si, , refused, , hint] = sent;
+  const norm = NORMALIZE_RE(options).exec(body);
+  if (!norm || norm.index < own.index) throw new AnchorMissing(`${file}: the body model the request's messages are normalized for (let normalizationContext = { model: ${options}.model, bodyModel: ..., ...), after the effort code`);
+  const midConv = norm[2];
+  if (!new RegExp(`^ *let ${escapeRe(midConv)} = `, "m").test(body.slice(0, start))) throw new AnchorMissing(`${file}: the normalized body model (${midConv}) is not declared in the request builder before its effort code`);
   const decl = /^( *)/.exec(body.slice(start))[1];
-  return { a, b, body, start, n, slice, isMain: main[1], classify: main[2], own, ownText, i, perTurn, options, fg: fg[1], isMainContext: fg[2], sent, sentText, si, refused, hint, decl };
+  return { a, b, body, start, n, slice, isMain: main[1], classify: main[2], own, ownText, i, perTurn, options, fg: fg[1], isMainContext: fg[2], sent, sentText, si, refused, hint, decl, midConv };
+}
+
+// The request builder's locals the router's code reads that patch 54's slice names don't cover: the
+// body model its messages are normalized for (`midConv`), so tests can run the slice with it.
+export function routerLocals(text, file = "meowcode-engine.js") {
+  return { midConv: locate(text, file).midConv };
 }
 
 function patchEngine(tree) {
@@ -157,7 +175,7 @@ function patchEngine(tree) {
     const { body, start, own, ownText, sent, sentText } = at;
     // from the end back, so each position still holds
     let out = body.slice(0, sent.index + sentText.length) + ranBlock(at.si, at.hint, at.refused) + body.slice(sent.index + sentText.length);
-    out = out.slice(0, own.index) + routerBlock(at.i, at.fg, at.perTurn, at.options) + ownLine(ownText) + out.slice(own.index + ownText.length);
+    out = out.slice(0, own.index) + routerBlock(at.i, at.fg, at.perTurn, at.options, at.n.wrap, at.midConv) + ownLine(ownText) + out.slice(own.index + ownText.length);
     out = out.slice(0, start) + waitBlock(at.decl, at.isMain) + out.slice(start);
     tree.write(file, text.slice(0, at.a) + out + text.slice(at.b));
   }
@@ -474,32 +492,36 @@ async function checkWait(block, isMain, file) {
 
 // The effort code, run (patch 54's slice, with stand-ins for upstream's effort functions and the
 // router): a main interactive request hands the router its baseline, marker, caps and hold facts,
-// and applies the level it returns as its turn effort (in the marker only); an agent's request
-// never asks.
-function checkRouterSlice(etext, file, isMainContext) {
+// and applies the level it returns as its turn effort (in the marker only); it can carry the marker
+// only with mid-conversation system messages for the body model it is normalized for; an agent's
+// request never asks.
+function checkRouterSlice(etext, file, isMainContext, midConv) {
   const slice = effortSlice(etext, file);
   const n = slice.names;
   const BETA = { header: "per-message-effort" };
   const CREDENTIALS = { accessToken: "t" };
-  const run = ({ main = true, source = "repl_main_thread", level, thinking = { type: "adaptive" }, hook, turnEffort, perMessage = true }) => {
+  const FACTS = { model: "m", capabilities: {} }; // the normalized body model
+  const run = ({ main = true, source = "repl_main_thread", level, thinking = { type: "adaptive" }, hook, turnEffort, perMessage = true, midConversation = true }) => {
     const calls = [];
+    const asked = [];
     const router = { effort: level, ran() {} };
     let r;
     try {
       r = runEffortSlice(slice, standIns({
         [n.options]: { model: "m", effortValue: "high", turnEffort, hookEffortValue: hook, agentId: main ? undefined : "a1", querySource: main ? source : "agent:custom", agentContext: { agentType: main ? "main" : "subagent" }, credentials: CREDENTIALS },
         [isMainContext]: (c) => c.agentType === "main",
-        [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: "m", [n.bodyModel]: "m",
+        [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: "m", [n.bodyModel]: "m", [midConv]: FACTS,
         [n.wrap]: (f) => f(), [n.cap]: (l) => l,
         resolveEffortLevel: (m, value, o = {}) => o.hookEffortValue ?? o.turnEffort ?? value,
         supportsEffort: () => true, normalizeEffortLevel: (l) => l, supportsPerTurnEffort: () => true, resolveModelIdentity: (m) => m,
+        hasMidConversationSystemBeta: (m) => (asked.push(m), midConversation),
         ownTurnEffort: () => undefined,
         levelForRequest: (req) => (calls.push(req), router),
       }), ["meowRouter"]);
     } catch (e) {
       throw new AnchorMissing(`${file}: the router's level, run: the effort code throws (${e?.message ?? e})`);
     }
-    return { ...r, calls, router };
+    return { ...r, calls, router, asked };
   };
   const fail = (what, got) => {
     throw new AnchorMissing(`${file}: the router's level, run: ${what} (got ${JSON.stringify(got)})`);
@@ -518,6 +540,9 @@ function checkRouterSlice(etext, file, isMainContext) {
   if (hooked.calls[0]?.hookEffort !== "xhigh" || hooked.calls[0].levelFor("low") !== "xhigh" || hooked.perTurn !== "xhigh") fail("a hook's effort reaches the router as a hold and ranks above any level", hooked.calls[0]);
   const plain = run({ level: undefined, perMessage: false });
   if (plain.calls[0]?.perMessage !== false || plain.perTurn !== "high" || plain.resolved !== "high") fail("a request that can't carry the marker says so, and keeps its level when the router stands down", plain.calls[0]);
+  if (routed.asked.length < 1 || routed.asked.some((m) => m !== FACTS)) fail("whether the line keeps its own block is asked of the body model the request's messages are normalized for", routed.asked);
+  const folded = run({ level: undefined, midConversation: false });
+  if (folded.calls[0]?.perMessage !== false || folded.perTurn !== "high" || folded.resolved !== "high") fail("without mid-conversation system messages a request can't carry the effort line, so it says it can't carry the marker", folded.calls[0]);
   const sdk = run({ level: undefined, source: "sdk" });
   if (sdk.calls[0]?.querySource !== "sdk" || sdk.perTurn !== "high") fail("an sdk request tells the router its source (the router then stands aside)", sdk.calls[0]);
   const agent = run({ main: false, level: "low" });
@@ -722,13 +747,13 @@ export default {
     if (body.indexOf("await beforeRequest()") !== body.lastIndexOf("await beforeRequest()")) throw new AnchorMissing(`${file}: the request builder waits for the router more than once`);
     await checkWait(wait.slice(wait.indexOf(`${at.decl}if (`)), at.isMain, file);
     // the router's level: asked for just before patch 54's own turn effort, which takes it
-    const router = routerBlock(at.i, at.fg, at.perTurn, at.options);
+    const router = routerBlock(at.i, at.fg, at.perTurn, at.options, at.n.wrap, at.midConv);
     if (!at.ownText.endsWith(" ?? meowRouter?.effort;\n") || body.slice(at.own.index - router.length, at.own.index) !== router) throw new AnchorMissing(`${file}: a foreground main request does not take the router's level as its own turn effort`);
     if (!at.slice.code.includes(router)) throw new AnchorMissing(`${file}: the router's level is not asked for inside the request's effort code`);
     // the level the request went out at, once its body is built
     const ran = ranBlock(at.si, at.hint, at.refused);
     if (!body.startsWith(ran, at.sent.index + at.sentText.length)) throw new AnchorMissing(`${file}: the request does not report the level it went out at (meowRouter?.ran(...)) where its body's effort is read`);
-    checkRouterSlice(text, file, at.isMainContext);
+    checkRouterSlice(text, file, at.isMainContext, at.midConv);
 
     // the main request's usage: just before the session totals, for the main loop's own requests
     const usage = usageCode(text, file);
