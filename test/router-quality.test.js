@@ -116,14 +116,19 @@ describe("classifier", () => {
   test("returns null on malformed answers", async () => {
     const run = async (reply) =>
       classifyNextMessage({ previous: { request: "x", lastReply: "y" }, message: "z", query: stub(reply).query });
-    expect(await run(ok("not json"))).toBeNull();
-    expect(await run(ok('{"kind": "praise", "severity": 0}'))).toBeNull();
-    expect(await run(ok('{"kind": "correction"}'))).toBeNull();
-    expect(await run(ok('{"kind": "correction", "severity": "high"}'))).toBeNull();
-    expect(await run(ok("[1, 2]"))).toBeNull();
-    expect(await run(ok(""))).toBeNull();
-    expect(await run({ ...ok('{"kind": "approval", "severity": 0}'), isError: true })).toBeNull();
-    expect(await run(null)).toBeNull();
+    // a malformed or errored answer is no signal, but its cost is kept: it may have been billed
+    const none = (costUsd = 0.0002) => ({ kind: null, severity: null, costUsd });
+    expect(await run(ok("not json"))).toEqual(none());
+    expect(await run(ok('{"kind": "praise", "severity": 0}'))).toEqual(none());
+    expect(await run(ok('{"kind": "correction"}'))).toEqual(none());
+    expect(await run(ok('{"kind": "correction", "severity": "high"}'))).toEqual(none());
+    expect(await run(ok("[1, 2]"))).toEqual(none());
+    expect(await run(ok("", 0.0003))).toEqual(none(0.0003));
+    expect(await run({ ...ok('{"kind": "approval", "severity": 0}', 0.0004), isError: true })).toEqual(none(0.0004));
+    expect(await run({ text: "nope", isError: false, costUsd: "free" })).toEqual(none(0));
+    // a query that resolves to nothing has no cost to keep
+    expect(await run(null)).toEqual(none(0));
+    // only a query that throws, or no query at all, gives a plain null
     expect(await run(() => { throw new Error("api down"); })).toBeNull();
     // a query that throws before it returns a promise is a null too, never a throw
     expect(await classifyNextMessage({ previous: { request: "x" }, message: "z", query: () => { throw new Error("sync"); } })).toBeNull();
@@ -206,10 +211,15 @@ describe("audit sampling", () => {
     // a turn's first step doubles it
     expect(markForAudit({ switched: false, raised: false, step: 0 }, opts(0.19))).toBe(true);
     expect(markForAudit({ switched: false, raised: false, step: 0 }, opts(0.21))).toBe(false);
-    // the factors multiply, capped at 1
-    expect(markForAudit({ switched: true, raised: true, step: 0 }, opts(0.99))).toBe(true);
-    expect(markForAudit({ switched: true, raised: true, step: 2 }, opts(0.89, 0.1))).toBe(true);
-    expect(markForAudit({ switched: true, raised: true, step: 2 }, opts(0.91, 0.1))).toBe(false);
+    // the factors do not multiply: the largest that applies wins, so a raising switch on a turn's
+    // first step at base 0.1 is 0.3, not 1
+    expect(markForAudit({ switched: true, raised: true, step: 0 }, opts(0.29))).toBe(true);
+    expect(markForAudit({ switched: true, raised: true, step: 0 }, opts(0.31))).toBe(false);
+    expect(markForAudit({ switched: true, raised: true, step: 2 }, opts(0.29))).toBe(true);
+    expect(markForAudit({ switched: true, raised: true, step: 2 }, opts(0.31))).toBe(false);
+    expect(markForAudit({ switched: true, raised: false, step: 0 }, opts(0.31))).toBe(false);
+    // capped at 1
+    expect(markForAudit({ switched: true, raised: false, step: 3 }, opts(0.99, 0.5))).toBe(true);
     // a zero or missing probability never marks
     expect(markForAudit({ switched: true, raised: true, step: 0 }, opts(0, 0))).toBe(false);
     expect(markForAudit({ switched: true, raised: true, step: 0 }, { random: at(0) })).toBe(false);
@@ -439,16 +449,22 @@ describe("auditor", () => {
     const long = stub(ok(JSON.stringify({ verdict: "too high", better: "low", confidence: 0.6, note: Array(50).fill("word").join(" ") })));
     expect((await auditStep({ excerpt: "x", decision, baseline: "medium", query: long.query })).note.split(" ")).toHaveLength(30);
 
-    // malformed answers are null, never a throw
+    // a malformed or errored answer is no verdict, but its cost is kept; never a throw
     const bad = async (reply) => auditStep({ excerpt: "x", decision, baseline: "medium", caps: [], query: stub(reply).query });
-    expect(await bad(ok("nope"))).toBeNull();
-    expect(await bad(ok('{"verdict": "wrong", "better": "high", "confidence": 0.5, "note": "x"}'))).toBeNull();
-    expect(await bad(ok('{"verdict": "too low", "better": "max", "confidence": 0.5, "note": "x"}'))).toBeNull();
-    expect(await bad(ok('{"verdict": "too low", "better": "high", "confidence": "sure", "note": "x"}'))).toBeNull();
-    expect(await bad(ok('{"verdict": "too low", "better": "high", "confidence": 0.5, "note": 3}'))).toBeNull();
-    expect(await bad({ ...ok('{"verdict": "right", "better": "low", "confidence": 0.5, "note": "x"}'), isError: true })).toBeNull();
+    const noVerdict = (costUsd = 0.0002) => ({ verdict: null, better: null, confidence: null, note: null, costUsd });
+    expect(await bad(ok("nope", 0.039))).toEqual(noVerdict(0.039));
+    expect(await bad(ok('{"verdict": "wrong", "better": "high", "confidence": 0.5, "note": "x"}'))).toEqual(noVerdict());
+    expect(await bad(ok('{"verdict": "too low", "better": "max", "confidence": 0.5, "note": "x"}'))).toEqual(noVerdict());
+    expect(await bad(ok('{"verdict": "too low", "better": "high", "confidence": "sure", "note": "x"}'))).toEqual(noVerdict());
+    expect(await bad(ok('{"verdict": "too low", "better": "high", "confidence": 0.5, "note": 3}'))).toEqual(noVerdict());
+    expect(await bad({ ...ok('{"verdict": "right", "better": "low", "confidence": 0.5, "note": "x"}', 0.04), isError: true })).toEqual(noVerdict(0.04));
+    expect(await bad(null)).toEqual(noVerdict(0));
+    // a query that throws, no query, or no excerpt to audit (no call made) gives a plain null
     expect(await bad(() => { throw new Error("api"); })).toBeNull();
-    expect(await auditStep({ excerpt: null, decision, baseline: "medium", query: stub(ok("{}")).query })).toBeNull();
+    expect(await auditStep({ excerpt: "x", decision, baseline: "medium", query: undefined })).toBeNull();
+    const unused = stub(ok("{}"));
+    expect(await auditStep({ excerpt: null, decision, baseline: "medium", query: unused.query })).toBeNull();
+    expect(unused.calls).toHaveLength(0);
     // fenced answers read
     expect(await bad(ok('```json\n{"verdict": "right", "better": "low", "confidence": 0.5, "note": "reading files"}\n```'))).toEqual({
       verdict: "right", better: "low", confidence: 0.5, note: "reading files", costUsd: 0.0002,

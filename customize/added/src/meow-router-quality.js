@@ -41,19 +41,20 @@ function fenced(text, label) {
 }
 
 // Runs one side query and reads its answer with `parse`. Resolves to the parsed answer plus the
-// call's cost, or null when the query fails, reports an error or answers something unreadable;
-// it never rejects, so a classifier or auditor problem only loses that one record.
-async function ask(query, args, parse) {
+// call's cost. An answer that reports an error or can't be read resolves to `empty` plus the
+// cost, since a call that resolved may still have been billed and the budget must count it. Only
+// a query that throws resolves to null. It never rejects, so a classifier or auditor problem
+// only loses that one record.
+async function ask(query, args, parse, empty) {
   let res;
   try {
     res = await query(args);
   } catch {
     return null;
   }
-  if (!res || res.isError) return null;
-  const parsed = parse(parseJson(res.text));
-  if (!parsed) return null;
-  return { ...parsed, costUsd: finite(res.costUsd) ? res.costUsd : 0 };
+  const costUsd = finite(res?.costUsd) ? res.costUsd : 0;
+  const parsed = res && !res.isError ? parse(parseJson(res.text)) : null;
+  return { ...(parsed ?? empty), costUsd };
 }
 
 // ---- the next message's signal -------------------------------------------------------------------
@@ -105,8 +106,9 @@ function parseSignal(obj) {
 
 // Classifies the user's next message against the previous turn on the router's model (`model`
 // and `effort`, which the caller takes from the router's choice; Haiku at medium by default).
-// Resolves to { kind, severity, costUsd }, or null when the query fails or the answer is
-// malformed; never rejects.
+// Resolves to { kind, severity, costUsd }; to { kind: null, severity: null, costUsd } when the
+// answer reports an error or is malformed (no signal, but the cost counts); to null when there
+// is no query or it throws. Never rejects.
 export async function classifyNextMessage({ previous, message, query, signal, model = "haiku", effort = "medium" } = {}) {
   if (typeof query !== "function") return null;
   const prev = previous && typeof previous === "object" ? previous : {};
@@ -119,6 +121,7 @@ export async function classifyNextMessage({ previous, message, query, signal, mo
     query,
     { systemPrompt: CLASSIFY_PROMPT, userPrompt, schema: CLASSIFY_SCHEMA, model, effort, querySource: "meow_router_signal", maxTokens: 1000, signal },
     parseSignal,
+    { kind: null, severity: null },
   );
 }
 
@@ -166,14 +169,12 @@ export function auditProbability({ budgetLeftUsd, stepsPerMonth, costPerAudit } 
   return Math.min(1, budgetLeftUsd / expected);
 }
 
-// Whether to audit a step. The base probability is multiplied by 3 for a switch, by 3 for a raise
-// and by 2 for a turn's first step (the factors combine), then capped at 1.
+// Whether to audit a step. The base probability is oversampled by the largest factor that
+// applies (3 for a switch, 3 for a raise, 2 for a turn's first step; the factors do not
+// multiply, since a raise is usually also a switch), then capped at 1.
 export function markForAudit({ switched, raised, step } = {}, { probability, random = Math.random } = {}) {
   if (!finite(probability) || probability <= 0) return false;
-  let p = probability;
-  if (switched) p *= 3;
-  if (raised) p *= 3;
-  if (step === 0) p *= 2;
+  const p = probability * Math.max(switched ? 3 : 1, raised ? 3 : 1, step === 0 ? 2 : 1);
   return random() < Math.min(1, p);
 }
 
@@ -526,8 +527,10 @@ function decisionText(decision, baseline) {
 }
 
 // Asks the auditor (`choice`, a key of AUDIT_MODELS, Opus at medium by default) whether a step's
-// level was right. Resolves to { verdict, better, confidence, note, costUsd }, or null when there
-// is no excerpt, the query fails or the answer is malformed; never rejects.
+// level was right. Resolves to { verdict, better, confidence, note, costUsd }; to the same with
+// every field but costUsd null when the answer reports an error or is malformed (no verdict, but
+// the cost counts); to null when there is no excerpt (no call is made), no query, or it throws.
+// Never rejects.
 export async function auditStep({ excerpt, decision, baseline, caps, query, choice, signal } = {}) {
   if (typeof query !== "function" || typeof excerpt !== "string" || !excerpt) return null;
   const { model, effort } = AUDIT_MODELS[choice] ?? AUDIT_MODELS[DEFAULT_AUDIT];
@@ -541,5 +544,6 @@ export async function auditStep({ excerpt, decision, baseline, caps, query, choi
     query,
     { systemPrompt: AUDIT_PROMPT, userPrompt, schema: AUDIT_SCHEMA, model, effort, querySource: "meow_router_audit", maxTokens: 4000, signal },
     parseAudit,
+    { verdict: null, better: null, confidence: null, note: null },
   );
 }
