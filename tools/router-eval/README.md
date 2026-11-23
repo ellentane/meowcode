@@ -56,9 +56,11 @@ tuning half (0.5–0.95; only thresholds that route count) and prints, per candi
 - an exploration that holds every answer to one level under the user's level;
 - the threshold sweep on the tuning half.
 
-It recommends the cheapest candidate and timing whose threshold met within one ≥ 85% and too low
-≤ 10% on the tuning half, that routes, that ran every call, and that has within one ≥ 85%, too low
-≤ 10% and a lag cost of at most 3 points on the held-out half (Ruling 24).
+A candidate and timing passes when its threshold met within one ≥ 85% and too low ≤ 10% on the
+tuning half, it ran every call, it switches at least 0.25 times per turn, and it has within one
+≥ 85%, too low ≤ 10% and a lag cost of at most 3 points on the held-out half (Ruling 24). Among
+those that pass, the report recommends the one with the largest gain in agreement over the router
+off, ties to the lower router spend per turn (Ruling 26).
 
 ## Model calls and budget
 

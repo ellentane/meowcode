@@ -27,6 +27,8 @@ export const CANDIDATES = Object.keys(ROUTER_MODELS);
 // too low, and the lag cost (agreement if every answer were instant, less agreement as they
 // landed), at most 3 points
 export const BAR = { withinOne: 0.85, tooLow: 0.1, lagCost: 0.03 };
+// a recommended router must act: at least this many switches per turn on the held-out half (Ruling 26)
+export const MIN_SWITCHES = 0.25;
 // the confidence thresholds the tuning half sweeps
 export const SWEEP = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95];
 // the router's own decision cap (Ruling 20): an answer past it would have been cut in the app
@@ -467,13 +469,14 @@ export function pickThreshold(results) {
   return { ...sorted[0], withinBar: within.length > 0 };
 }
 
-// The recommendation: the cheapest candidate and timing (router spend per turn on the held-out
-// half) whose threshold met the agreement bar on the tuning half, that routes on the held-out
-// half, ran every call, and meets the bar there (lag cost included); or null.
+// The recommendation (Ruling 26): among candidates and timings whose threshold met the agreement
+// bar on the tuning half, that ran every call, that switch at least MIN_SWITCHES times per turn
+// and meet the bar on the held-out half (lag cost included), the one with the largest gain in
+// agreement over the router off, ties to the lower router spend per turn; or null.
 export function recommend(rows) {
-  const ok = rows.filter((r) => r.withinBarOnTune && r.held.switchesPerTurn > 0 && !r.held.missing && meetsBar(r.held));
+  const ok = rows.filter((r) => r.withinBarOnTune && r.held.switchesPerTurn >= MIN_SWITCHES && !r.held.missing && meetsBar(r.held));
   if (!ok.length) return null;
-  return [...ok].sort((a, b) => a.held.costPerTurn - b.held.costPerTurn || b.held.agreement - a.held.agreement)[0];
+  return [...ok].sort((a, b) => b.held.dAgreement - a.held.dAgreement || a.held.costPerTurn - b.held.costPerTurn)[0];
 }
 
 // ---- model calls and the budget ----------------------------------------------------------------
@@ -1237,9 +1240,9 @@ async function report(o) {
   L.push("");
   L.push("## Recommendation");
   L.push("");
-  L.push(`Bar (held-out half): within one ≥ ${BAR.withinOne * 100}%, too low ≤ ${BAR.tooLow * 100}%, lag cost ≤ ${BAR.lagCost * 100} points; the threshold must have met within one and too low on the tuning half and must route (switches per turn above 0); a run with missing calls is not taken. The cheapest by router spend per turn wins.`);
+  L.push(`Bar (held-out half): within one ≥ ${BAR.withinOne * 100}%, too low ≤ ${BAR.tooLow * 100}%, lag cost ≤ ${BAR.lagCost * 100} points; the threshold must have met within one and too low on the tuning half; at least ${MIN_SWITCHES} switches per turn; a run with missing calls is not taken. Among those that pass, the largest gain in agreement over the router off wins, ties to the lower router spend per turn.`);
   L.push("");
-  L.push(best ? `**${best.candidate}, ${best.timing} timing, confidence threshold ${best.threshold}** (held-out: within one ${pct(best.held.withinOne)}${ci(best.heldBoot.withinOne)}, too low ${pct(best.held.tooLow)}${ci(best.heldBoot.tooLow)}, lag cost ${pts(best.held.lagCost)} pts, ${usd(best.held.costPerTurn)} per turn).` : "**No candidate meets the bar.** Keep the defaults and leave the router in shadow (or off).");
+  L.push(best ? `**${best.candidate}, ${best.timing} timing, confidence threshold ${best.threshold}** (held-out: agreement ${pct(best.held.agreement)}, ${pts(best.held.dAgreement)} pts over the router off; within one ${pct(best.held.withinOne)}${ci(best.heldBoot.withinOne)}, too low ${pct(best.held.tooLow)}${ci(best.heldBoot.tooLow)}, lag cost ${pts(best.held.lagCost)} pts${ptsCi(best.heldBoot.lagCost)}, ${best.held.switchesPerTurn.toFixed(2)} switches per turn, ${usd(best.held.costPerTurn)} per turn).` : "**No candidate meets the bar.** Keep the defaults and leave the router in shadow (or off).");
   const text = L.join("\n") + "\n";
   fs.writeFileSync(path.join(o.out, "report.md"), text);
   const slim = (m) => (m ? Object.fromEntries(Object.entries(m).filter(([k]) => k !== "perTurn")) : m);

@@ -198,15 +198,26 @@ describe("scoring", () => {
   });
 
   test("the recommendation needs routing, the bar on the tuning half, and a small lag cost", () => {
-    const held = { withinOne: 0.9, tooLow: 0.05, lagCost: 0.01, switchesPerTurn: 0.5, costPerTurn: 0.002, agreement: 0.5, missing: 0 };
+    const held = { withinOne: 0.9, tooLow: 0.05, lagCost: 0.01, switchesPerTurn: 0.5, costPerTurn: 0.002, agreement: 0.5, dAgreement: 0.05, missing: 0 };
     const row = (o) => ({ candidate: "c", timing: "step", threshold: 0.7, withinBarOnTune: true, ...o, held: { ...held, ...o.held } });
     expect(recommend([row({})])).not.toBeNull();
     expect(recommend([row({ withinBarOnTune: false })])).toBeNull();
     expect(recommend([row({ held: { switchesPerTurn: 0 } })])).toBeNull();
     expect(recommend([row({ held: { lagCost: 0.05 } })])).toBeNull();
     expect(recommend([row({ held: { missing: 2 } })])).toBeNull();
-    const cheap = row({ candidate: "cheap", held: { costPerTurn: 0.001 } });
-    expect(recommend([row({}), cheap]).candidate).toBe("cheap");
+  });
+
+  test("the recommendation prefers the largest gain over the router off, then the lower cost", () => {
+    const held = { withinOne: 0.9, tooLow: 0.05, lagCost: 0.01, switchesPerTurn: 0.5, costPerTurn: 0.002, agreement: 0.5, dAgreement: 0.05, missing: 0 };
+    const row = (candidate, o) => ({ candidate, timing: "points", threshold: 0.75, withinBarOnTune: true, held: { ...held, ...o } });
+    // a router that rarely acts is never taken, however cheap
+    expect(recommend([row("rare", { switchesPerTurn: 0.11, costPerTurn: 0.0015, dAgreement: 0.03 })])).toBeNull();
+    expect(recommend([row("floor", { switchesPerTurn: 0.25 })])).not.toBeNull();
+    const cheap = row("cheap", { costPerTurn: 0.0015, dAgreement: 0.03 });
+    const better = row("better", { costPerTurn: 0.0018, dAgreement: 0.11 });
+    expect(recommend([cheap, better]).candidate).toBe("better");
+    const tie = row("tie", { costPerTurn: 0.001, dAgreement: 0.11 });
+    expect(recommend([cheap, better, tie]).candidate).toBe("tie");
   });
 });
 
