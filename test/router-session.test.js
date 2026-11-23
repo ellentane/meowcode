@@ -1,0 +1,1172 @@
+// The effort router's runtime (meow-router-session.js), driven the way the request builder, the
+// query loop and the turn controller will drive it, with stand-ins for the side query, the
+// settings, the session id, the clock, the timers and the log.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  EFFORT_LINE,
+  beforeRequest,
+  configureRouter,
+  endTurn,
+  levelForRequest,
+  onReset,
+  onToolCallsDispatched,
+  onToolResults,
+  onUserTurn,
+  recordUsage,
+  routerLevel,
+  runAudits,
+  stepLine,
+  subscribeRouterLevel,
+  takeRouterChanges,
+} from "../customize/added/src/meow-router-session.js";
+import { stepRecord, turnRecord } from "../customize/added/src/meow-router-log.js";
+import { THRESHOLDS } from "../customize/added/src/meow-router.js";
+
+const START = Date.parse("2026-11-23T10:00:00.000Z");
+const iso = (t) => new Date(t).toISOString();
+const SESSION = "5e551011-0000-4000-8000-0000000000aa";
+const MODEL = "claude-opus-5-5";
+const FIXTURE = path.join(import.meta.dir, "fixtures", "router", "transcript.jsonl");
+const FIXTURE_SESSION = "5e551011-0000-4000-8000-000000000001";
+
+// lets every pending promise callback run
+const flush = async () => {
+  for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+// A router configured with stand-ins. `h.calls` holds every side query, each with resolve and
+// reject; `h.records` every record written; `h.history` other sessions' records in the log.
+function harness({ settings = {}, history = [] } = {}) {
+  const h = {
+    t: START,
+    timers: new Map(),
+    seq: 0,
+    calls: [],
+    records: [],
+    history: [...history],
+    reads: 0,
+    session: SESSION,
+    env: undefined,
+    rand: 0.99,
+    msg: 0,
+    settings: {
+      routerMode: "on",
+      routerModel: "haiku-medium",
+      routerTiming: "step",
+      routerRows: true,
+      routerBudget: 20,
+      routerAuditBudget: 5,
+      routerAuditModel: "opus-medium",
+      maxEffort: null,
+      ...settings,
+    },
+  };
+  // runs the timers that fall due, in time order, moving the clock as it goes
+  h.advance = (ms) => {
+    const end = h.t + ms;
+    for (;;) {
+      let next = null;
+      for (const [id, x] of h.timers) if (x.at <= end && (!next || x.at < next[1].at)) next = [id, x];
+      if (!next) break;
+      h.timers.delete(next[0]);
+      h.t = next[1].at;
+      next[1].fn();
+    }
+    h.t = end;
+  };
+  const byType = (type) => () => h.records.filter((r) => r.type === type);
+  const bySource = (source) => () => h.calls.filter((c) => c.args.querySource === source);
+  h.steps = byType("step");
+  h.turns = byType("turn");
+  h.sessions = byType("session");
+  h.signalRecords = byType("signal");
+  h.auditRecords = byType("audit");
+  h.decisions = bySource("meow_router");
+  h.signals = bySource("meow_router_signal");
+  h.audits = bySource("meow_router_audit");
+  configureRouter({
+    query: (args) => new Promise((resolve, reject) => h.calls.push({ args, resolve, reject })),
+    settings: () => h.settings,
+    sessionId: () => h.session,
+    now: () => h.t,
+    random: () => h.rand,
+    timers: {
+      setTimeout: (fn, ms) => {
+        const id = ++h.seq;
+        h.timers.set(id, { at: h.t + Math.max(0, ms ?? 0), fn });
+        return { id, unref() {} };
+      },
+      clearTimeout: (handle) => h.timers.delete(handle?.id),
+    },
+    log: (r) => {
+      h.records.push(r);
+      return true;
+    },
+    envEffort: () => h.env,
+    priceOutput: (model, tokens) => tokens * 0.00002,
+    readLog: () => {
+      h.reads += 1;
+      return [...h.history, ...h.records];
+    },
+  });
+  return h;
+}
+
+function userTurn(h, { uuid = `u${++h.msg}`, text = "Fix the failing date test", human = true, baseline = "high" } = {}) {
+  const messages = [{ type: "user", uuid, message: { role: "user", content: text } }];
+  onUserTurn({ messages, human, baseline, model: MODEL });
+  return uuid;
+}
+
+function request(h, over = {}) {
+  return levelForRequest({
+    model: MODEL,
+    baseline: "high",
+    perMessage: true,
+    levelFor: (l) => l,
+    ceiling: "max",
+    turnEffort: undefined,
+    hookEffort: undefined,
+    querySource: "repl_main_thread",
+    credentials: { token: "t" },
+    ...over,
+  });
+}
+
+// one main request through its response: the level it asks for, ran(), and its usage
+function send(h, over = {}, { requestId = `req_${++h.msg}`, output = 200 } = {}) {
+  const r = request(h, over);
+  r.ran(r.effort ?? ("baseline" in over ? over.baseline : "high"));
+  recordUsage({
+    usage: { input_tokens: 1000, output_tokens: output, cache_read_input_tokens: 5000, cache_creation_input_tokens: 300 },
+    costUsd: 0.05,
+    requestId,
+    ms: 4000,
+    ttftMs: 900,
+  });
+  return r;
+}
+
+function dispatch(h, tools = [{ name: "Read", input: { file_path: "/repo/a.js" } }], messageUuid = `msg_${++h.msg}`) {
+  const toolUses = tools.map((t, i) => ({ type: "tool_use", id: `tu_${h.msg}_${i}`, ...t }));
+  onToolCallsDispatched({ assistantText: "Let me look.", toolUses, messageUuid, thinkingMs: 1500 });
+  return toolUses;
+}
+
+function results(toolUses, outs = []) {
+  onToolResults({
+    results: toolUses.map((u, i) => ({
+      tool_use_id: u.id,
+      name: u.name,
+      content: outs[i]?.content ?? "ok",
+      is_error: outs[i]?.is_error ?? false,
+    })),
+  });
+}
+
+const reply = (level, { confidence = 0.9, kind = "read", reason = "reading files for context", costUsd = 0.0004 } = {}) => ({
+  text: JSON.stringify({ level, confidence, kind, reason }),
+  usage: { input_tokens: 900, output_tokens: 40, cache_read_input_tokens: 2400 },
+  costUsd,
+  model: "claude-haiku-5-5",
+  isError: false,
+});
+
+async function answer(call, value) {
+  call.resolve(value);
+  await flush();
+}
+
+let saved;
+let dir;
+beforeEach(() => {
+  saved = { config: process.env.CLAUDE_CONFIG_DIR, home: process.env.HOME };
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-session-"));
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  process.env.HOME = dir;
+});
+afterEach(() => {
+  // aborts whatever a test left in flight, so no router call outlives it
+  configureRouter({ log: () => true, readLog: () => [] });
+  for (const [k, v] of [["CLAUDE_CONFIG_DIR", saved.config], ["HOME", saved.home]]) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("deciding and applying", () => {
+  test("shadow never waits or changes a request", async () => {
+    const h = harness({ settings: { routerMode: "shadow" } });
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(1);
+    let waiting = true;
+    beforeRequest().then(() => (waiting = false));
+    await flush();
+    expect(waiting).toBe(false);
+    expect(h.timers.size).toBe(0);
+
+    await answer(h.decisions()[0], reply("low"));
+    expect(send(h).effort).toBeUndefined();
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBeUndefined();
+    tu = dispatch(h);
+    await answer(h.decisions()[2], reply("xhigh", { kind: "debug", reason: "debugging a failing test" }));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBeUndefined();
+    endTurn({ interrupted: false, lastReply: "Done." });
+
+    const steps = h.steps();
+    expect(steps.map((s) => s.level)).toEqual(["high", "high", "high"]);
+    expect(steps.map((s) => s.wouldHave)).toEqual(["low", "low", "xhigh"]);
+    expect(steps.map((s) => s.switched)).toEqual([true, false, true]);
+    expect(steps.every((s) => s.why === "user" && s.line === false && s.mode === "shadow")).toBe(true);
+    expect(h.turns()[0]).toMatchObject({ levels: { high: 3 }, wouldHave: { low: 2, xhigh: 1 }, down: false, up: false });
+    expect(takeRouterChanges()).toEqual([]);
+    expect(routerLevel()).toBeNull();
+  });
+
+  test("turn start waits up to 1500 ms then runs at the user's level", async () => {
+    const h = harness();
+    userTurn(h);
+    let done = false;
+    beforeRequest().then(() => (done = true));
+    h.advance(THRESHOLDS.turnStartWaitMs - 1);
+    await flush();
+    expect(done).toBe(false);
+    h.advance(1);
+    await flush();
+    expect(done).toBe(true);
+    expect(send(h).effort).toBeUndefined();
+    // it comes back after the request went out: recorded as late, never applied to it
+    await answer(h.decisions()[0], reply("low"));
+    endTurn({});
+    expect(h.steps()[0]).toMatchObject({ level: "high", switched: false, decision: { at: "turn", level: "low", ready: false } });
+
+    // a decision inside the budget ends the wait as it lands and sets the first request's level
+    userTurn(h);
+    done = false;
+    beforeRequest().then(() => (done = true));
+    h.advance(400);
+    await answer(h.decisions()[1], reply("low"));
+    expect(done).toBe(true);
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+    expect(h.steps()[1]).toMatchObject({
+      level: "low",
+      why: "router",
+      switched: true,
+      line: false,
+      decision: { at: "turn", level: "low", ready: true, latencyMs: 400 },
+    });
+
+    // an older call aborted as the next turn starts doesn't end that turn's wait
+    userTurn(h);
+    await answer(h.decisions()[2], reply("high"));
+    send(h);
+    dispatch(h);
+    userTurn(h);
+    done = false;
+    beforeRequest().then(() => (done = true));
+    await flush();
+    expect(h.decisions()[3].args.signal.aborted).toBe(true);
+    expect(done).toBe(false);
+    h.advance(THRESHOLDS.turnStartWaitMs);
+    await flush();
+    expect(done).toBe(true);
+  });
+
+  test("mid-loop never waits and applies a ready decision with one effort line", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high", { kind: "edit" }));
+    await beforeRequest();
+    send(h);
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBe("<system-reminder>Effort: low.</system-reminder>");
+
+    let waiting = true;
+    beforeRequest().then(() => (waiting = false));
+    await flush();
+    expect(waiting).toBe(false);
+    expect(h.timers.size).toBe(0);
+    expect(send(h).effort).toBe("low");
+    expect(routerLevel()).toBe("low");
+    tu = dispatch(h);
+    await answer(h.decisions()[2], reply("low"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+
+    const steps = h.steps();
+    expect(steps.map((s) => s.line)).toEqual([false, true, false]);
+    expect(steps.map((s) => s.level)).toEqual(["high", "low", "low"]);
+    expect(steps[1]).toMatchObject({ switched: true, why: "router", decision: { at: "step", level: "low", ready: true } });
+    expect(takeRouterChanges()).toEqual([{ level: "low", kind: "read", reason: "reading files for context" }]);
+    expect(takeRouterChanges()).toEqual([]);
+  });
+
+  test("a decision after the line point waits a step", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    let tu = dispatch(h);
+    results(tu);
+    expect(stepLine()).toBeNull();
+    // lands after the line point: the next request still runs at the committed level
+    await answer(h.decisions()[1], reply("low"));
+    expect(send(h).effort).toBeUndefined();
+    tu = dispatch(h);
+    results(tu);
+    expect(h.decisions()[1].args.signal.aborted).toBe(false);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    // the request after the line runs at exactly the level the line names
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+
+    const steps = h.steps();
+    expect(steps[1]).toMatchObject({ level: "high", line: false, switched: false, decision: { at: "step", level: "low", ready: false } });
+    expect(steps[2]).toMatchObject({ level: "low", line: true, switched: true });
+  });
+
+  test("drops a decision from an ended turn", async () => {
+    const h = harness();
+    // still in flight when the user interrupts
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    dispatch(h);
+    const late = h.decisions()[1];
+    endTurn({ interrupted: true });
+    expect(late.args.signal.aborted).toBe(true);
+    await answer(late, reply("low"));
+
+    // back during the tools, and the turn ended before its line point
+    userTurn(h);
+    await answer(h.decisions()[2], reply("high"));
+    send(h);
+    dispatch(h);
+    await answer(h.decisions()[3], reply("low"));
+    endTurn({ interrupted: true });
+
+    // the next turn runs at the user's level and adds no line for either; its own turn-start
+    // decision stays out, so nothing newer could stand in front of a stale one
+    userTurn(h);
+    expect(send(h).effort).toBeUndefined();
+    const tu = dispatch(h);
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBeUndefined();
+    endTurn({});
+
+    expect(h.steps().every((s) => s.level === "high" && s.line === false)).toBe(true);
+    expect(takeRouterChanges()).toEqual([]);
+    expect(routerLevel()).toBeNull();
+  });
+
+  test("a decision in flight at /clear is dropped", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    const tu = dispatch(h);
+    const pending = h.decisions()[1];
+    onReset();
+    expect(pending.args.signal.aborted).toBe(true);
+    await answer(pending, reply("low"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps().map((s) => [s.level, s.line])).toEqual([["high", false], ["high", false]]);
+  });
+
+  test("a newer step supersedes the decision in flight, and that is not a failure", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    for (let i = 0; i < 4; i++) {
+      send(h);
+      results(dispatch(h));
+      expect(stepLine()).toBeNull();
+    }
+    await flush();
+    const calls = h.decisions();
+    expect(calls).toHaveLength(5);
+    expect(calls.slice(1, 4).every((c) => c.args.signal.aborted)).toBe(true);
+    expect(calls[4].args.signal.aborted).toBe(false);
+
+    // still routing: not paused, and the newest decision applies
+    expect(send(h).effort).toBeUndefined();
+    await answer(calls[4], reply("low"));
+    results(dispatch(h));
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    endTurn({});
+
+    expect(h.sessions().filter((s) => s.event === "pause")).toEqual([]);
+    const steps = h.steps();
+    expect(steps.slice(1, 4).map((s) => s.decision)).toEqual([null, null, null]);
+    expect(steps.every((s) => s.standDown === null && s.why === "router")).toBe(true);
+    // it came back after its own line point, so it applied one step late
+    expect(steps[4].decision).toMatchObject({ level: "low", ready: false });
+  });
+
+  test("pauses after three failures without delaying steps", async () => {
+    const h = harness();
+    userTurn(h);
+    let done = false;
+    beforeRequest().then(() => (done = true));
+    h.decisions()[0].reject(new Error("offline"));
+    await flush();
+    // the first request goes as soon as the call fails, not at the end of the wait
+    expect(done).toBe(true);
+    expect(h.t).toBe(START);
+    expect(send(h).effort).toBeUndefined();
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], { text: "not json", usage: { input_tokens: 900, output_tokens: 3 }, costUsd: 0.0003, isError: false });
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBeUndefined();
+    tu = dispatch(h);
+    await answer(h.decisions()[2], { text: "", usage: null, costUsd: 0, isError: true });
+    results(tu);
+    expect(stepLine()).toBeNull();
+
+    // paused: requests stand down at once and no more calls are made, this turn or the next
+    expect(send(h).effort).toBeUndefined();
+    results(dispatch(h));
+    expect(stepLine()).toBeNull();
+    endTurn({});
+    userTurn(h);
+    let quick = false;
+    beforeRequest().then(() => (quick = true));
+    await flush();
+    expect(quick).toBe(true);
+    expect(send(h).effort).toBeUndefined();
+    endTurn({});
+    expect(h.decisions()).toHaveLength(3);
+
+    const steps = h.steps();
+    expect(steps[0].decision).toEqual({
+      at: "turn",
+      level: null,
+      confidence: null,
+      kind: null,
+      reason: null,
+      routerModel: "haiku-medium",
+      latencyMs: 0,
+      ready: false,
+      tokens: null,
+      costUsd: 0,
+    });
+    expect(steps[1].decision).toMatchObject({ at: "step", level: null, ready: false, costUsd: 0.0003, tokens: { input: 900, output: 3, cacheRead: null } });
+    expect(steps[1].routerCostUsd).toBe(0.0003);
+    expect(steps[2]).toMatchObject({ why: "stood-down", standDown: "paused", decision: { level: null } });
+    expect(steps[3]).toMatchObject({ why: "stood-down", standDown: "paused", decision: null });
+    expect(h.sessions().filter((s) => s.event === "pause")).toEqual([
+      expect.objectContaining({ event: "pause", mode: "on", reason: "api" }),
+    ]);
+
+    // /clear resumes it
+    onReset();
+    expect(h.sessions().filter((s) => s.event === "resume")).toHaveLength(1);
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(4);
+  });
+
+  test("follows an /effort change", async () => {
+    const h = harness();
+    userTurn(h, { baseline: "high" });
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    send(h);
+    tu = dispatch(h);
+    const stale = h.decisions()[2];
+    results(tu);
+    expect(stepLine()).toBeNull();
+
+    // /effort xhigh while the turn runs: the request sees a new baseline. The router resets and
+    // decides afresh; this request still runs at the level the last line set, the only level
+    // the API applies to it, and the next line returns the turn to the user's new level.
+    const r = send(h, { baseline: "xhigh" });
+    expect(stale.args.signal.aborted).toBe(true);
+    expect(r.effort).toBe("low");
+    tu = dispatch(h);
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("xhigh"));
+    expect(send(h, { baseline: "xhigh" }).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps().map((s) => [s.baseline, s.level, s.line])).toEqual([
+      ["high", "high", false],
+      ["high", "low", true],
+      ["xhigh", "low", false],
+      ["xhigh", "xhigh", true],
+    ]);
+
+    // and the next turn starts from the new level
+    userTurn(h, { baseline: "xhigh" });
+    await answer(h.decisions()[4], reply("xhigh"));
+    expect(send(h, { baseline: "xhigh" }).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps().at(-1)).toMatchObject({ baseline: "xhigh", level: "xhigh", switched: false });
+  });
+
+  test("a pause or a mode change mid-turn returns the turn to the user's level with a line", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    for (const i of [2, 3, 4]) {
+      expect(send(h).effort).toBe("low");
+      tu = dispatch(h);
+      h.decisions()[i].reject(new Error("offline"));
+      await flush();
+      results(tu);
+      // the API runs at low until a line says otherwise, so the pause takes one
+      expect(stepLine()).toBe(i < 4 ? null : EFFORT_LINE("high"));
+    }
+    expect(send(h).effort).toBeUndefined();
+    results(dispatch(h));
+    expect(stepLine()).toBeNull();
+    endTurn({});
+    expect(h.steps().slice(-2).map((s) => [s.standDown, s.level, s.line])).toEqual([
+      [null, "low", false],
+      ["paused", "high", true],
+    ]);
+
+    // the same when the user turns the router to shadow while it has the turn at low
+    const g = harness();
+    userTurn(g);
+    await answer(g.decisions()[0], reply("low"));
+    expect(send(g).effort).toBe("low");
+    g.settings.routerMode = "shadow";
+    results(dispatch(g));
+    expect(stepLine()).toBe(EFFORT_LINE("high"));
+    expect(send(g).effort).toBeUndefined();
+    results(dispatch(g));
+    expect(stepLine()).toBeNull();
+    endTurn({});
+  });
+
+  test("shadow, off and a hold never add a line, even when the user's level changes", async () => {
+    for (const mode of ["shadow", "off"]) {
+      const h = harness({ settings: { routerMode: mode } });
+      userTurn(h);
+      if (mode === "shadow") await answer(h.decisions()[0], reply("low"));
+      send(h);
+      results(dispatch(h));
+      expect(stepLine()).toBeNull();
+      // /effort xhigh while the turn runs
+      expect(send(h, { baseline: "xhigh" }).effort).toBeUndefined();
+      results(dispatch(h));
+      expect(stepLine()).toBeNull();
+      expect(send(h, { baseline: "xhigh" }).effort).toBeUndefined();
+      endTurn({});
+      expect(h.steps().every((s) => s.line === false)).toBe(true);
+    }
+    const g = harness();
+    userTurn(g);
+    send(g, { hookEffort: "medium" });
+    results(dispatch(g));
+    expect(stepLine()).toBeNull();
+    expect(send(g, { hookEffort: "medium", baseline: "xhigh" }).effort).toBeUndefined();
+    results(dispatch(g));
+    expect(stepLine()).toBeNull();
+    endTurn({});
+  });
+
+  test("a cap below the user's level does not lower the turn", async () => {
+    const h = harness({ settings: { maxEffort: "medium" } });
+    userTurn(h, { baseline: "high" });
+    await answer(h.decisions()[0], reply("xhigh", { kind: "design" }));
+    expect(send(h, { turnEffort: "low" }).effort).toBeUndefined();
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("xhigh", { kind: "debug" }));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h, { turnEffort: "low" }).effort).toBeUndefined();
+    tu = dispatch(h);
+    await answer(h.decisions()[2], reply("low"));
+    results(tu);
+    // the caps limit raises only: the router may still go lower
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    endTurn({});
+    expect(h.steps()[0]).toMatchObject({ caps: ["medium", "low"], baseline: "high", level: "high" });
+
+    // a cap above the user's level stops a raise there
+    const g = harness({ settings: { maxEffort: "high" } });
+    userTurn(g, { baseline: "medium" });
+    await answer(g.decisions()[0], reply("xhigh", { kind: "design" }));
+    expect(send(g, { baseline: "medium" }).effort).toBe("high");
+    endTurn({});
+  });
+
+  test("a retry of a step keeps its level and opens no new step", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("low"));
+    // the first attempt fails before any response; the retry is the same step
+    expect(request(h).effort).toBe("low");
+    expect(send(h).effort).toBe("low");
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("medium", { kind: "edit" }));
+    results(tu);
+    expect(stepLine()).toBeNull(); // held: the turn-start switch holds two steps
+    expect(request(h).effort).toBe("low");
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+    expect(h.steps().map((s) => s.step)).toEqual([0, 1]);
+    expect(h.steps()[0].decision).toMatchObject({ at: "turn", level: "low", ready: true });
+  });
+
+  test("points timing asks only at decision points", async () => {
+    const h = harness({ settings: { routerTiming: "points" } });
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    results(dispatch(h, [{ name: "Read", input: { file_path: "/repo/a.js" } }]));
+    stepLine();
+    expect(h.decisions()).toHaveLength(2);
+    send(h);
+    results(dispatch(h, [{ name: "Grep", input: { pattern: "x" } }]));
+    stepLine();
+    expect(h.decisions()).toHaveLength(2); // still reading: no new decision
+    send(h);
+    const tu = dispatch(h, [{ name: "Edit", input: { file_path: "/repo/a.js" } }]);
+    expect(h.decisions()).toHaveLength(3); // the kind of work changed
+    results(tu, [{ content: "String not found", is_error: true }]);
+    stepLine();
+    send(h);
+    results(dispatch(h, [{ name: "Edit", input: { file_path: "/repo/a.js" } }]));
+    expect(h.decisions()).toHaveLength(4); // the last step failed
+    endTurn({});
+  });
+});
+
+describe("standing down", () => {
+  test("stands down without per-message effort, before any turn, on a hold, past the budget", async () => {
+    const h = harness();
+    // a resumed session before its first message
+    expect(send(h).effort).toBeUndefined();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("low"));
+    // a model without per-message effort
+    expect(send(h, { perMessage: false }).effort).toBeUndefined();
+    endTurn({});
+    // a model that takes no effort
+    userTurn(h);
+    await answer(h.decisions()[1], reply("low"));
+    expect(send(h, { baseline: undefined }).effort).toBeUndefined();
+    endTurn({});
+    // a hook's effort holds the level
+    userTurn(h);
+    await answer(h.decisions()[2], reply("low"));
+    expect(send(h, { hookEffort: "medium" }).effort).toBeUndefined();
+    endTurn({});
+    // so does CLAUDE_CODE_EFFORT_LEVEL, and no decision is asked for under it
+    h.env = "medium";
+    userTurn(h);
+    expect(h.decisions()).toHaveLength(3);
+    expect(send(h).effort).toBeUndefined();
+    endTurn({});
+
+    expect(h.steps().map((s) => [s.turn === null, s.why, s.standDown])).toEqual([
+      [true, "stood-down", "no-turn"],
+      [false, "stood-down", "no-per-message"],
+      [false, "stood-down", "no-effort"],
+      [false, "held-hook", null],
+      [false, "held-env", null],
+    ]);
+    expect(h.sessions().map((s) => [s.event, s.reason])).toEqual([
+      ["stand-down", "no-turn"],
+      ["stand-down", "no-per-message"],
+      ["stand-down", "no-effort"],
+      ["stand-up", "no-effort"],
+    ]);
+
+    // past the month's budget: no decisions, no signals, every request at the user's level
+    const spentAll = { v: 1, type: "step", time: iso(START - 3_600_000), session: "other", routerCostUsd: 20 };
+    const g = harness({ history: [spentAll] });
+    userTurn(g);
+    expect(send(g).effort).toBeUndefined();
+    results(dispatch(g));
+    expect(stepLine()).toBeNull();
+    send(g);
+    endTurn({});
+    userTurn(g);
+    expect(g.calls).toEqual([]);
+    expect(g.steps().map((s) => s.standDown)).toEqual(["budget", "budget"]);
+    expect(g.sessions().map((s) => [s.event, s.reason])).toEqual([["stand-down", "budget"]]);
+  });
+
+  test("headless stands down and writes nothing", async () => {
+    const h = harness();
+    await beforeRequest();
+    const r = request(h, { querySource: "sdk" });
+    expect(r.effort).toBeUndefined();
+    r.ran("high");
+    recordUsage({ usage: { input_tokens: 10, output_tokens: 10 }, costUsd: 0.01, requestId: "req_x", ms: 10, ttftMs: 5 });
+    results(dispatch(h));
+    expect(stepLine()).toBeNull();
+    expect(request(h, { querySource: "sdk" }).effort).toBeUndefined();
+    endTurn({});
+    h.advance(THRESHOLDS.spendRefreshMs);
+    await flush();
+    expect(h.records).toEqual([]);
+    expect(h.calls).toEqual([]);
+
+    // a turn already started is dropped unwritten once a request shows the run is headless
+    const g = harness();
+    userTurn(g);
+    send(g, { querySource: "sdk" });
+    expect(g.decisions()[0].args.signal.aborted).toBe(true);
+    endTurn({});
+    userTurn(g);
+    g.advance(THRESHOLDS.idleAuditMs * 2);
+    await flush();
+    expect(g.records).toEqual([]);
+    expect(g.calls).toHaveLength(1);
+  });
+
+  test("an exception inside an entry point runs the step at the user's level", async () => {
+    // a throwing stand-in for CLAUDE_CODE_EFFORT_LEVEL breaks the turn start and each request
+    const broken = harness();
+    configureRouter({
+      query: (args) => new Promise((resolve, reject) => broken.calls.push({ args, resolve, reject })),
+      settings: () => broken.settings,
+      sessionId: () => SESSION,
+      now: () => broken.t,
+      timers: { setTimeout: () => ({ unref() {} }), clearTimeout: () => {} },
+      log: (r) => broken.records.push(r),
+      readLog: () => [],
+      envEffort: () => {
+        throw new Error("boom");
+      },
+    });
+    expect(() => userTurn(broken)).not.toThrow();
+    for (let i = 0; i < 3; i++) {
+      let r;
+      expect(() => (r = send(broken))).not.toThrow();
+      expect(r.effort).toBeUndefined();
+    }
+    expect(broken.sessions().filter((s) => s.event === "pause")).toHaveLength(1);
+    expect(send(broken).effort).toBeUndefined();
+    expect(broken.steps().at(-1)).toMatchObject({ standDown: "paused" });
+    expect(() => stepLine()).not.toThrow();
+    expect(() => endTurn({})).not.toThrow();
+  });
+});
+
+describe("spend and records", () => {
+  test("reads the month's spend once, then every ten minutes", async () => {
+    const before = { v: 1, type: "step", time: iso(START - 3_600_000), session: "other", routerCostUsd: 19 };
+    const h = harness({ history: [before] });
+    userTurn(h);
+    expect(h.reads).toBe(1);
+    await answer(h.decisions()[0], reply("high", { costUsd: 0.6 }));
+    send(h);
+    results(dispatch(h));
+    stepLine();
+    // another session spends; this one doesn't see it until the next read
+    h.history.push({ v: 1, type: "step", time: iso(START), session: "other", routerCostUsd: 0.3 });
+    h.advance(9 * 60_000);
+    send(h);
+    results(dispatch(h));
+    stepLine();
+    expect(h.reads).toBe(1);
+
+    // ten minutes on it reads again: 19 + 0.3 + its own 0.6, counted once (twice would be
+    // over $20 and stand this step down)
+    h.advance(60_000);
+    send(h);
+    expect(h.reads).toBe(2);
+    const tu = dispatch(h);
+    // its own spend since the read takes the month over the $20 budget, with no new read
+    await answer(h.decisions().at(-1), reply("low", { costUsd: 0.2 }));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps().map((s) => s.standDown)).toEqual([null, null, null, "budget"]);
+    expect(h.reads).toBe(2);
+  });
+
+  test("step and turn records match the record fields", async () => {
+    const h = harness({ settings: { maxEffort: "xhigh" } });
+    const id = userTurn(h, { uuid: "c0ffee00-0000-4000-8000-000000000001", text: "Fix the parser" });
+    await answer(h.decisions()[0], reply("high", { kind: "edit", reason: "editing the parser", costUsd: 0.0005 }));
+    const r0 = request(h);
+    r0.ran("high");
+    recordUsage({
+      usage: { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 300 },
+      costUsd: 0.05,
+      requestId: "req_a",
+      ms: 4000,
+      ttftMs: 900,
+    });
+    let tu = dispatch(h, [{ name: "Edit", input: { file_path: "/repo/parser.js" } }, { name: "Bash", input: { command: "bun test" } }], "msg_a");
+    await answer(h.decisions()[1], reply("low", { costUsd: 0.0004 }));
+    results(tu, [{ content: "Edited." }, { content: "12 pass\n1 fail\nExit code 1", is_error: true }]);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    h.advance(5000);
+    send(h, {}, { requestId: "req_b" });
+    tu = dispatch(h, [{ name: "Edit", input: { file_path: "/repo/parser.js" } }], "msg_b");
+    results(tu);
+    expect(stepLine()).toBeNull();
+    h.advance(5000);
+    send(h, {}, { requestId: "req_c" });
+    endTurn({ interrupted: false, lastReply: "Fixed the parser." });
+
+    const steps = h.steps();
+    expect(steps).toHaveLength(3);
+    for (const s of steps) {
+      expect(Object.keys(s).sort()).toEqual(Object.keys(stepRecord({})).sort());
+      expect(s).toEqual(stepRecord(s));
+    }
+    expect(steps[0]).toEqual({
+      v: 1,
+      type: "step",
+      time: iso(START),
+      session: SESSION,
+      turn: id,
+      step: 0,
+      model: MODEL,
+      mode: "on",
+      baseline: "high",
+      caps: ["xhigh"],
+      ceiling: "max",
+      level: "high",
+      why: "router",
+      standDown: null,
+      decision: {
+        at: "turn",
+        level: "high",
+        confidence: 0.9,
+        kind: "edit",
+        reason: "editing the parser",
+        routerModel: "haiku-medium",
+        latencyMs: 0,
+        ready: true,
+        tokens: { input: 900, output: 40, cacheRead: 2400 },
+        costUsd: 0.0005,
+      },
+      wouldHave: null,
+      switched: false,
+      line: false,
+      routerCostUsd: 0.0005,
+      usage: { input: 1000, output: 200, cacheRead: 5000, cacheWrite: 300 },
+      costUsd: 0.05,
+      outputCostUsd: 200 * 0.00002,
+      ms: 4000,
+      ttftMs: 900,
+      thinkingMs: 1500,
+      requestId: "req_a",
+      messageUuid: "msg_a",
+      tools: ["Edit", "Bash"],
+      outcome: "test-fail",
+      audit: false,
+    });
+    expect(steps[1]).toMatchObject({
+      time: iso(START + 5000),
+      step: 1,
+      level: "low",
+      switched: true,
+      line: true,
+      routerCostUsd: 0.0004,
+      decision: { at: "step", level: "low", ready: true, costUsd: 0.0004 },
+      requestId: "req_b",
+      messageUuid: "msg_b",
+      tools: ["Edit"],
+      outcome: "ok",
+    });
+    expect(steps[2]).toMatchObject({ step: 2, level: "low", decision: null, routerCostUsd: 0, tools: [], outcome: null, messageUuid: null });
+
+    const [turn] = h.turns();
+    expect(Object.keys(turn).sort()).toEqual(Object.keys(turnRecord({})).sort());
+    expect(turn).toEqual(turnRecord(turn));
+    expect(turn).toMatchObject({
+      v: 1,
+      type: "turn",
+      time: iso(START + 10000),
+      session: SESSION,
+      turn: id,
+      human: true,
+      start: iso(START),
+      end: iso(START + 10000),
+      steps: 3,
+      levels: { high: 1, low: 2 },
+      wouldHave: {},
+      switches: 1,
+      down: true,
+      up: false,
+      ms: 10000,
+      interrupted: false,
+      failedChecks: 1,
+      redo: 1,
+    });
+    expect(turn.mainCostUsd).toBeCloseTo(0.15, 10);
+    expect(turn.routerCostUsd).toBeCloseTo(0.0009, 10);
+
+    // a mode change, and the signal that judges the turn
+    h.settings.routerMode = "shadow";
+    userTurn(h, { text: "That broke the build" });
+    expect(h.sessions()).toEqual([
+      { v: 1, type: "session", time: iso(START + 10000), session: SESSION, event: "mode", mode: "shadow", reason: null },
+    ]);
+    await answer(h.signals()[0], { text: JSON.stringify({ kind: "correction", severity: 2 }), usage: null, costUsd: 0.0002, isError: false });
+    expect(h.signalRecords()).toEqual([
+      { v: 1, type: "signal", time: iso(START + 10000), session: SESSION, turn: id, kind: "correction", severity: 2, costUsd: 0.0002 },
+    ]);
+    // nothing written names a path, a command or the prompt
+    const text = JSON.stringify(h.records);
+    for (const secret of ["/repo/parser.js", "bun test", "Fix the parser", "That broke the build", "Fixed the parser."]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  test("the last step's record waits for its usage", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    request(h).ran("high");
+    endTurn({ interrupted: false, lastReply: "Done." });
+    expect(h.steps()).toHaveLength(0);
+    expect(h.turns()).toHaveLength(0);
+    h.advance(1000);
+    recordUsage({
+      usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
+      costUsd: 0.01,
+      requestId: "req_last",
+      ms: 900,
+      ttftMs: 300,
+    });
+    expect(h.steps()).toHaveLength(1);
+    expect(h.steps()[0]).toMatchObject({ requestId: "req_last", usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 }, costUsd: 0.01 });
+    expect(h.turns()).toHaveLength(1);
+    expect(h.turns()[0]).toMatchObject({ steps: 1, mainCostUsd: 0.01, ms: 0 });
+
+    // without it, both are written after 2 s
+    userTurn(h);
+    request(h).ran("high");
+    endTurn({ interrupted: true });
+    h.advance(1999);
+    expect(h.steps()).toHaveLength(1);
+    h.advance(1);
+    expect(h.steps()).toHaveLength(2);
+    expect(h.steps()[1]).toMatchObject({ usage: null, costUsd: null, requestId: null, level: "high" });
+    expect(h.turns()[1]).toMatchObject({ interrupted: true, steps: 1 });
+  });
+});
+
+describe("quality", () => {
+  test("classifies the next user message once", async () => {
+    const h = harness({ settings: { routerMode: "shadow" } });
+    const first = userTurn(h, { text: "Fix the parser" });
+    expect(h.signals()).toHaveLength(0);
+    send(h);
+    endTurn({ lastReply: "Fixed the parser; all tests pass." });
+
+    userTurn(h, { text: "That broke the build" });
+    expect(h.signals()).toHaveLength(1);
+    const [call] = h.signals();
+    expect(call.args).toMatchObject({ model: "haiku", effort: "medium", querySource: "meow_router_signal" });
+    for (const part of ["Fix the parser", "Fixed the parser; all tests pass.", "That broke the build"]) {
+      expect(call.args.userPrompt).toContain(part);
+    }
+    await answer(call, { text: JSON.stringify({ kind: "correction", severity: 1 }), usage: null, costUsd: 0.0002, isError: false });
+    expect(h.signalRecords()).toHaveLength(1);
+    expect(h.signalRecords()[0]).toMatchObject({ turn: first, kind: "correction", severity: 1, costUsd: 0.0002 });
+    send(h);
+    endTurn({ lastReply: "Reverted the change." });
+
+    // a turn the user didn't start is not judged...
+    const notice = userTurn(h, { human: false, text: "<task-notification>build done</task-notification>" });
+    expect(h.signals()).toHaveLength(1);
+    send(h);
+    endTurn({ lastReply: "The build finished." });
+    // ...the user's next message is judged against it, and an unreadable answer still costs
+    userTurn(h, { text: "Thanks" });
+    expect(h.signals()).toHaveLength(2);
+    await answer(h.signals()[1], { text: "no idea", usage: null, costUsd: 0.0001, isError: false });
+    expect(h.signalRecords()[1]).toMatchObject({ turn: notice, kind: null, severity: null, costUsd: 0.0001 });
+    send(h);
+    endTurn({});
+
+    // nothing with the router off
+    h.settings.routerMode = "off";
+    userTurn(h, { text: "Next task" });
+    expect(h.signals()).toHaveLength(2);
+    expect(h.signalRecords()).toHaveLength(2);
+  });
+
+  test("idle audits run once after 60 s and stay within budget", async () => {
+    const project = path.join(dir, "projects", "-repo");
+    fs.mkdirSync(project, { recursive: true });
+    fs.copyFileSync(FIXTURE, path.join(project, `${FIXTURE_SESSION}.jsonl`));
+    const h = harness({ settings: { routerAuditBudget: 0.1 } });
+    h.session = FIXTURE_SESSION;
+    h.rand = 0; // every step is marked while the budget lasts
+    userTurn(h, { uuid: "u1", text: "Fix the failing date test in the clock module", baseline: "medium" });
+    await answer(h.decisions()[0], reply("low"));
+    for (const requestId of ["req_1", "req_2"]) {
+      send(h, { baseline: "medium" }, { requestId });
+      results(dispatch(h));
+      stepLine();
+      h.advance(1000);
+    }
+    send(h, { baseline: "medium" }, { requestId: "req_3" });
+    endTurn({});
+    expect(h.steps().map((s) => s.audit)).toEqual([true, true, true]);
+
+    h.advance(THRESHOLDS.idleAuditMs - 1);
+    await flush();
+    expect(h.audits()).toHaveLength(0);
+    h.advance(1);
+    await flush();
+    expect(h.audits()).toHaveLength(1);
+    expect(h.audits()[0].args.userPrompt).toContain("Fix the failing date test");
+    const verdict = (v, better) => ({
+      text: JSON.stringify({ verdict: v, better, confidence: 0.8, note: "reading files for context" }),
+      usage: null,
+      costUsd: 0.04,
+      isError: false,
+    });
+    await answer(h.audits()[0], verdict("right", "low"));
+    expect(h.audits()).toHaveLength(2);
+    await answer(h.audits()[1], verdict("too low", "medium"));
+    // a third would take the month past its $0.10
+    expect(h.audits()).toHaveLength(2);
+    expect(h.auditRecords()).toEqual([
+      { v: 1, type: "audit", time: expect.any(String), session: FIXTURE_SESSION, turn: "u1", step: 0, requestId: "req_1", verdict: "right", better: "low", confidence: 0.8, note: "reading files for context", auditModel: "opus-medium", costUsd: 0.04 },
+      { v: 1, type: "audit", time: expect.any(String), session: FIXTURE_SESSION, turn: "u1", step: 1, requestId: "req_2", verdict: "too low", better: "medium", confidence: 0.8, note: "reading files for context", auditModel: "opus-medium", costUsd: 0.04 },
+    ]);
+
+    // the timer ran once, and /route audit finds the budget spent
+    h.advance(THRESHOLDS.idleAuditMs * 2);
+    await flush();
+    expect(h.audits()).toHaveLength(2);
+    expect(await runAudits({ max: 10 })).toMatchObject({ done: 0, verdicts: [] });
+    expect(h.audits()).toHaveLength(2);
+    // with the budget spent, no step is marked any more
+    userTurn(h, { uuid: "u9", baseline: "medium" });
+    send(h, { baseline: "medium" }, { requestId: "req_9" });
+    endTurn({});
+    expect(h.steps().at(-1).audit).toBe(false);
+
+    // a new turn cancels the timer (the step it marked has a transcript, so a timer that still
+    // fired would ask the auditor)
+    const g = harness();
+    g.session = FIXTURE_SESSION;
+    g.rand = 0;
+    userTurn(g, { uuid: "u1" });
+    send(g, {}, { requestId: "req_1" });
+    endTurn({});
+    expect(g.steps()[0].audit).toBe(true);
+    g.advance(30_000);
+    userTurn(g);
+    g.advance(THRESHOLDS.idleAuditMs);
+    await flush();
+    expect(g.audits()).toHaveLength(0);
+  });
+});
+
+describe("audits on demand", () => {
+  test("/route audit skips a step it can't find and stops when the auditor fails", async () => {
+    const project = path.join(dir, "projects", "-repo");
+    fs.mkdirSync(project, { recursive: true });
+    fs.copyFileSync(FIXTURE, path.join(project, `${FIXTURE_SESSION}.jsonl`));
+    const marked = (requestId, step, at) => ({
+      v: 1,
+      type: "step",
+      time: iso(START - 60_000 + at),
+      session: FIXTURE_SESSION,
+      turn: "u1",
+      step,
+      requestId,
+      baseline: "medium",
+      caps: [],
+      level: "low",
+      decision: { at: "step", level: "low", confidence: 0.9, kind: "read", reason: "reading files" },
+      audit: true,
+    });
+    const h = harness({ history: [marked("req_gone", 0, 0), marked("req_2", 1, 1000), marked("req_1", 0, 500)] });
+    const verdict = { text: JSON.stringify({ verdict: "right", better: "low", confidence: 0.9, note: "routine reading" }), usage: null, costUsd: 0.03, isError: false };
+
+    // the step with no transcript entry is skipped; the auditor's failure ends the run
+    let run = runAudits({ max: 10 });
+    await flush();
+    expect(h.audits()).toHaveLength(1);
+    expect(h.audits()[0].args.userPrompt).toContain("Fix the failing date test");
+    h.audits()[0].reject(new Error("offline"));
+    expect(await run).toMatchObject({ done: 0, verdicts: [] });
+    expect(h.auditRecords()).toEqual([]);
+
+    // the next run takes the oldest pending step again, and stops at `max`
+    run = runAudits({ max: 1 });
+    await flush();
+    await answer(h.audits()[1], verdict);
+    expect(await run).toEqual({ done: 1, verdicts: [{ verdict: "right", better: "low", confidence: 0.9, note: "routine reading" }], overBudget: false });
+    expect(h.auditRecords().map((a) => a.requestId)).toEqual(["req_1"]);
+    run = runAudits({ max: 10 });
+    await flush();
+    await answer(h.audits()[2], verdict);
+    expect((await run).done).toBe(1);
+    expect(h.auditRecords().map((a) => a.requestId)).toEqual(["req_1", "req_2"]);
+    expect(h.audits()).toHaveLength(3);
+  });
+});
+
+describe("display", () => {
+  test("the display store follows the level the last request ran at", async () => {
+    const h = harness();
+    let notified = 0;
+    const off = subscribeRouterLevel(() => (notified += 1));
+    userTurn(h);
+    await answer(h.decisions()[0], reply("low"));
+    send(h);
+    expect(routerLevel()).toBe("low");
+    expect(notified).toBe(1);
+    const tu = dispatch(h);
+    await answer(h.decisions()[1], reply("high", { kind: "debug", reason: "debugging a failure" }));
+    results(tu, [{ content: "Exit code 1", is_error: true }]);
+    // a failed step may raise at once, inside the hold
+    expect(stepLine()).toBe(EFFORT_LINE("high"));
+    expect(takeRouterChanges()).toEqual([
+      { level: "low", kind: "read", reason: "reading files for context" },
+      { level: "high", kind: "debug", reason: "debugging a failure" },
+    ]);
+    send(h);
+    expect(routerLevel()).toBeNull();
+    expect(notified).toBe(2);
+    off();
+    onReset();
+    expect(routerLevel()).toBeNull();
+
+    // rows are off when the setting is
+    h.settings.routerRows = false;
+    endTurn({});
+    userTurn(h);
+    await answer(h.decisions()[2], reply("low"));
+    send(h);
+    expect(takeRouterChanges()).toEqual([]);
+  });
+});
