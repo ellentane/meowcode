@@ -25,6 +25,7 @@ bun fork notes           what changed upstream since the installed release, with
 bun fork update          newest release: fetch, name, customize, build, verify, install
 bun fork rollback        back to the previous build (instant)
 bun fork doctor          launcher, current binary, store
+bun fork guide           regenerate the subagent guide's model entries from Anthropic's docs
 ```
 
 `/rewind` opens the normal checkpoint picker. `/rewind last` (or `/rewind reply`)
@@ -125,9 +126,28 @@ does not see what Python or Node code does, nor the Write and Edit tools.
 The Agent tool lets the model choose, per subagent, whether it inherits the conversation, which
 model it runs and at what effort. The tool description carries a guide
 (`customize/added/src/meow-subagent-guide.js`) with each current model's price, its scores by
-effort and its failure modes, so the choice rests on measurements rather than habit. `inherit_context`
-starts the child with the conversation. A general-purpose agent on the parent's model is a true fork
-(same messages and tools, prompt cache reused); any other type or model gets a condensed briefing
+effort and its failure modes, so the choice rests on measurements rather than habit.
+
+The guide has one entry per family (haiku, sonnet, opus, fable), for the newest model of that
+family the release's code names. Most of it comes from Anthropic's public docs, keyed by model
+id: `bun fork guide` looks the model's page up in `platform.claude.com/llms.txt` and copies its
+name, API id, price and one-line description as written, and a model (Opus, through `claude -p`,
+answer cached by the prompt's hash) condenses the model's prompting guide into *Use for*, *Not
+for*, *Failure modes* and *Effort*. A model without a prompting guide gets the facts alone. The
+result is the committed `customize/added/src/meow-subagent-models.js`, so `bun fork build` stays
+offline and the tool description doesn't change between builds. It records a hash of what it
+was made from; `bun fork update` regenerates it only when the release's models or the docs
+changed (about a dollar of model time when all four change), and customize warns, naming
+`bun fork guide`, when the release knows a model the file doesn't describe. Scores and
+head-to-head comparisons aren't in the docs: they are kept by hand in
+`customize/added/src/meow-subagent-measured.js`, each tagged with the exact model ids it was
+measured on. An entry shows only while every id it names is its family's current model, so
+when Fable 5.2 arrives, Fable 5.1's scores and "only when the user asks for it by name" drop out
+on their own until they are measured again. The rest of the guide (when to delegate, context,
+effort, writing the prompt) is written by hand.
+
+`inherit_context` starts the child with the conversation. A general-purpose agent on the
+parent's model is a true fork (same messages and tools, prompt cache reused); any other type or model gets a condensed briefing
 (`meow-subagent-briefing.js`) in which earlier tool output is shortened, within 40,000 tokens
 (8,000 for a teammate, whose spawn prompt upstream also stores). Reminders, hook output and other
 messages the harness adds for the model are left out of it; what you typed while a turn ran is
@@ -306,6 +326,10 @@ models and more effort, so the rows are not a controlled comparison.
    any model.
    Every babel pass runs on all cores, largest modules first; a release carries in about a
    minute and a half.
+   An update then regenerates the subagent guide's model entries for the release (see
+   [Subagent control](#subagent-control)) and commits the file when it changed. Fetching the
+   docs or asking the model may fail; the update then keeps the committed entries, logs why and
+   goes on.
 3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and
    its assert. Gates: no brand terms left anywhere, every patch asserted, patched modules parse.
    When customize fails in an update, the update repairs it (`tools/fork/stages/repair.js`) the
