@@ -1,7 +1,7 @@
 // The effort router's runtime (meow-router-session.js), driven the way the request builder, the
 // query loop and the turn controller will drive it, with stand-ins for the side query, the
 // settings, the session id, the clock, the timers and the log.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,7 +23,9 @@ import {
   takeRouterChanges,
 } from "../customize/added/src/meow-router-session.js";
 import { stepRecord, turnRecord } from "../customize/added/src/meow-router-log.js";
+import { transcriptSteps } from "../customize/added/src/meow-router-quality.js";
 import { THRESHOLDS } from "../customize/added/src/meow-router.js";
+import * as digestModule from "../customize/added/src/meow-router-digest.js";
 
 const START = Date.parse("2026-11-23T10:00:00.000Z");
 const iso = (t) => new Date(t).toISOString();
@@ -594,6 +596,128 @@ describe("deciding and applying", () => {
     endTurn({});
   });
 
+  // A line has the API at low; before the next request the router stands aside. That request
+  // still asks for low, the level the API runs it at, and the next line point returns the turn
+  // to the user's level.
+  async function routedToLow(h) {
+    await answer(h.decisions().at(-1), reply("high"));
+    send(h);
+    const tu = dispatch(h);
+    await answer(h.decisions().at(-1), reply("low"));
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+  }
+  // `afterLine`: the held request is the one right after the low line, which it carries
+  function backToTheUsersLevel(h, standDown, afterLine = true) {
+    const r = send(h);
+    expect(r.effort).toBe("low");
+    expect(routerLevel()).toBe("low");
+    const tu = dispatch(h);
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("high"));
+    expect(send(h).effort).toBeUndefined();
+    results(dispatch(h));
+    expect(stepLine()).toBeNull();
+    endTurn({});
+    const steps = h.steps().slice(-2);
+    expect(steps.map((s) => [s.level, s.why, s.standDown, s.line, s.switched])).toEqual([
+      ["low", "router", standDown, afterLine, afterLine],
+      ["high", "stood-down", standDown, true, true],
+    ]);
+    expect(h.turns().at(-1)).toMatchObject({ down: true, switches: 2 });
+  }
+
+  test("a mode change after the line point keeps the next request at the line's level", async () => {
+    const h = harness();
+    userTurn(h);
+    await routedToLow(h);
+    h.settings.routerMode = "off";
+    backToTheUsersLevel(h, "off");
+  });
+
+  test("a budget crossed after the line point keeps the next request at the line's level", async () => {
+    const h = harness({ settings: { routerBudget: 1 } });
+    userTurn(h);
+    send(h);
+    endTurn({ lastReply: "Done." });
+    userTurn(h, { text: "Now the other one" });
+    const signal = h.signals()[0];
+    await routedToLow(h);
+    // the classification's cost lands mid-turn and takes the month past the budget
+    await answer(signal, { text: JSON.stringify({ kind: "follow-up", severity: 0 }), usage: null, costUsd: 1, isError: false });
+    backToTheUsersLevel(h, "budget");
+  });
+
+  test("a pause after the line point keeps the next request at the line's level", async () => {
+    const h = harness();
+    userTurn(h);
+    await routedToLow(h);
+    // two failures at their own line points, the third after one
+    for (let i = 0; i < 2; i++) {
+      expect(send(h).effort).toBe("low");
+      const tu = dispatch(h);
+      h.decisions().at(-1).reject(new Error("offline"));
+      await flush();
+      results(tu);
+      expect(stepLine()).toBeNull();
+    }
+    expect(send(h).effort).toBe("low");
+    const tu = dispatch(h);
+    results(tu);
+    expect(stepLine()).toBeNull();
+    h.decisions().at(-1).reject(new Error("offline"));
+    await flush();
+    expect(h.sessions().filter((x) => x.event === "pause")).toHaveLength(1);
+    backToTheUsersLevel(h, "paused", false);
+  });
+
+  test("an /effort change in a turn the router never routed is the user's, not the router's", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    results(dispatch(h));
+    expect(stepLine()).toBeNull();
+    // /effort xhigh: the API runs this request at the turn's level until a line moves it
+    const r = send(h, { baseline: "xhigh" });
+    expect(r.effort).toBe("high");
+    expect(routerLevel()).toBeNull();
+    results(dispatch(h));
+    expect(stepLine()).toBe(EFFORT_LINE("xhigh"));
+    expect(send(h, { baseline: "xhigh" }).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps().map((s) => [s.baseline, s.level, s.why, s.line, s.switched])).toEqual([
+      ["high", "high", "router", false, false],
+      ["xhigh", "high", "user", false, false],
+      ["xhigh", "xhigh", "router", true, false],
+    ]);
+    expect(h.turns()[0]).toMatchObject({ down: false, up: false, switches: 0 });
+    expect(takeRouterChanges()).toEqual([]);
+  });
+
+  test("a digest that can't be built makes no call and never holds up a request", async () => {
+    const h = harness();
+    const spy = spyOn(digestModule, "buildDigest").mockImplementation(() => {
+      throw new Error("bad digest");
+    });
+    try {
+      for (let i = 0; i < 3; i++) {
+        userTurn(h);
+        let done = false;
+        beforeRequest().then(() => (done = true));
+        await flush();
+        expect(done).toBe(true);
+        expect(send(h).effort).toBeUndefined();
+        endTurn({});
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(h.decisions()).toEqual([]);
+    // each one counts as a failure, so the router pauses after three
+    expect(h.sessions().filter((x) => x.event === "pause")).toHaveLength(1);
+  });
+
   test("a cap below the user's level does not lower the turn", async () => {
     const h = harness({ settings: { maxEffort: "medium" } });
     userTurn(h, { baseline: "high" });
@@ -941,6 +1065,59 @@ describe("spend and records", () => {
     for (const secret of ["/repo/parser.js", "bun test", "Fix the parser", "That broke the build", "Fixed the parser."]) {
       expect(text).not.toContain(secret);
     }
+  });
+
+  test("a second usage for a step is ignored", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h, {}, { requestId: "req_a" });
+    recordUsage({ usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 9, requestId: "req_stray", ms: 1, ttftMs: 1 });
+    results(dispatch(h));
+    stepLine();
+    send(h, {}, { requestId: "req_b" });
+    endTurn({});
+    recordUsage({ usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 9, requestId: "req_late", ms: 1, ttftMs: 1 });
+    expect(h.steps().map((s) => [s.requestId, s.costUsd])).toEqual([
+      ["req_a", 0.05],
+      ["req_b", 0.05],
+    ]);
+  });
+
+  test("a turn's id and request skip command echoes, as transcriptSteps does", async () => {
+    const h = harness();
+    const messages = [
+      { type: "user", uuid: "echo-1", message: { role: "user", content: "<command-name>/review</command-name>\n<command-message>review</command-message>" } },
+      { type: "user", uuid: "prompt-1", message: { role: "user", content: "Review the parser change" } },
+      { type: "user", uuid: "meta-1", isMeta: true, message: { role: "user", content: "<system-reminder>context</system-reminder>" } },
+    ];
+    onUserTurn({ messages, human: true, baseline: "high", model: MODEL });
+    expect(h.decisions()[0].args.userPrompt).toContain("Review the parser change");
+    expect(h.decisions()[0].args.userPrompt).not.toContain("command-name");
+    await answer(h.decisions()[0], reply("high"));
+    send(h, {}, { requestId: "req_r" });
+    endTurn({ lastReply: "Looks fine." });
+
+    // the same turn as the transcript stores it
+    const entries = messages.map((m, i) => ({ ...m, parentUuid: i ? messages[i - 1].uuid : null, timestamp: iso(START) }));
+    entries.push({
+      type: "assistant",
+      uuid: "a-1",
+      parentUuid: "meta-1",
+      requestId: "req_r",
+      timestamp: iso(START),
+      message: { id: "m-1", role: "assistant", model: MODEL, content: [{ type: "text", text: "Looks fine." }] },
+    });
+    const [step] = transcriptSteps(entries);
+    expect(step).toMatchObject({ turn: "prompt-1", requestId: "req_r", request: "Review the parser change" });
+    expect(h.steps()[0]).toMatchObject({ turn: step.turn, requestId: "req_r" });
+    expect(h.turns()[0].turn).toBe("prompt-1");
+
+    // a turn the session started is named by its first prompt-like message too
+    userTurn(h, { uuid: "notice-1", human: false, text: "<task-notification>done</task-notification>" });
+    send(h);
+    endTurn({});
+    expect(h.turns()[1].turn).toBe("notice-1");
   });
 
   test("the last step's record waits for its usage", async () => {

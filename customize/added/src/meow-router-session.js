@@ -39,6 +39,7 @@ import {
   auditStep,
   classifyNextMessage,
   excerptAround,
+  isPrompt,
   markForAudit,
   readTranscript,
   redoCount,
@@ -126,6 +127,7 @@ function freshState() {
     epoch: 0, // bumped whenever decisions in flight must be dropped
     committed: null, // the level this turn's mid-loop requests run at (see the header)
     routedTurn: false, // the router has set this turn's level itself (a routed first request, a line)
+    committedByRouter: false, // `committed` is a level the router chose, not the user's level
     fresh: true, // the next request carries new input (a turn's start, a reset), so its level counts
     next: null, // what the last line point decided for the next step: { turn, switched, line }
     previous: null, // the last turn, kept in memory for the next turn's classification
@@ -385,6 +387,15 @@ function releaseWaiters() {
 function startDecision(at, forStep, input, failedSeen = false) {
   abortInflight();
   if (typeof cfg.query !== "function") return;
+  // built before the call counts as in flight, so a digest that can't be built leaves nothing
+  // for the turn's first request to wait on; it counts as a failure
+  let digest;
+  try {
+    digest = buildDigest(input);
+  } catch {
+    failure("error");
+    return;
+  }
   const call = {
     at,
     forStep,
@@ -399,7 +410,7 @@ function startDecision(at, forStep, input, failedSeen = false) {
   const owner = rt;
   Promise.resolve(
     decide({
-      digest: buildDigest(input),
+      digest,
       choice: call.choice,
       query: routerQuery,
       signal: call.controller.signal,
@@ -506,13 +517,6 @@ function newTurn({ id, human, request, baseline }) {
   };
 }
 
-// A user message that starts a turn: not meta, not only tool results.
-function isPrompt(m) {
-  if (m?.type !== "user" || m.isMeta) return false;
-  const content = m.message?.content ?? m.content;
-  return !(Array.isArray(content) && content.length && content.every((b) => b?.type === "tool_result"));
-}
-
 function replyText(v) {
   if (typeof v === "string") return v;
   if (Array.isArray(v)) return messageText(v);
@@ -538,9 +542,10 @@ function startTurn({ messages, human, baseline, model }) {
   const s = readSettings();
   noteMode(s.routerMode);
   const list = Array.isArray(messages) ? messages.filter((m) => m && typeof m === "object") : [];
-  // the turn's id is its first new message's uuid, the user's prompt when the user started it,
-  // the same id transcriptSteps derives from the transcript
-  const prompt = (human === true ? list.find(isPrompt) : null) ?? list[0] ?? null;
+  // The turn's id is the uuid of its first new message that starts a turn by the test
+  // transcriptSteps uses (the user's prompt, or a task notification; not a command echo, a
+  // compaction summary or a meta message), so the ids in the records match the transcript's.
+  const prompt = list.find(isPrompt) ?? list[0] ?? null;
   const base = isLevel(baseline) ? baseline : null;
   const ceiling = rt.lastCeiling && rt.lastCeiling.model === model ? rt.lastCeiling.ceiling : null;
 
@@ -552,6 +557,7 @@ function startTurn({ messages, human, baseline, model }) {
   rt.policy = reduce(rt.policy, { type: "turn_start", baseline: base, ceiling }).state;
   rt.committed = null;
   rt.routedTurn = false;
+  rt.committedByRouter = false;
   rt.fresh = true;
   rt.changes = [];
   setShown(null);
@@ -667,7 +673,9 @@ function writeTurn(turn, lastStep) {
   for (const st of turn.steps) {
     if (isString(st.level)) levels[st.level] = (levels[st.level] ?? 0) + 1;
     if (isString(st.wouldHave)) wouldHave[st.wouldHave] = (wouldHave[st.wouldHave] ?? 0) + 1;
-    if (isLevel(st.level) && isLevel(st.baseline)) {
+    // down and up are the router's: a level a hook or the env held, or the user's own earlier
+    // level after an /effort change, is not counted
+    if (st.why === "router" && isLevel(st.level) && isLevel(st.baseline)) {
       if (rank(st.level) < rank(st.baseline)) down = true;
       if (rank(st.level) > rank(st.baseline)) up = true;
     }
@@ -731,6 +739,7 @@ function reset(sessionChanged) {
   rt.policy = initialState();
   rt.committed = null;
   rt.routedTurn = false;
+  rt.committedByRouter = false;
   rt.fresh = true;
   rt.changes = [];
   setShown(null);
@@ -913,13 +922,25 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
   }
 
   const routing = step.active && s.routerMode === "on";
-  if (turn && (first || rt.fresh)) {
+  const freshRequest = !!turn && (first || rt.fresh);
+  if (freshRequest) {
     // this request carries new input, so the level it asks for is the one the API applies
     rt.committed = routing ? rt.policy.level ?? base : base;
-    rt.routedTurn = routing && rt.committed !== base;
+    rt.committedByRouter = routing && rt.committed !== base;
+    rt.routedTurn = rt.committedByRouter;
     rt.fresh = false;
   }
-  const effort = routing && isString(rt.committed) && rt.committed !== base ? rt.committed : undefined;
+  // Mid-turn the API runs at the committed level until a line moves it, so a request asks for
+  // exactly that level while the router routes. It does so too when the router has stood aside
+  // for its own reasons (the mode changed, it paused, the budget ran out) after setting this
+  // turn's level: the next line point returns the turn to the user's level.
+  const carry = !!turn && !freshRequest && rt.routedTurn && step.routable;
+  const effort = (routing || carry) && isString(rt.committed) && rt.committed !== base ? rt.committed : undefined;
+  // a level the router chose is the router's; the user's own earlier level, held until a line
+  // follows an /effort change, is the user's
+  const routerOwned = effort !== undefined && rt.committedByRouter;
+  if (effort !== undefined && !routerOwned) step.why = standDown ? "stood-down" : "user";
+  else if (routerOwned) step.why = "router";
   step.effort = effort;
   step.wouldHave = step.active && s.routerMode === "shadow" ? rt.policy.level : null;
   if (change && routing && s.routerRows) rt.changes.push({ level: change.to, kind: applied.decision.kind, reason: applied.decision.reason });
@@ -930,7 +951,7 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
       guard(() => {
         if (step.written) return;
         step.level = isString(level) ? level : null;
-        if (rt.step === step) setShown(effort !== undefined && step.level === effort && step.level !== base ? effort : null);
+        if (rt.step === step) setShown(routerOwned && step.level === effort && step.level !== base ? effort : null);
       });
     },
   };
@@ -945,7 +966,8 @@ export function recordUsage(args) {
     const { usage, costUsd, requestId, ms, ttftMs } = args && typeof args === "object" ? args : {};
     const ending = rt.ending;
     const step = rt.step && !rt.step.written ? rt.step : ending?.step;
-    if (!step || step.written) return;
+    // one usage per step: a stray one never replaces the request id audits find the step by
+    if (!step || step.written || step.hasUsage) return;
     const n = (v) => (finite(v) ? v : null);
     step.usage =
       usage && typeof usage === "object"
@@ -1126,15 +1148,21 @@ function lineFor() {
   const routing = active && s.routerMode === "on";
   const target = routing ? rt.policy.level : rt.routedTurn && step.routable ? rt.policy.baseline : null;
   let text = null;
+  let switched = s.routerMode === "shadow" && change !== null;
   if (isString(target) && isString(rt.committed) && target !== rt.committed) {
+    // a switch is a line to or from a level the router chose; a line that only carries the
+    // user's /effort change into the turn is not one
+    const fromRouter = rt.committedByRouter;
     rt.committed = target;
+    rt.committedByRouter = target !== rt.policy.baseline;
     rt.routedTurn = true;
     text = EFFORT_LINE(target);
-    if (s.routerMode === "on" && s.routerRows) {
+    switched = fromRouter || rt.committedByRouter;
+    if (switched && s.routerMode === "on" && s.routerRows) {
       rt.changes.push({ level: target, kind: change ? applied.decision.kind : null, reason: change ? applied.decision.reason : null });
     }
   }
-  rt.next = { turn, switched: s.routerMode === "on" ? text !== null : change !== null, line: text !== null };
+  rt.next = { turn, switched, line: text !== null };
   closeStep(step);
   return text;
 }
@@ -1199,6 +1227,7 @@ function closeStep(step, last = false) {
   if (write(record)) wrote("router", routerCostUsd);
   if (turn) {
     turn.steps.push({
+      why: step.why,
       level: step.level,
       baseline: step.baseline,
       wouldHave: record.wouldHave,
