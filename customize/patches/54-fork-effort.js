@@ -180,6 +180,81 @@ ${i}}
   ensureImport(tree, file, engineImport(file));
 }
 
+// ---- the request's effort, run -----------------------------------------------------------------
+// The request builder's effort code as a customized tree has it: from the request's effort
+// resolution (its carried effort first) through this patch's block, with whatever later patches
+// insert before it (patch 62's routed level). The assert below runs it with stand-ins for upstream's
+// effort functions, test/route-wire.test.js with the tree's own, so both check what the code does
+// with the request's locals rather than how it reads. `names` are the locals it was found with.
+export function effortSlice(text, file = "meowcode-engine.js") {
+  const at = text.indexOf(MARK_REQ);
+  if (at < 0) throw new AnchorMissing(`${file}: no own turn effort block`);
+  const [a, b] = enclosing(text, at, file, "the own turn effort");
+  const body = text.slice(a, b);
+  const line = PER_TURN_LINE_RE.exec(body);
+  if (!line) throw new AnchorMissing(`${file}: the request's per-turn effort`);
+  const [, i, perTurn, resolvedEffort, thinking, normalized] = line;
+  const res = RESOLVE_RE(resolvedEffort).exec(body);
+  if (!res) throw new AnchorMissing(`${file}: the request's effort resolution`);
+  const [, , wrap, model, options, carried = "carriedEffort", cap] = res;
+  const decl = [...body.slice(0, res.index).matchAll(new RegExp(`^ *let ${escapeRe(carried)} = `, "gm"))].at(-1);
+  const start = decl ? decl.index : body.lastIndexOf("\n", res.index) + 1;
+  const open = body.indexOf(`\n${i}if (meowOwnEffort !== undefined) {\n`, at - a);
+  const close = open < 0 ? -1 : body.indexOf(`\n${i}}\n`, open + 1);
+  if (close < 0) throw new AnchorMissing(`${file}: the end of the own turn effort block`);
+  const beta = BETA_RE.exec(body);
+  const bm = BODY_MODEL_RE(options).exec(body);
+  if (!beta || !bm) throw new AnchorMissing(`${file}: the per-message effort beta or the body model`);
+  return {
+    code: body.slice(start, close + i.length + 3),
+    names: { perTurn, resolvedEffort, normalized, thinking, wrap, model, options, cap, bodyModel: bm[1], betas: beta[1], beta: beta[2] },
+  };
+}
+
+// Runs a slice with `scope` standing in for every name it reads from outside itself, and returns
+// the request's per-turn, resolved and normalized effort after it, with any `extra` locals.
+export function runEffortSlice({ code, names }, scope, extra = []) {
+  const out = [["perTurn", names.perTurn], ["resolved", names.resolvedEffort], ["normalized", names.normalized], ...extra.map((n) => [n, n])];
+  const ret = out.map(([k, v]) => `${k}: typeof ${v} === "undefined" ? undefined : ${v}`).join(", ");
+  return new Function("scope", `with (scope) {\n${code}\nreturn { ${ret} };\n}`)(scope);
+}
+
+// A scope of `vars`; any other name the code reads is a function that returns undefined (the
+// slice's bookkeeping: telemetry, conversation size, the prompt origin).
+export const standIns = (vars) =>
+  new Proxy(vars, {
+    has: (t, k) => typeof k === "string" && (k in t || !(k in globalThis)),
+    get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : () => undefined),
+    set: (t, k, v) => ((t[k] = v), true),
+  });
+
+// What the block does with the request: an agent's own effort goes in the marker where the request
+// carries one and top-level where it doesn't; nothing changes without one or with thinking off.
+function checkSlice(etext, engine) {
+  const slice = effortSlice(etext, engine);
+  const n = slice.names;
+  const BETA = { header: "per-message-effort" };
+  const run = ({ own, perMessage = true, thinking = { type: "adaptive" } }) =>
+    runEffortSlice(slice, standIns({
+      [n.options]: { effortValue: "high", agentId: "a1", querySource: "agent:fork", agentContext: { agentId: "a1" } },
+      [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: "m", [n.bodyModel]: "m",
+      [n.wrap]: (f) => f(), [n.cap]: (level) => level,
+      resolveEffortLevel: (m, value, o = {}) => o.hookEffortValue ?? o.turnEffort ?? value,
+      supportsEffort: () => true, normalizeEffortLevel: (l) => l, supportsPerTurnEffort: () => true, resolveModelIdentity: (m) => m,
+      ownTurnEffort: (id) => (id === "a1" ? own : undefined),
+    }));
+  const cases = [
+    [{ own: "low" }, { perTurn: "low", resolved: "high", normalized: "high" }, "an own effort with per-message effort goes in the marker only"],
+    [{ own: "low", perMessage: false }, { perTurn: "low", resolved: "low", normalized: "low" }, "an own effort without per-message effort goes top-level"],
+    [{ own: undefined }, { perTurn: "high", resolved: "high", normalized: "high" }, "a request without an own effort keeps its own"],
+    [{ own: "low", thinking: { type: "disabled", mechanical: true } }, { perTurn: undefined, resolved: "high", normalized: "high" }, "with thinking off nothing is set"],
+  ];
+  for (const [input, want, what] of cases) {
+    const got = run(input);
+    for (const k of Object.keys(want)) if (got[k] !== want[k]) throw new AnchorMissing(`${engine}: the own turn effort block, run: ${what}, but ${k} is ${got[k]}, not ${want[k]}`);
+  }
+}
+
 export default {
   id: "fork-effort",
   description: "a fork runs at its own effort through the per-message effort marker, keeping the parent's prompt cache on models with per-message effort",
@@ -216,6 +291,7 @@ export default {
     if (!new RegExp(`applyEffortParam\\(${escapeRe(top[5])}, `).test(builder)) throw new AnchorMissing(`${engine}: applyEffortParam does not send ${top[5]}, the top-level copy of the last marker's effort`);
     const late = new RegExp(`^ *${escapeRe(pt[3])} = `, "m").exec(builder.slice(top.index));
     if (late) throw new AnchorMissing(`${engine}: the resolved effort ${pt[3]} is assigned after the top-level effort was taken from it, where it changes nothing sent`);
+    checkSlice(etext, engine);
     const beta = etext.match(BETA_RE);
     if (!beta) throw new AnchorMissing(`${engine}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
     for (const name of [...ENGINE_NAMES, beta[2]]) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);
