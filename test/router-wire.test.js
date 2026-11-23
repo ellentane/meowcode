@@ -714,6 +714,29 @@ suite("the query loop's router wiring", () => {
     }
   });
 
+  test("a line upstream drops anyway re-syncs the router to the level that ran", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user();
+    await answer(h, "high");
+    c.request();
+    expect(await c.tools("low")).toBe(LINE("low"));
+    // the normalizer folds the line this once, as upstream's tool-result repair does, so the
+    // request asked for low goes out with no new marker, at high
+    const folded = c.request({ reminderFold: true, normalizeAs: { model: OPUS, capabilities: { acceptsMidConversationSystemMessages: false } } });
+    expect([folded.perTurn, folded.markers, folded.topLevel]).toEqual(["low", ["high"], "high"]);
+    expect(up.router.routerLevel()).toBeNull();
+    // the router runs on at high, and the next line point tries again; that one takes
+    expect(await c.tools(null)).toBe(LINE("low"));
+    const moved = c.request();
+    expect([moved.perTurn, moved.markers.at(-1), moved.topLevel]).toEqual(["low", "low", "low"]);
+    up.router.endTurn({});
+    expect(h.steps().map((s) => [s.level, s.line, s.switched])).toEqual([["high", false, false], ["high", false, false], ["low", true, true]]);
+    expect(h.records.find((r) => r.type === "turn")).toMatchObject({ switches: 1 });
+  });
+
   test("no line and no decision for subagent loops", async () => {
     saveEnv();
     const up = await upstream();

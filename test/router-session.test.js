@@ -342,6 +342,61 @@ describe("deciding and applying", () => {
     expect(steps[2]).toMatchObject({ level: "low", line: true, switched: true });
   });
 
+  test("a line the request didn't carry re-syncs the level and claims no switch", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    // upstream dropped the line's marker (its tool-result repair folds the reminder), so the
+    // request asked for low goes out at high: the router re-syncs and takes the line's row back
+    let r = request(h);
+    expect(r.effort).toBe("low");
+    r.ran("high");
+    recordUsage({ usage: { input_tokens: 10, output_tokens: 5 }, costUsd: 0.01, requestId: "req_folded", ms: 1000, ttftMs: 200 });
+    expect(routerLevel()).toBeNull();
+    expect(takeRouterChanges()).toEqual([]);
+    // the policy still wants low, so the next line point tries again, and that one takes
+    tu = dispatch(h);
+    await answer(h.decisions()[2], reply("low"));
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    expect(takeRouterChanges()).toEqual([{ level: "low", kind: null, reason: null }]);
+    expect(send(h).effort).toBe("low");
+    expect(routerLevel()).toBe("low");
+    // a row the display already took is followed by one for the level that ran
+    tu = dispatch(h);
+    await answer(h.decisions()[3], reply("medium", { kind: "debug", reason: "debugging a failure" }));
+    results(tu, [{ content: "Exit code 1", is_error: true }]);
+    expect(stepLine()).toBe(EFFORT_LINE("medium"));
+    expect(takeRouterChanges()).toEqual([{ level: "medium", kind: "debug", reason: "debugging a failure" }]);
+    r = request(h);
+    expect(r.effort).toBe("medium");
+    r.ran("low");
+    expect(takeRouterChanges()).toEqual([{ level: "low", kind: null, reason: null }]);
+    expect(routerLevel()).toBe("low");
+    // a retry of that step asks for the level that ran, and nothing is re-synced twice
+    r = request(h);
+    expect(r.effort).toBe("low");
+    r.ran("low");
+    expect(takeRouterChanges()).toEqual([]);
+    recordUsage({ usage: { input_tokens: 10, output_tokens: 5 }, costUsd: 0.01, requestId: "req_folded_2", ms: 1000, ttftMs: 200 });
+    endTurn({});
+
+    const steps = h.steps();
+    expect(steps.map((st) => [st.level, st.line, st.switched])).toEqual([
+      ["high", false, false],
+      ["high", false, false],
+      ["low", true, true],
+      ["low", false, false],
+    ]);
+    expect(steps[1]).toMatchObject({ why: "router", decision: { level: "low", ready: true } });
+    expect(h.turns()[0]).toMatchObject({ switches: 1, levels: { high: 2, low: 2 } });
+  });
+
   test("drops a decision from an ended turn", async () => {
     const h = harness();
     // still in flight when the user interrupts

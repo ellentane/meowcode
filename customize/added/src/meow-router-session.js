@@ -24,7 +24,11 @@
 // request runs at is the one the turn's first request or its last line named. The router keeps
 // that level as `committed` and asks every mid-loop request for exactly it, so the marker, the
 // line and the logged level always agree. A decision that lands after the line point waits for
-// the next step's line.
+// the next step's line. Where upstream still drops the line's marker (it folds a system reminder
+// into a tool result when it repairs a turn's tool results), the first request after the line
+// reports a level other than the line's through ran(): the router re-syncs to the level that ran,
+// and the line counts as not applied (no switch, its row taken back); the next line point tries
+// again.
 //
 // Nothing here throws into a request: every entry point is wrapped, and a failure is a step at
 // the user's level that counts toward the router's pause. One main session per process, like
@@ -818,6 +822,7 @@ function openStep(turn) {
     wouldHave: null,
     switched: facts ? facts.switched : false,
     line: facts ? facts.line : false,
+    lineFacts: facts && facts.line ? facts : null, // the line this request follows, until it ran at the line's level
     usage: null,
     costUsd: null,
     outputCostUsd: null,
@@ -951,10 +956,37 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
       guard(() => {
         if (step.written) return;
         step.level = isString(level) ? level : null;
-        if (rt.step === step) setShown(routerOwned && step.level === effort && step.level !== base ? effort : null);
+        let shown = routerOwned && step.level === effort && step.level !== base ? effort : null;
+        const facts = step.lineFacts;
+        if (facts && isString(step.level) && step.turn && step.turn === rt.turn) {
+          step.lineFacts = null;
+          if (step.level !== facts.level) {
+            lineNotApplied(step, facts);
+            shown = rt.committedByRouter && step.level !== base ? step.level : null;
+          }
+        }
+        if (rt.step === step) setShown(shown);
       });
     },
   };
+}
+
+// The first request after a line went out at another level than the line's: the line didn't take
+// (upstream dropped its marker), so the API runs on at the level the request reports. The router
+// re-syncs to that level, the step is no switch and carries no line, and the line's row is taken
+// back, or, once the display took it, followed by one for the level that ran. The policy keeps the
+// level it wanted, so the next line point tries again.
+function lineNotApplied(step, facts) {
+  const level = step.level;
+  step.line = false;
+  step.switched = false;
+  rt.committed = level;
+  rt.committedByRouter = level === facts.before.committed ? facts.before.byRouter : isLevel(step.baseline) && level !== step.baseline;
+  if (facts.row) {
+    const at = rt.changes.indexOf(facts.row);
+    if (at >= 0) rt.changes.splice(at, 1);
+    else rt.changes.push({ level, kind: null, reason: null });
+  }
 }
 
 // The main request just finished (logApiSuccess): its usage as the API reports it, its cost, its
@@ -1149,6 +1181,8 @@ function lineFor() {
   const target = routing ? rt.policy.level : rt.routedTurn && step.routable ? rt.policy.baseline : null;
   let text = null;
   let switched = s.routerMode === "shadow" && change !== null;
+  let row = null;
+  const before = { committed: rt.committed, byRouter: rt.committedByRouter };
   if (isString(target) && isString(rt.committed) && target !== rt.committed) {
     // a switch is a line to or from a level the router chose; a line that only carries the
     // user's /effort change into the turn is not one
@@ -1159,10 +1193,12 @@ function lineFor() {
     text = EFFORT_LINE(target);
     switched = fromRouter || rt.committedByRouter;
     if (switched && s.routerMode === "on" && s.routerRows) {
-      rt.changes.push({ level: target, kind: change ? applied.decision.kind : null, reason: change ? applied.decision.reason : null });
+      row = { level: target, kind: change ? applied.decision.kind : null, reason: change ? applied.decision.reason : null };
+      rt.changes.push(row);
     }
   }
-  rt.next = { turn, switched, line: text !== null };
+  // the next request's facts, and what to re-sync to if the line doesn't take (see ran())
+  rt.next = { turn, switched, line: text !== null, level: text === null ? null : target, row, before };
   closeStep(step);
   return text;
 }
