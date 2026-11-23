@@ -729,7 +729,9 @@ function writeTurn(turn, lastStep) {
 
 // /clear, compaction and a session switch: anything in flight is aborted and the router returns
 // to its initial state. A turn that goes on after a compaction keeps its telemetry; its next
-// request carries new input (the summary), so the level it asks for counts from there.
+// request carries new input (the summary), so the level it asks for counts from there. A pause
+// holds for the rest of the session: /clear and compaction keep it, and only a change of session
+// lifts it.
 export function onReset() {
   guard(() => {
     if (rt.headless) return;
@@ -757,14 +759,14 @@ function reset(sessionChanged) {
     cancel(rt.idle);
     rt.idle = null;
   }
-  rt.policy = initialState();
+  rt.policy = sessionChanged ? initialState() : { ...initialState(), paused: wasPaused };
   rt.committed = null;
   rt.routedTurn = false;
   rt.committedByRouter = false;
   rt.fresh = true;
   rt.changes = [];
   setShown(null);
-  if (wasPaused) sessionRecord("resume", "reset", session);
+  if (wasPaused && sessionChanged) sessionRecord("resume", "reset", session);
 }
 
 // A headless or SDK run is neither routed nor logged; a turn already started is dropped unwritten.
