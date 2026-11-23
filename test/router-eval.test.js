@@ -249,6 +249,21 @@ describe("timing simulation", () => {
     expect(r.switches).toBe(2);
   });
 
+  test("a raise inside the hold applies at the line point where the hold ends", async () => {
+    // reads only: after step 0, points timing asks again at no step of this turn
+    const turn = walkable(["read", "read", "read", "read", null]);
+    const ask = (q) => answer(q.at === "turn" ? "low" : q.forStep === 1 ? "xhigh" : "medium");
+    const r = await walkTurn(turn, ask, { timing: "points" });
+    expect(r.calls.map((c) => c.forStep)).toEqual([0, 1]);
+    // the turn-start switch holds steps 0 and 1; the raise for step 1 lands inside the hold and
+    // applies at the next line point
+    expect(r.levels).toEqual(["low", "low", "xhigh", "xhigh", "xhigh"]);
+    expect(r.switches).toBe(2);
+    // a lower inside the hold is still dropped
+    const lower = await walkTurn(walkable(["read", "read", "read", null], { baseline: "xhigh" }), (q) => answer(q.at === "turn" ? "medium" : "low"), { timing: "points" });
+    expect(lower.levels).toEqual(["medium", "medium", "medium", "medium"]);
+  });
+
   test("ready-in-time compares latency with the step's tool time", async () => {
     expect(isReady({ at: "step", latencyMs: 900 }, { toolMs: 1000 })).toBe(true);
     expect(isReady({ at: "step", latencyMs: 1000 }, { toolMs: 1000 })).toBe(true);

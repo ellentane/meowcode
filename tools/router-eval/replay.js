@@ -220,6 +220,8 @@ export function percentile(values, p) {
 // - a late decision that lands before the next dispatch waits in `ready` and applies at the next
 //   line point unless a newer one is back by then; one still out at the next dispatch is aborted,
 //   and one out past decisionTimeoutMs is a timeout;
+// - a confident raise that lands inside the hold waits and applies at the first line point after
+//   the hold ends, unless a newer decision replaced it;
 // - a failed or timed-out call counts toward the pause, a landed answer resets the count.
 // Returns { levels (the level in force for each step), calls, switches }.
 export async function walkTurn(turn, ask, { timing = "step", thresholds: t = THRESHOLDS } = {}) {
@@ -278,6 +280,10 @@ export async function walkTurn(turn, ask, { timing = "step", thresholds: t = THR
     const applied = fresh && fresh.ready ? fresh : pending;
     pending = fresh && fresh.late ? fresh : null;
     if (applied) apply(applied, !!s.failed || applied.failedSeen);
+    // a raise held back by the hold applies once the hold is over
+    const line = reduce(state, { type: "line" }, t);
+    state = line.state;
+    if (line.change) switches += 1;
   }
   return { levels, calls, switches };
 }
