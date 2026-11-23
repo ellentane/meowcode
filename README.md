@@ -175,30 +175,94 @@ the footer apply to them, and the workflow-authoring reference carries the same 
 next request, within the caps, and its footer row updates, once the message is delivered (an
 undelivered one changes nothing). Under `CLAUDE_CODE_EFFORT_LEVEL` SendMessage refuses the change. A running agent's model cannot change.
 
-"Self-routing (experimental)" is off by default and applies to interactive sessions only. When on,
-the main session gets a `Route` tool to set its own effort (`low` to `xhigh`, with a one-sentence
-reason) at the start of a turn or when the work changes. Each of your messages carries a short
-note the model sees and you don't: the level the turn runs at (your `/effort`) and that it can
-route first, lower for lookups, mechanical edits, status checks and short answers, higher for hard
-reasoning. Without it the model couldn't see its level and was never asked to choose: it routed in
-about 4% of turns, and most of those routes asked for the level already in force. A route to the
-level in force now changes nothing and says so; a route back to your level ends the routed one.
-Each route also adds a one-line hidden note to its own result: Meow's per-message effort only
-counts after a turn with new input, and a turn holding only tool results isn't one, so before this
-a route waited for your next message, which ends it, and never changed a request.
-Routing changes effort only, never the model, applies from the next request without a cache write
-where the model supports per-message effort (otherwise it costs one cache write), and ends at your
-next message, when `/effort` applies again. The footer shows the routed level for about 10 seconds
-and the spinner shows it while requests run.
+The effort router picks the main session's effort for every agent step. A small model reads a
+short digest of the turn (your request, the last step's tool calls and their results, its own
+last three decisions) and answers with a level, a confidence, the kind of work and a reason of at
+most 15 words. Your `/effort` level is the centre: it goes lower for reading, searching, known
+commands and routine edits, stays at your level for normal work and goes higher for debugging
+after a failure, design choices and the final check before reporting done. It never routes to
+`max`, though it may lower from yours. It replaces self-routing: the `Route` tool, the per-turn
+note and the route log are gone, and the old log is still read as the "self-routing" period.
+Only the interactive main session is routed; subagents, forks, headless and SDK runs are not, and
+headless runs are not logged either.
 
-Each turn is logged to `meowcode/route-log.jsonl` in the config directory
-(`~/.local/share/meowcode/config` under the launcher) while the setting is on, routed or not, with
-the usage and cost of the main session's own requests only (subagents running meanwhile are not
-counted). `/route stats` reads that log: how many turns were routed, turns by level, cost and time
-per turn, routed turns set against unrouted ones, and the Route calls that changed nothing. A turn
-counts as routed only when it ran at a level other than yours. Read the comparison with care: the
-model routes different work to different levels, so routed turns differ in cost for that reason as
-well. A fair signal is cost per turn at the same level, over many turns.
+"Effort router" in `/config` is off, shadow or on, off by default. Off runs no router at all but
+still logs each step at your level, as a baseline. Shadow asks the router at every step it would
+and logs the level it would have set, but applies nothing: the conversation is the same as with
+the router off. On applies the decisions. An old `subagentSelfRouting: true` with no router mode
+saved reads as shadow, so turning on self-routing before now leaves the router watching, not
+acting. Three more rows sit beside it. "Router model" is `haiku-low`, `haiku-medium`,
+`haiku-high` (the default), `sonnet-low` or `sonnet-medium`. "Router timing" is `points` (the
+default) or `step`: step asks at every step, points asks at a turn's start, when the step's tools
+change category (reads, edits, shell, agents), after a failed step and every 8 steps otherwise.
+"Router transcript rows" (on by default) shows each change as a dim row in the transcript,
+`router → medium · reading test output`, which the model never sees. Three settings have no row
+and are set by hand in the global config (`.claude.json` in the config directory, where `/config`
+saves): `routerBudget`, the router's monthly spend in dollars (default 20), `routerAuditBudget`,
+the audits' (default 5), and `routerAuditModel`, `opus-medium` (the default), `opus-high` or
+`sonnet-medium`.
+
+A level changes only when the router is at least 0.75 confident, and after a change it holds for
+2 steps unless a failed step calls for a raise. The defaults (`haiku-high`, points timing, 0.75)
+come from an offline replay of 400 recorded steps against a stronger model's labels
+([docs/router/2026-11-23-replay.md](docs/router/2026-11-23-replay.md)). On the held-out half
+`haiku-high` agreed with the labels 11 points more often than running every step at your level,
+picked too low a level on 6% of steps, and changed level 0.28 times a turn. `haiku-low` also met
+the bar more cheaply but hardly ever changed level, and with step timing no candidate kept too low
+under 10%.
+`subagentMaxEffort` and a permission layer's turn effort cap how far the router raises a level
+but never pull it below yours; the model's own ceiling caps everything. A hook's turn effort or
+`CLAUDE_CODE_EFFORT_LEVEL` holds the level, and the router stands aside. An `/effort` change
+resets it to your new level. Each user turn starts from your level.
+
+A decision for the next step starts when the main model's tool calls go out and runs while the
+tools run. If it is back when the next request is built, it applies there; otherwise the level in
+force holds and the decision waits for the next step. In mode on a turn's first request waits up
+to 1.5 seconds for its decision. A mid-turn change adds one short line to the tool results,
+`<system-reminder>Effort: medium.</system-reminder>`, because the API only applies a new
+per-message effort after new input; the line is stored with the turn, so history stays
+append-only and the prompt cache holds. The router stands down where a request can't carry a
+per-message effort, where the model has no effort, before a session's first message, after three
+failed router calls in a row (for the rest of the session) and once `routerBudget` is spent for
+the month. A router timeout (8 seconds), error or unreadable answer keeps the level in force; no
+router problem ever fails a request. The footer reads `◐ xhigh → ● medium (router)` while a
+routed level is in force, and the spinner says "with medium effort (router)".
+
+`/route stats [7d | 30d | all]` (7 days by default; plain `/route` is the same) reads the log.
+It shows the router's calls, cost, latency and how often a decision was ready in time; requests
+by the level they ran at against yours, by kind; output, cost and time per step at each level and
+an estimate of what downshifts saved and raises spent, less the router's own cost; how often your
+next message was a correction after turns with a downshift, a raise or neither, interrupts, redone
+edits and audit verdicts; off, shadow and on turns against each other and the self-routing
+period; and the last ten decisions. On shadow data it says whether the go-live criteria are met
+(audits right or one level off on at least 80% of steps and too low on at most 10%, over at least
+20 audits), and it flags the rollback trigger: corrections after downshifted turns 5 points above
+turns at your level over two weeks, or the router pausing in more than 5% of sessions. The router
+picks different levels for different work, so these groups differ for that reason too; the report
+says so beside each comparison.
+
+Audits check the router against a stronger model. Steps the router acted on are sampled at a rate
+that keeps the expected spend within `routerAuditBudget`, with changes of level, raises and the
+first step of a turn sampled more often. The auditor reads the transcript around the step and
+answers right, too low or too high, with the level it would have used. Audits run in the
+background, a few at a time, once the session has been idle for a minute, and `/route audit` runs
+up to ten pending ones now and sums up their verdicts. In shadow and on, the router model also
+classifies each of your messages against the previous turn (correction, follow-up, approval, new
+task or other), which is where the correction rates come from.
+
+Everything is logged to `meowcode/router/router-YYYY-MM.jsonl` in the config directory
+(`~/.local/share/meowcode/config` under the launcher), one file per month, the directory mode
+0700 and the files 0600. A line is written for each main-loop request (the level it ran at and
+why, the decision, the router's tokens and cost, the request's usage, cost and timing, tool names
+and their outcome), for each turn, for each classified message, for each audit and for pauses,
+mode changes and stand-downs. No prompt text, digest, tool output, file path or command is
+stored: reasons and audit notes are the model's description of the kind of work, with anything
+that looks like a path or a long id redacted, and audits find their content through the session
+and request ids in the transcript. Several sessions write to the same file, a whole line at a
+time. The router's calls count in the session's `/cost`. In the replay `haiku-high` at points
+timing cost about $0.002 a turn and the classifier about $0.0002 a message; audit sampling plans
+on $0.05 an audit until the log has its own figure. `routerBudget` and `routerAuditBudget` cap the
+month.
 
 Every Agent launch is logged to `meowcode/subagent-log.jsonl` in the same config directory: the
 agent type, the model as capped, the effort as resolved, the context path (with the briefing's
