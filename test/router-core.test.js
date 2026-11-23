@@ -155,6 +155,19 @@ describe("meow-router", () => {
     expect(reduce(state, decide("high")).state.level).toBe("high");
   });
 
+  test("a max or unknown decision never switches, whatever the caps and ceiling", () => {
+    const s0 = start("medium");
+    for (const level of ["max", "junk", undefined]) {
+      for (const extra of [{}, { caps: ["high"] }, { ceiling: "xhigh" }, { caps: ["high"], ceiling: "xhigh" }]) {
+        const { state, change } = reduce(s0, { ...decide(level), ...extra });
+        expect(change).toBe(null);
+        expect(state.level).toBe("medium");
+      }
+    }
+    const failed = reduce(s0, { ...decide("max", 0.9, true), caps: ["high"], ceiling: "xhigh" });
+    expect(failed.change).toBe(null);
+  });
+
   test("recent keeps the last three decisions", () => {
     const levels = ["low", "medium", "high", "xhigh"];
     const s = run(start("medium"), ...levels.map((l) => decide(l, 0.1)));

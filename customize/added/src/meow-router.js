@@ -83,9 +83,11 @@ export function reduce(state, event, t = THRESHOLDS) {
       if (state.paused) return { state, change: null };
       const decision = event.decision ?? {};
       const next = { ...state, recent: [...state.recent, decision].slice(-3), failures: 0 };
+      // only a routable level may switch: checked before the caps, which would turn `max` into one
+      if (!LEVELS.includes(decision.level)) return { state: next, change: null };
       const to = capLevel(decision.level, { baseline: state.baseline, caps: event.caps, ceiling: event.ceiling });
       const confident = typeof decision.confidence === "number" && decision.confidence >= t.confidence;
-      if (!confident || !LEVELS.includes(to) || to === state.level) return { state: next, change: null };
+      if (!confident || to === state.level) return { state: next, change: null };
       const failureRaise = !!event.failedStep && rank(to) > rank(state.level);
       if (state.holdLeft > 0 && !failureRaise) return { state: next, change: null };
       return {
