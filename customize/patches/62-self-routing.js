@@ -9,8 +9,8 @@
 //   - the request (engine, where patch 54 reads an agent's own turn effort): a foreground
 //     main-session request notes the level the user's setting resolves to (the baseline) and
 //     takes the routed level as its own turn effort, so patch 54 states it in the per-message
-//     effort marker and the top-level effort, and the cached prompt, stay the user's; without
-//     per-message effort it goes top-level (patch 54's fallback and its rejection retry);
+//     effort marker, which upstream also copies to the top-level effort; without per-message
+//     effort it goes top-level only (patch 54's fallback);
 //   - the reset (TurnController.run, after the turn is admitted, before anything runs): a main
 //     turn whose new messages hold the user's own message (upstream's isHumanUserMessage, the
 //     test its prompt boundaries use) clears the routed level. Input the user typed while a turn
@@ -34,7 +34,7 @@
 //     agent's spinner (upstream's own test, agentId undefined or the current agent) names the
 //     routed level, ` with low effort (routed)`, since that is what its requests go out at. It
 //     takes the place of the turn effort and of the request's sent effort, which upstream's
-//     suffix prefers and which stays the user's top-level level under the per-message marker. The
+//     suffix prefers, so the suffix names the routed level and marks it. The
 //     level comes from a store hook called on every render; the component is not memoised;
 //   - the transcript: the Route call's result adds a display-only system row (subtype
 //     meow_route), drawn dim by meow-route.js: `routed to high: <reason>`.

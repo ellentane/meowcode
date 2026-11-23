@@ -6,9 +6,10 @@
 // log and /route stats.
 //
 // The routed level reaches the API the way a fork's own effort does (meow-turn-effort.js, patch
-// 54): the main session's request states it in the per-message effort marker and keeps the
-// user's level top-level, so routing never rewrites the cached prompt. Where the model or the
-// provider has no per-message effort it goes top-level instead, and that costs one cache write.
+// 54): the main session's request states it in the per-message effort marker, and upstream
+// copies the last marker's level to the top-level effort as well (since 2.1.312). On a model with
+// per-message effort that leaves the cached prompt in place in practice; on one without it a
+// top-level change writes the cached prompt again.
 // A marker only counts after a user turn with new input, so each route adds a short meta note
 // to its result's turn (routeEffectText); without it a route would never apply inside its turn.
 import fs from "node:fs";

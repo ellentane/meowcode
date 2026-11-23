@@ -1,15 +1,19 @@
-// A fork runs at its own effort and keeps the parent's prompt cache. Upstream drops a fork's
-// effort input, and patch 52 wrote a clamped fork effort onto the agent definition, which moves
-// the request's top-level output_config.effort and so rewrites every cached message. Instead:
+// A fork runs at its own effort and keeps the parent's prompt cache where the model allows it.
+// Upstream drops a fork's effort input, and patch 52 wrote a clamped fork effort onto the agent
+// definition, which moves the request's resolved effort, and on a model without per-message
+// effort that rewrites every cached message. Instead:
 //   - launch (agent tool): a fork's effort is the input (absolute, or a step from the parent's
 //     with the relative variant), resolved for the model the way upstream resolves a subagent's,
 //     then clamped by patch 52. When it differs from the parent's effort it is recorded as the
 //     agent's own turn effort (meow-turn-effort.js, by agent id) and the agent definition is left
-//     alone, so the fork's requests keep the parent's top-level effort;
+//     alone, so the fork's requests resolve the parent's effort and differ only by the marker;
 //   - request (engine, where the per-turn effort of a request is set): for an agent with its own
 //     turn effort, that effort, resolved the way the request resolves its own, becomes the
 //     request's perTurnEffort, which attachOutputConfig turns into the effort marker at the start
-//     of the agent's turn; the top-level effort stays. This has to hold for every request of the
+//     of the agent's turn. Upstream then sends the last marker's level top-level too (since
+//     2.1.312: the request's top-level effort is taken from the last marker, else the resolved
+//     effort), which on a model with per-message effort leaves the cache in practice. This has to
+//     hold for every request of the
 //     agent, not only the first: getOutputConfigLevels gives the newest turn the request's own
 //     perTurnEffort, so a request without it would put the parent's marker back. Where the
 //     request can't carry the marker (no per-message effort beta, or supportsPerTurnEffort is
@@ -112,7 +116,7 @@ function patchTool(tree) {
     const tuc = ctx[1];
     body = body
       .replace(CLAMP_RE, (m, i) => `${i}${MARK}: the effort input counts for a fork too; it differs from the parent's only by a
-${i}// per-message marker (meow-turn-effort.js), so the request keeps the parent's top-level effort and its cache
+${i}// per-message marker (meow-turn-effort.js), so the request resolves the parent's effort and shares its cache
 ${i}let meowParentEffort = meowEffortIn;
 ${i}if (${fork} && !${remote[1]}) {
 ${i}  let meowWant = ${absolute} ?? (${relative} !== undefined && meowEffortIn !== undefined ? stepEffortLevel(${resolved}, meowEffortIn, ${relative} === "higher" ? 1 : -1) : undefined);
@@ -146,8 +150,8 @@ function patchEngine(tree) {
     const beta = body.match(BETA_RE);
     if (!beta) throw new AnchorMissing(`${file}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
     const perMessageBeta = beta[2];
-    const block = `${i}${MARK_REQ} (meow-turn-effort.js): it goes in the per-message marker, so the top-level effort
-${i}// (and the cached prefix) stay; without per-message effort it goes top-level
+    const block = `${i}${MARK_REQ} (meow-turn-effort.js): it goes in the per-message marker (upstream copies the
+${i}// last marker's level top-level as well); without per-message effort it goes top-level only
 ${i}let meowOwnEffort = ${perTurn} === undefined ? undefined : ownTurnEffort(${options}.agentId);
 ${i}let meowOwnResolved;
 ${i}let meowOwnLevel;
@@ -178,7 +182,7 @@ ${i}}
 
 export default {
   id: "fork-effort",
-  description: "a fork runs at its own effort through the per-message effort marker, keeping the parent's top-level effort and prompt cache",
+  description: "a fork runs at its own effort through the per-message effort marker, keeping the parent's prompt cache on models with per-message effort",
   async apply(tree) {
     patchTool(tree);
     patchEngine(tree);

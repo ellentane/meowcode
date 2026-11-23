@@ -14,8 +14,9 @@
 //     whole call with
 //     EFFORT_ONLY_RUNNING, a tool error. Otherwise the level goes through the user's effort cap
 //     (clampSubagentChoice) and becomes the recipient's own turn effort (setOwnTurnEffort,
-//     meow-turn-effort.js): its next request states it in the per-message effort marker and keeps
-//     its cache, or, where per-message effort is unavailable, sends it top-level (patch 54);
+//     meow-turn-effort.js): its next request states it in the per-message effort marker (and
+//     upstream's top-level copy of it), or, where per-message effort is unavailable, sends it
+//     top-level only (patch 54);
 //   - the effort counts only for a message that was delivered: the own turn effort goes in before
 //     the delivery (a route that resumes an idle agent runs it inside the delivery, inline to its
 //     end, so set afterwards it would come too late) and is put back as it was when the delivery
