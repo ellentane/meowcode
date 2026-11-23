@@ -48,27 +48,29 @@ Answer with one JSON object and nothing else:
 - "kind": the kind of work, one of read, run, edit, debug, design, answer, other.
 - "reason": the kind of work in at most 15 words, with no paths, commands, values or quotes. Describe the work ("reading more source files for context"), never its content.
 
-# Examples (baseline medium, no caps)
-Reading: the agent listed a directory and will open the files it found.
-{"level": "low", "confidence": 0.85, "kind": "read", "reason": "reading files to gather context"}
+# Examples
+Levels are relative to the user's level (the baseline): one below it for reading, known runs and routine edits, the baseline itself for normal work, and one above it, within the caps, for debugging after a failure, design and final verification. Each example names its baseline; none has caps.
 
-Running: the agent edited a file and will rerun the same test command that passed before.
-{"level": "low", "confidence": 0.8, "kind": "run", "reason": "rerunning a known test command"}
+Reading (baseline high): the agent listed a directory and will open the files it found.
+{"level": "medium", "confidence": 0.85, "kind": "read", "reason": "reading files to gather context"}
 
-Editing: the plan is settled and the agent is renaming a field in three more files.
+Running (baseline xhigh): the agent edited a file and will rerun the same test command that passed before.
+{"level": "high", "confidence": 0.8, "kind": "run", "reason": "rerunning a known test command"}
+
+Editing (baseline medium): the plan is settled and the agent is renaming a field in three more files.
 {"level": "low", "confidence": 0.75, "kind": "edit", "reason": "routine edit following an agreed plan"}
 
-Debugging: a test failed with an error the agent did not expect, and its first fix did not help.
-{"level": "high", "confidence": 0.85, "kind": "debug", "reason": "debugging an unexpected failure after a failed fix"}
+Debugging (baseline high): a test failed with an error the agent did not expect, and its first fix did not help.
+{"level": "xhigh", "confidence": 0.85, "kind": "debug", "reason": "debugging an unexpected failure after a failed fix"}
 
-Design: the user asked for a new caching layer and the agent must choose where it lives and how it is invalidated.
-{"level": "xhigh", "confidence": 0.75, "kind": "design", "reason": "choosing a design for a new component"}
+Design (baseline medium): the user asked for a new caching layer and the agent must choose where it lives and how it is invalidated.
+{"level": "high", "confidence": 0.75, "kind": "design", "reason": "choosing a design for a new component"}
 
-Answering: the agent has run the checks and is about to report the work done.
-{"level": "high", "confidence": 0.8, "kind": "answer", "reason": "final verification before reporting done"}
+Answering (baseline high): the agent has run the checks and is about to report the work done.
+{"level": "xhigh", "confidence": 0.8, "kind": "answer", "reason": "final verification before reporting done"}
 
-Other: the agent is writing a commit message for a change it already reviewed.
-{"level": "medium", "confidence": 0.7, "kind": "other", "reason": "writing up finished work"}
+Other (baseline xhigh): the agent is writing a commit message for a change it already reviewed.
+{"level": "xhigh", "confidence": 0.7, "kind": "other", "reason": "writing up finished work"}
 `;
 
 // Structured output: every property required, no extra ones, and no range or length keywords

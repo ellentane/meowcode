@@ -208,4 +208,19 @@ describe("meow-router-client", () => {
     // one worked example per kind
     for (const k of KINDS) expect(p).toContain(`"kind": "${k}"`);
   });
+
+  test("the examples move one level from the user's level, never to a fixed one", () => {
+    const p = ROUTER_SYSTEM_PROMPT.slice(ROUTER_SYSTEM_PROMPT.indexOf("# Examples"));
+    const pairs = [...p.matchAll(/\(baseline (\w+)\)[^\n]*\n(\{[^\n]*\})/g)].map((m) => ({ baseline: m[1], answer: JSON.parse(m[2]) }));
+    expect(pairs.map((x) => x.answer.kind).sort()).toEqual([...KINDS].sort());
+    const baselines = new Set(pairs.map((x) => x.baseline));
+    expect(baselines.has("high")).toBe(true);
+    expect(baselines.has("xhigh")).toBe(true);
+    const order = ["low", "medium", "high", "xhigh"];
+    const step = { read: -1, run: -1, edit: -1, debug: 1, design: 1, answer: 1, other: 0 };
+    for (const { baseline, answer } of pairs) {
+      const want = Math.min(order.length - 1, Math.max(0, order.indexOf(baseline) + step[answer.kind]));
+      expect(answer.level).toBe(order[want]);
+    }
+  });
 });
