@@ -1,4 +1,4 @@
-// What the subagent guide says about the models that Anthropic's docs don't: our own scores by
+// What the subagent guide says about the models that the vendor's docs don't: our own scores by
 // effort and the comparisons drawn from them, and which model to reach for. Kept by hand; the
 // rest of each model's entry (name, price, description, advice) is generated from the docs into
 // meow-subagent-models.js.

@@ -112,6 +112,13 @@ describe("generating the entries", () => {
     await expect(readDocs([{ family: "opus", id: "claude-opus-9" }], { fetchImpl: docsFetch() })).rejects.toThrow(/no page for claude-opus-9/);
   });
 
+  test("the advice and the module are in the fork's words, model names kept (customize's brand gate)", async () => {
+    const ask = async () => ({ answer: { ...ADVICE, notFor: "routine work, which Anthropic suggests giving Claude Opus 5.5" }, cost: 0 });
+    const r = await generate([FABLE], { fetchImpl: docsFetch(), ask, dir: tmp("guide-") });
+    expect(r.entries[0].advice.notFor).toBe("routine work, which Meow suggests giving Claude Opus 5.5");
+    expect(renderModule(r)).not.toMatch(/Anthropic/);
+  });
+
   test("the prompt asks for advice the launching agent can act on", () => {
     const p = advicePrompt({ family: "fable", name: "Claude Fable 5.2", guide: "---\ntitle: x\n---\nbody" }, { lineup: "Start here.", models: [] });
     expect(p).toContain("max is not available");

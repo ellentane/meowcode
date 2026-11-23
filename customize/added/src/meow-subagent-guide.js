@@ -4,9 +4,9 @@
 // description, the parameter one-liners, the model vendor's per-model paragraphs for the
 // subagent's prompt, and the line the launch result carries. Patches import it by name.
 //
-// The guide's per-model entries come from meow-subagent-models.js, generated from Anthropic's
-// docs by `bun fork guide` (keyed by model id), and meow-subagent-measured.js, our own scores and
-// comparisons, kept by hand and tagged with the model ids they were measured on.
+// The guide's per-model entries come from meow-subagent-models.js, generated from the model
+// vendor's docs by `bun fork guide` (keyed by model id), and meow-subagent-measured.js, our own
+// scores and comparisons, kept by hand and tagged with the model ids they were measured on.
 import { MODEL_DOCS } from "./meow-subagent-models.js";
 import { MEASURED, SCORES_NOTE } from "./meow-subagent-measured.js";
 
