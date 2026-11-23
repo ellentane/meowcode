@@ -205,6 +205,12 @@ describe("meow-router-client", () => {
     for (const heading of ["## Request", "## Situation", "## Last step", "## Results", "## Recent decisions"]) {
       expect(p).toContain(heading);
     }
+    // the digest's results are the previous step's (the last step's calls are still running),
+    // in the app and in the replay alike
+    const results = p.split("\n").find((l) => l.startsWith('- "## Results'));
+    expect(results).not.toContain("the results of those tool calls");
+    expect(results).toContain("the step before");
+    expect(p.split("\n").find((l) => l.startsWith('- "## Last step'))).toContain("still running");
     // one worked example per kind
     for (const k of KINDS) expect(p).toContain(`"kind": "${k}"`);
   });
