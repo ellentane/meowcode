@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, routeCall: routeWith, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 // a main-session request as the request builder reports one: the user's setting resolves to
@@ -58,8 +58,17 @@ suite("the turn's note: the level a new user turn runs at, where the model reads
     expect(note).not.toMatch(/\b(CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS)\b/);
   });
   test("names the user's cap when there is one", () => {
-    expect(turnNoteText({ level: "high", cap: "medium" })).toContain("You can route up to medium.");
+    expect(turnNoteText({ level: "medium", cap: "high" })).toContain("You can route up to high.");
     expect(turnNoteText({ level: "high" })).not.toContain("route up to");
+  });
+  test("a cap at or below the turn's level is never offered: only lower levels are", () => {
+    for (const cap of ["high", "medium"]) {
+      const note = turnNoteText({ level: "high", cap });
+      expect(note).not.toContain("route up to");
+      expect(note).not.toContain("higher for hard reasoning");
+      expect(note).toContain("if it needs a lower level");
+    }
+    expect(turnNoteText({ level: "max", cap: "xhigh" })).not.toContain("route up to");
   });
   test("no level (a model without effort): no note", () => {
     expect(turnNoteText({ level: undefined })).toBeNull();
@@ -249,6 +258,34 @@ suite("the level a request actually runs at", () => {
       expect(routedEffort()).toBeNull();
       // and it stays ended when the model comes back
       expect(request("high").effort).toBeUndefined();
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("the cap never routes below the user's level: an upward call it would bring there is a no-op", async () => {
+    const restore = env();
+    reset();
+    try {
+      // the user at xhigh, the cap at high: Route(xhigh) used to come out as high, a route down
+      request("xhigh");
+      const r = routeWith({ effort: "xhigh", reason: "hard" }, { maxEffort: "high" });
+      expect(r.data).toMatchObject({ effort: "xhigh", noop: true });
+      expect(routeResultText(r.data)).toBe("effort is already xhigh; nothing changed (the effort cap, high, is not above the user's xhigh)");
+      expect(request("xhigh").effort).toBeUndefined();
+      // routed down first: the same call goes back to the user's level
+      routeWith({ effort: "low", reason: "a lookup" }, { maxEffort: "high" });
+      const back = routeWith({ effort: "xhigh", reason: "hard again" }, { maxEffort: "high" });
+      expect(back.data).toMatchObject({ effort: "xhigh", back: true });
+      // a cap above the user's level still caps: medium to xhigh comes out as high
+      reset();
+      request("medium");
+      const up = routeWith({ effort: "xhigh", reason: "hard" }, { maxEffort: "high" });
+      expect(routeResultText(up.data)).toBe("effort now: high (routed from medium, effort capped from xhigh)");
+      // a call below the user's level is routed down as before, capped or not
+      reset();
+      request("xhigh");
+      expect(routeWith({ effort: "medium", reason: "cleanup" }, { maxEffort: "high" }).data).toMatchObject({ effort: "medium", baseline: "xhigh" });
     } finally {
       reset();
       restore();

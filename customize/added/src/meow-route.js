@@ -144,15 +144,26 @@ export function mainRouteRequest({ model, baseline, perMessage, levelFor, ceilin
   };
 }
 
+// an effort level's place among the levels (max, which a user's setting can hold, above them all)
+const rank = (l) => (l === "max" ? EFFORTS.length : EFFORTS.indexOf(l));
+
 // ---- the turn's note -------------------------------------------------------------------------
 // The model can't see the level it runs at, and nothing asks it to choose one: left to itself
 // it routed in about 4% of turns, and most of those routes asked for the level already in
 // force. So each turn that starts with the user's message carries this note (patch 62 adds it
 // to the turn's new messages as a meta message, as upstream adds its reminders): it is part of
 // the stored conversation from then on, so the history stays append-only and the cache holds.
+// A cap above the turn's level is named; one at or below it leaves only lower levels to route to,
+// and the note offers those alone.
 export function turnNoteText({ level, cap } = {}) {
   if (typeof level !== "string" || !level) return null;
-  const capped = typeof cap === "string" && cap ? ` You can route up to ${cap}.` : "";
+  const hasCap = typeof cap === "string" && cap !== "";
+  if (hasCap && rank(cap) <= rank(level)) {
+    return `<system-reminder>
+Self-routing: This turn runs at ${level} effort, the user's setting. Judge the work in front of you before you start: if it needs a lower level, for a lookup, a mechanical edit, a status check or a short answer, call Route first; the user's cap keeps it from going higher. Otherwise go ahead without it.
+</system-reminder>`;
+  }
+  const capped = hasCap ? ` You can route up to ${cap}.` : "";
   return `<system-reminder>
 Self-routing: This turn runs at ${level} effort, the user's setting. Judge the work in front of you before you start: if it needs a different level, lower for a lookup, a mechanical edit, a status check or a short answer, higher for hard reasoning, call Route first.${capped} Otherwise go ahead without it.
 </system-reminder>`;
@@ -260,11 +271,20 @@ export function reasonText(reason) {
 // request will run at, as the last request resolves it (levelFor): where a hook's effort or the
 // model's ceiling decides the level, the call says so and changes nothing. A call that leaves the
 // level in force where it is changes nothing either; one that lands on the user's level ends
-// the route.
-function routeCall({ effort, reason }) {
+// the route. The user's effort cap limits how high a route goes, never below the user's own
+// level: a call for the user's level or above that the cap would bring to or below it asks for
+// the user's level.
+const CAPPED = "effort capped from ";
+export function routeCall({ effort, reason }, s = settings()) {
   const req = last;
   const from = req.baseline;
-  const { effort: asked, notes } = clampSubagentChoice({ effort }, { maxEffort: settings().maxEffort });
+  const cap = s?.maxEffort ?? null;
+  let { effort: asked, notes } = clampSubagentChoice({ effort }, { maxEffort: cap });
+  const capNote = notes.find((n) => n.startsWith(CAPPED));
+  if (capNote && rank(capNote.slice(CAPPED.length)) >= rank(from) && rank(asked) <= rank(from)) {
+    asked = from;
+    notes = [...notes.filter((n) => n !== capNote), `the effort cap, ${cap}, is not above the user's ${from}`];
+  }
   const why = reasonText(reason);
   const level = req.levelFor(asked) ?? from;
   if (level !== asked) notes.push(`${asked} runs at ${level} here: a hook's effort or the model's ceiling sets it`);
@@ -440,7 +460,6 @@ export function endRouteTurn() {
 }
 
 // ---- the summary -----------------------------------------------------------------------------
-const rank = (l) => EFFORTS.indexOf(l);
 
 // /route stats: turns by level (a routed turn at the highest level it routed to, an unrouted one
 // at its baseline), with their total cost and time, the routed turns against the unrouted, and
