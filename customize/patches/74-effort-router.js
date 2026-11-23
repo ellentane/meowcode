@@ -47,14 +47,18 @@
 //     (meow-router-ui.js takeRouterRows: none unless the mode is on and routerRows is on). Rows are
 //     only yielded, never added to the step's results: system rows never reach the model. A
 //     turn-start change on a step without tools shows in the footer and the spinner only.
-// The turn controller (main-session.js, TurnController.run), after the turn is admitted (past the
-// concurrency guard) and before its model override: every main turn of an interactive session
-// (upstream's isNonInteractive test; a headless or SDK run never starts one, so its requests never
-// wait) configures the router and starts its turn (onUserTurn) with the turn's new messages,
+// The turn controller (main-session.js, TurnController.run): the run declares its router turn
+// before its model override (past the concurrency guard), and just before it hands the turn to
+// _runImpl (past upstream's onBeforeQuery hook and the screen's refusal, so a turn that sends
+// nothing starts no paid router turn), every main turn of an interactive session (upstream's
+// isNonInteractive test; a headless or SDK run never starts one, so its requests never wait)
+// configures the router and starts its turn (onUserTurn, which returns its token) with the turn's
+// new messages,
 // whether the user's own message is one (upstream's isHumanUserMessage), the level its requests
 // will run at before routing (meow-router-ui.js turnLevel: upstream's resolution of the turn's
 // effort over the session's) and its model. Where the turn is marked done, the router's turn ends
-// (endTurn) with whether it was interrupted and the last reply in the transcript's snapshot.
+// (endTurn, by its token, so a cancelled run still unwinding never ends the next run's turn) with
+// whether it was interrupted and the last reply in the transcript's snapshot.
 // The display (meow-router-ui.js), at the anchors self-routing used:
 //   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while the main
 //     session's last request ran at a level the router set, the notice reads `◉ xhigh →
@@ -836,12 +840,26 @@ const ENDED_RE = (isMain) => new RegExp(`if \\(${escapeRe(isMain)} && (\\w+)\\.g
 // (once applied, this patch's end block sits between the two)
 const DONE_RE = /^( *)[\w$]+\((\w+)\.getSnapshot\(\), \w+\);\n\1if \((\w+)\) \{\n\1  (\w+)\(\);\n\1\}\n(?=(?:\1[^\n]*\n){0,8}?\1let (\w+) = [^\n]*;\n(?:[^\n]*\n){0,12}? *let \w+ = \5 \|\| this\.guard\.end\()/m;
 const TURN_MARK = `${MARK} (meow-router-session.js): every main turn of an interactive session`;
+const TURN_DECL = `${MARK} (meow-router-session.js): the router's turn this run starts (its token)`;
+// where the run hands the turn on: `turnOutcome = await this._runImpl(...)`, after upstream's
+// refusal by the screen (`logEvent("tengu_model_turn_refused_by_screen", ...); return;`) and its
+// onBeforeQuery hook (`if (!(await shouldProceed(...))) { return; }`)
+const RUN_CALL_RE = /^( *)\w+ = await this\._runImpl\(/gm;
+const REFUSED = '"tengu_model_turn_refused_by_screen"';
+const PROCEED_RE = /^ *if \(!\(await \w+\(/m;
+// The run's router turn is declared just before its model override (after the concurrency guard),
+// so its end in the run's `finally` can read it, and started just before the run hands the turn to
+// _runImpl: past upstream's own gates, so a turn that sends nothing starts no paid router turn (a
+// hook's onBeforeQuery stopping it, or the screen refusing it in remote mode or with queries off).
+const declBlock = (i) => `${i}${TURN_DECL}, kept for its end
+${i}let meowRouterTurn;
+`;
 const startBlock = (i, n) => `${i}${TURN_MARK} starts the
 ${i}// router at the level its requests will run at before any routing, whether the user's own message
 ${i}// starts it or the session does (a task notification). The process's first turn starts before any
-${i}// request has configured the router. A headless or SDK run (upstream's non-interactive test) never
-${i}// starts one, so its requests never wait for a decision. The turn's token is kept for its end.
-${i}let meowRouterTurn;
+${i}// request has configured the router. Only a turn that goes on to its requests starts one: a hook that
+${i}// stops the turn, or the screen refusing it, returned above. A headless or SDK run (upstream's
+${i}// non-interactive test) never starts one, so its requests never wait for a decision.
 ${i}if (${n.isMain}) {
 ${i}  try {
 ${i}    if (!isNonInteractive()) {
@@ -887,18 +905,26 @@ function locateTurn(text, file) {
   const [, di, transcript, started] = done;
   if (!new RegExp(`^ *${escapeRe(started)} = true;$`, "m").test(run.slice(ov.index, done.index))) throw new AnchorMissing(`${file}: run: ${started} is not set when the turn starts`);
   if (!new RegExp(`^ *let \\{\\n(?: +[\\w$]+(?:: [\\w$]+)?,\\n)*? +${escapeRe(transcript)},?\\n(?: +[^\\n]*\\n)*? *\\} = \\w+;\\n`, "m").test(run.slice(0, ov.index))) throw new AnchorMissing(`${file}: run: ${transcript} is not the host's transcript`);
+  const calls = [...run.matchAll(RUN_CALL_RE)];
+  if (calls.length !== 1 || calls[0].index < ov.index || calls[0].index > done.index) throw new AnchorMissing(`${file}: run: ${calls.length} places hand the turn on (turnOutcome = await this._runImpl(...)) between its start and its end`);
+  const call = calls[0];
+  const refused = run.indexOf(REFUSED);
+  const proceed = PROCEED_RE.exec(run);
+  if (refused < ov.index || refused > call.index || !proceed || proceed.index < ov.index || proceed.index > call.index) throw new AnchorMissing(`${file}: run: the screen's refusal (${REFUSED}) and the onBeforeQuery hook (if (!(await shouldProceed(...)))) are not between the turn's start and _runImpl`);
   const names = { newMessages, abort, isMain, model, turnEffort, store: ended[1], transcript };
-  return { at, end, run, names, start: { at: ov.index, i: ov[1] }, done: { at: done.index + done[0].length, i: di } };
+  return { at, end, run, names, decl: { at: ov.index, i: ov[1] }, start: { at: call.index, i: call[1] }, done: { at: done.index + done[0].length, i: di } };
 }
 
 // The turn's start and end blocks as run holds them, with the names they read, so tests can run them.
 export function turnCode(text, file = "ui/screens/main-session.js") {
   const t = locateTurn(text, file);
+  const decl = declBlock(t.decl.i);
   const start = startBlock(t.start.i, t.names);
   const end = endBlock(t.done.i, t.names);
-  if (t.run.slice(t.start.at - start.length, t.start.at) !== start) throw new AnchorMissing(`${file}: run does not start the router's turn just before the turn's model override`);
+  if (t.run.slice(t.decl.at - decl.length, t.decl.at) !== decl) throw new AnchorMissing(`${file}: run does not declare the router's turn just before the turn's model override`);
+  if (t.run.slice(t.start.at - start.length, t.start.at) !== start) throw new AnchorMissing(`${file}: run does not start the router's turn just before it hands the turn to _runImpl`);
   if (!t.run.startsWith(end, t.done.at)) throw new AnchorMissing(`${file}: run does not end the router's turn right where the turn is marked done`);
-  return { start, end, names: t.names };
+  return { decl, start, end, names: t.names };
 }
 
 // the footer: the label function (by its text: level, ultracode, prefix, waits, the level shown),
@@ -945,6 +971,7 @@ function patchSession(tree) {
     let run = t.run;
     run = run.slice(0, t.done.at) + endBlock(t.done.i, t.names) + run.slice(t.done.at);
     run = run.slice(0, t.start.at) + startBlock(t.start.i, t.names) + run.slice(t.start.at);
+    run = run.slice(0, t.decl.at) + declBlock(t.decl.i) + run.slice(t.decl.at);
     text = text.slice(0, t.at) + run + text.slice(t.end);
     const l = locateLabel(text, file);
     text = text.slice(0, l.at) + labelBlock(l.i, l.names) + text.slice(l.at);
@@ -1128,7 +1155,7 @@ function checkTurn(code, file) {
     let threw = null;
     let started;
     try {
-      started = runCode(code.start, {
+      started = runCode(code.decl + code.start, {
         [n.isMain]: main,
         [n.newMessages]: messages,
         [n.model]: "m",

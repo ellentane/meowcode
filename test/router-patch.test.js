@@ -85,7 +85,8 @@ function unpatchSession(text) {
     .replace('import { onUserTurn, endTurn } from "../../meow-router-session.js";\n', "")
     .replace('import { ensureRouterConfigured } from "../../meow-router-query.js";\n', "")
     .replace('import { useRouterLevel, routerLabel, turnLevel, lastReplyText } from "../../meow-router-ui.js";\n', "")
-    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterTurn;\n\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
+    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): the router's turn this run starts[^\n]*\n\1let meowRouterTurn;\n/m, "")
+    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): the turn the router started[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(meowRouterTurn\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-ui\.js\): the router's level beside[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterLevel = useRouterLevel\(\);\n\1[\w$]+ = routerLabel\([^\n]*\n\1[\w$]+ = routerLabel\([^\n]*\n/m, "");
   if (/meowRouter|effort router|routerLabel|onUserTurn|endTurn\(|lastReplyText/.test(out)) throw new Error("the turn controller still holds some of patch 74 after taking it out");
@@ -260,10 +261,11 @@ suite("patch 74: the request builder", () => {
       "the router not configured first": (t) => t.replace(/^( *)ensureRouterConfigured\(\);\n(\1meowRouterTurn = onUserTurn\(\{)/m, "$2"),
       "every turn the user's": (t) => t.replace(/(\n +human: )\w+\.some\(isHumanUserMessage\),\n/, "$1true,\n"),
       "the baseline without the turn's effort": (t) => t.replace(/(baseline: turnLevel\(\{ model: \w+, turnEffort: )\w+,/, "$1undefined,"),
-      "the turn's start after its model override": (t) => {
-        const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterTurn;\n\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m.exec(t)[0];
-        return t.replace(block, "").replace(/^( *)this\._turnModelOverride = [^\n]*\n(?:\1  [^\n]*\n)*\1\};\n/m, (m) => m + block);
+      "the turn's start before the screen's refusal": (t) => {
+        const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m.exec(t)[0];
+        return t.replace(block, "").replace(/^( *)let meowRouterTurn;\n/m, (m, i) => m + block.replace(/^ {6}/gm, i));
       },
+      "the turn not declared before the run's try": (t) => t.replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): the router's turn this run starts[^\n]*\n\1let meowRouterTurn;\n/m, ""),
       "the turn's start not wrapped": (t) => t.replace(/^( *)  try \{\n(\1    if \(!isNonInteractive\(\)\) \{\n)/m, "$1  {\n$2"),
       "the turn's end without the interrupt": (t) => t.replace(/interrupted: \w+\.signal\.aborted, lastReply/, "interrupted: false, lastReply"),
       "the turn's end for every turn": (t) => t.replace("if (meowRouterTurn) {", "if (true) {"),
@@ -367,9 +369,19 @@ suite("patch 74: the turn, the display and the reset", () => {
     // between the concurrency guard and the turn's model override
     const text = session();
     const run = text.slice(text.indexOf("\n  run = async ("), text.indexOf("\n  };\n", text.indexOf("\n  run = async (")));
+    // declared between the concurrency guard and the turn's model override, so the run's end sees it
+    const decl = run.indexOf(code.decl);
+    expect(decl).toBeGreaterThan(run.indexOf('"tengu_concurrent_onquery_detected"'));
+    expect(run.slice(decl + code.decl.length)).toMatch(/^ *this\._turnModelOverride = /);
+    expect(run.slice(0, run.indexOf("    try {\n", decl))).toContain(code.decl);
+    // started only once the turn goes on to its requests: past the onBeforeQuery hook and the
+    // screen's refusal (remote mode, queries off), just before _runImpl, so a turn that sends
+    // nothing starts no router turn
     const at = run.indexOf(code.start);
-    expect(at).toBeGreaterThan(run.indexOf('"tengu_concurrent_onquery_detected"'));
-    expect(run.slice(at + code.start.length)).toMatch(/^ *this\._turnModelOverride = /);
+    expect(at).toBeGreaterThan(run.indexOf('"tengu_model_turn_refused_by_screen"'));
+    expect(at).toBeGreaterThan(run.search(/if \(!\(await \w+\(input, /));
+    expect(run.slice(at + code.start.length)).toMatch(/^ *\w+ = await this\._runImpl\(/);
+    expect(run.indexOf(code.start, at + 1)).toBe(-1);
     // run with upstream's own human-message test and the tree's runtime
     const { get } = await link(SRC, ENGINE);
     const isHumanUserMessage = get("isHumanUserMessage");
@@ -377,7 +389,7 @@ suite("patch 74: the turn, the display and the reset", () => {
     try {
       const go = (messages, { main = true, headless = false } = {}) => {
         const seen = [];
-        const started = runCode(code.start, {
+        const started = runCode(code.decl + code.start, {
           [n.isMain]: main,
           [n.newMessages]: messages,
           [n.model]: "claude-opus-5-5",
