@@ -264,6 +264,12 @@ export function turnRecord(f = {}) {
   };
 }
 
+// One per audited step, written by the runtime (meow-router-session.js) with no normalizer: the
+// step's session, turn, step index and requestId; `level`, the level the auditor judged, which is
+// the level in force for the step (the one it ran at in mode on, the one the router would have set
+// in shadow, the user's when it would have set none) and not the step's own decision; the
+// auditor's verdict, better level, confidence and redacted note; auditModel and costUsd.
+
 // ---- spend ---------------------------------------------------------------------------------------
 // The month's spend in USD, for the month `date` falls in: "router" is every step's router calls
 // and every signal classification, "audit" every audit.

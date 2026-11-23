@@ -1338,6 +1338,15 @@ export async function runAudits(args) {
   }
 }
 
+// The level an audit judges: the level in force for the step, which is the one it ran at in mode
+// on and the one the router would have set in shadow (the user's when it would have set none). The
+// step's own decision is only context: most steps have none, and one may have come too late for
+// its step or been held off by hysteresis.
+function auditedLevel(step) {
+  const level = step.mode === "shadow" ? step.wouldHave ?? step.baseline : step.level ?? step.baseline;
+  return isString(level) ? level : null;
+}
+
 async function audits(max, session) {
   const out = { done: 0, verdicts: [], overBudget: false };
   if (rt.headless || typeof cfg.query !== "function") return out;
@@ -1373,8 +1382,10 @@ async function audits(max, session) {
     try {
       if (!transcripts.has(step.session)) transcripts.set(step.session, readTranscript(transcriptPathFor(step.session)));
       const excerpt = excerptAround(transcripts.get(step.session), id);
+      const shadow = step.mode === "shadow";
+      const level = auditedLevel(step);
       const res = excerpt
-        ? await auditStep({ excerpt, decision: step.decision, baseline: step.baseline, caps: step.caps, query: routerQuery, choice: s.routerAuditModel })
+        ? await auditStep({ excerpt, level, shadow, decision: step.decision, baseline: step.baseline, caps: step.caps, query: routerQuery, choice: s.routerAuditModel })
         : null;
       if (rt !== owner) break;
       // no excerpt (the transcript is gone, or the step isn't in it) never will have one; an
@@ -1396,6 +1407,7 @@ async function audits(max, session) {
         turn: isString(step.turn) ? step.turn : null,
         step: Number.isInteger(step.step) ? step.step : null,
         requestId: id,
+        level,
         verdict: res.verdict ?? null,
         better: res.better ?? null,
         confidence: res.confidence ?? null,

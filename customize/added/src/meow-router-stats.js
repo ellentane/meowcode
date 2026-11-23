@@ -65,9 +65,11 @@ const kindOf = (step) => str(step?.decision?.kind) ?? "none";
 // nearest-rank percentile of a sorted list
 const percentile = (sorted, p) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
 
-// The level an audit judged: the decision's own level, else the level the step ran at (a step
-// without a decision ran at the user's level, and the auditor is told so).
-const judged = (step) => (rank(step?.decision?.level) >= 0 ? step.decision.level : str(step?.level));
+// The level an audit judged, as its record holds it: the level in force for the step, the one it
+// ran at in mode on and the one the router would have set in shadow. An audit without one is read
+// by the same rule from its step.
+const judged = (audit, step) =>
+  str(audit?.level) ?? (step?.mode === "shadow" ? str(step.wouldHave) ?? str(step.baseline) : str(step?.level) ?? str(step?.baseline));
 
 // Joins audits to their steps by request id, else by turn and step index.
 function auditJoin(steps) {
@@ -133,8 +135,9 @@ function goLive(steps, audits, joinAudit) {
     if (!s || !shadowSet.has(s) || !VERDICTS.includes(a.verdict)) continue;
     n += 1;
     if (a.verdict === "too low") low += 1;
-    const off = Math.abs(rank(a.better) - rank(judged(s)));
-    if (a.verdict === "right" || (rank(a.better) >= 0 && rank(judged(s)) >= 0 && off === 1)) within += 1;
+    const level = judged(a, s);
+    const off = Math.abs(rank(a.better) - rank(level));
+    if (a.verdict === "right" || (rank(a.better) >= 0 && rank(level) >= 0 && off === 1)) within += 1;
   }
   const mid = shadow.filter((s) => s.decision?.at === "step" && typeof s.decision.ready === "boolean");
   const withinOne = n ? within / n : null;
@@ -301,7 +304,7 @@ function auditSummary(audits, joinAudit) {
   for (const a of audits) {
     if (!VERDICTS.includes(a.verdict)) continue;
     const s = joinAudit(a);
-    const level = s ? judged(s) : null;
+    const level = judged(a, s);
     n += 1;
     verdicts[a.verdict] += 1;
     if (a.verdict === "right" || (rank(level) >= 0 && rank(a.better) >= 0 && Math.abs(rank(level) - rank(a.better)) === 1)) withinOne += 1;

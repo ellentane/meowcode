@@ -1386,8 +1386,8 @@ describe("quality", () => {
     // a third would take the month past its $0.10
     expect(h.audits()).toHaveLength(2);
     expect(h.auditRecords()).toEqual([
-      { v: 1, type: "audit", time: expect.any(String), session: FIXTURE_SESSION, turn: "u1", step: 0, requestId: "req_1", verdict: "right", better: "low", confidence: 0.8, note: "reading files for context", auditModel: "opus-medium", costUsd: 0.04 },
-      { v: 1, type: "audit", time: expect.any(String), session: FIXTURE_SESSION, turn: "u1", step: 1, requestId: "req_2", verdict: "too low", better: "medium", confidence: 0.8, note: "reading files for context", auditModel: "opus-medium", costUsd: 0.04 },
+      { v: 1, type: "audit", time: expect.any(String), session: FIXTURE_SESSION, turn: "u1", step: 0, requestId: "req_1", level: "low", verdict: "right", better: "low", confidence: 0.8, note: "reading files for context", auditModel: "opus-medium", costUsd: 0.04 },
+      { v: 1, type: "audit", time: expect.any(String), session: FIXTURE_SESSION, turn: "u1", step: 1, requestId: "req_2", level: "low", verdict: "too low", better: "medium", confidence: 0.8, note: "reading files for context", auditModel: "opus-medium", costUsd: 0.04 },
     ]);
 
     // the timer ran once, and /route audit finds the budget spent
@@ -1420,6 +1420,76 @@ describe("quality", () => {
 });
 
 describe("audits on demand", () => {
+  // the auditor's answer, and the level the prompt puts under audit
+  const auditVerdict = { text: JSON.stringify({ verdict: "right", better: "low", confidence: 0.9, note: "routine reading" }), usage: null, costUsd: 0.03, isError: false };
+  const underAudit = (call) => /Level under audit: (\w+)/.exec(call.args.userPrompt)?.[1] ?? null;
+
+  test("a shadow step is audited at the level the router would have set, not at its own decision", async () => {
+    const project = path.join(dir, "projects", "-repo");
+    fs.mkdirSync(project, { recursive: true });
+    fs.copyFileSync(FIXTURE, path.join(project, `${FIXTURE_SESSION}.jsonl`));
+    const h = harness({ settings: { routerMode: "shadow", routerTiming: "points" } });
+    h.session = FIXTURE_SESSION;
+    h.rand = 0; // every step is marked
+    userTurn(h, { uuid: "u1", baseline: "high" });
+    await answer(h.decisions()[0], reply("low"));
+    send(h, {}, { requestId: "req_1" });
+    let tu = dispatch(h);
+    // step 1's own decision is under the confidence threshold: discarded, low stays in force
+    await answer(h.decisions()[1], reply("medium", { confidence: 0.6 }));
+    results(tu);
+    stepLine();
+    send(h, {}, { requestId: "req_2" });
+    // a second read is no decision point: step 2 has no decision of its own
+    tu = dispatch(h);
+    expect(h.decisions()).toHaveLength(2);
+    results(tu);
+    stepLine();
+    send(h, {}, { requestId: "req_3" });
+    endTurn({});
+    expect(h.steps().map((s) => [s.level, s.wouldHave, s.decision?.level ?? null, s.audit])).toEqual([
+      ["high", "low", "low", true],
+      ["high", "low", "medium", true],
+      ["high", "low", null, true],
+    ]);
+
+    const run = runAudits({ max: 10 });
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      await answer(h.audits()[i], auditVerdict);
+    }
+    expect((await run).done).toBe(3);
+    expect(h.audits().map(underAudit)).toEqual(["low", "low", "low"]);
+    expect(h.audits()[1].args.userPrompt).toContain("context only: level medium, confidence 0.6");
+    expect(h.audits()[2].args.userPrompt).toContain("No decision was made at this step");
+    expect(h.auditRecords().map((a) => [a.requestId, a.level])).toEqual([["req_1", "low"], ["req_2", "low"], ["req_3", "low"]]);
+  });
+
+  test("an on step is audited at the level it ran at; a shadow step with nothing set at the user's", async () => {
+    const project = path.join(dir, "projects", "-repo");
+    fs.mkdirSync(project, { recursive: true });
+    fs.copyFileSync(FIXTURE, path.join(project, `${FIXTURE_SESSION}.jsonl`));
+    const marked = (requestId, step, f) => ({
+      v: 1, type: "step", time: iso(START - 60_000 + step * 1000), session: FIXTURE_SESSION, turn: "u1", step, requestId, baseline: "medium", caps: [], audit: true, ...f,
+    });
+    const h = harness({
+      history: [
+        // the router set low earlier in the turn; this step's own decision (xhigh, unsure) was discarded
+        marked("req_1", 0, { mode: "on", level: "low", decision: { at: "step", level: "xhigh", confidence: 0.5, kind: "debug", reason: "unsure" } }),
+        marked("req_2", 1, { mode: "on", level: "low", decision: null }),
+        marked("req_3", 2, { mode: "shadow", level: "medium", wouldHave: null, decision: null }),
+      ],
+    });
+    const run = runAudits({ max: 10 });
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      await answer(h.audits()[i], auditVerdict);
+    }
+    expect((await run).done).toBe(3);
+    expect(h.audits().map(underAudit)).toEqual(["low", "low", "medium"]);
+    expect(h.auditRecords().map((a) => a.level)).toEqual(["low", "low", "medium"]);
+  });
+
   test("/route audit skips a step it can't find and stops when the auditor fails", async () => {
     const project = path.join(dir, "projects", "-repo");
     fs.mkdirSync(project, { recursive: true });

@@ -213,6 +213,30 @@ describe("summarizeRouter", () => {
     expect(a.misses[0]).toMatchObject({ level: "low", better: "medium", kind: "run" });
   });
 
+  test("audits count against the level they judged, as the audit records it", () => {
+    const records = [
+      // shadow, no decision of its own: audited at the low the router would have set
+      step({ mode: "shadow", requestId: "r1", wouldHave: "low", audit: true }),
+      audit({ requestId: "r1", level: "low", verdict: "too low", better: "medium" }),
+      // shadow, its own medium decision discarded: audited at the xhigh in force
+      step({ mode: "shadow", requestId: "r2", wouldHave: "xhigh", decision: dec({ level: "medium", confidence: 0.6 }), audit: true }),
+      audit({ requestId: "r2", level: "xhigh", verdict: "too high", better: "low" }),
+    ];
+    const s = summarizeRouter(records, { since: SINCE, now: NOW });
+    const a = s.quality.audits;
+    expect(a.byDirection).toEqual({
+      down: { n: 1, right: 0, "too low": 1, "too high": 0 },
+      same: { n: 1, right: 0, "too low": 0, "too high": 1 },
+    });
+    // low to medium is one level off; xhigh to low is three, though the discarded decision was one
+    expect(a.withinOne).toBe(1);
+    expect(a.misses.map((m) => [m.verdict, m.level, m.better])).toEqual([
+      ["too low", "low", "medium"],
+      ["too high", "xhigh", "low"],
+    ]);
+    expect(s.overview.goLive).toMatchObject({ audits: 2, withinOne: 0.5, tooLow: 0.5 });
+  });
+
   test("the latest five misses, newest first", () => {
     const records = times(7, (i) => [
       step({ requestId: `m${i}`, why: "router", level: "low", decision: dec({ level: "low" }), audit: true }),
