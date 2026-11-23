@@ -134,7 +134,8 @@ function conversation(up, h, defaults = {}) {
 }
 
 // one request through the builder's effort code and upstream's marker and top-level effort code
-function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookEffortValue, agentId, querySource, perMessageBeta = true, messages, credentials = { accessToken: "tok" } } = {}) {
+// (`options` replaces any of the request's options, as a side query's own would)
+function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookEffortValue, agentId, querySource, perMessageBeta = true, messages, credentials = { accessToken: "tok" }, thinking = { type: "adaptive" }, options: extra = {} } = {}) {
   const { slice, n, eng, pe, BETA } = up;
   const main = agentId === undefined;
   const options = {
@@ -146,9 +147,10 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
     querySource: querySource ?? (main ? "repl_main_thread" : "agent:fork"),
     agentContext: main ? { agentType: "main" } : { agentType: "subagent", agentId },
     credentials,
+    ...extra,
   };
   const vars = {
-    [n.options]: options, [n.model]: model, resolvedModel: model, [n.bodyModel]: model, [n.thinking]: { type: "adaptive" },
+    [n.options]: options, [n.model]: model, resolvedModel: model, [n.bodyModel]: model, [n.thinking]: thinking,
     [n.betas]: perMessageBeta ? [BETA] : [], [n.wrap]: (f) => f(),
     // the builder's own bookkeeping the slice passes on: the context window size check
     getContextWindowLimit: () => undefined,
@@ -364,6 +366,28 @@ suite("the router's level on the wire", () => {
     up.router.endTurn({});
     expect(h.calls).toEqual([]);
     expect(h.records).toEqual([]);
+  });
+
+  test("the router's own query runs at the router's effort, whatever CLAUDE_CODE_EFFORT_LEVEL says", async () => {
+    saveEnv();
+    const up = await upstream();
+    const asked = [];
+    const query = await link(SRC, "meow-router-query.js", {
+      queryModel: async (req) => (asked.push(req), { isApiErrorMessage: false, message: { model: "claude-haiku-5-5", content: [], usage: null } }),
+      getDefaultHaikuModel: () => "claude-haiku-5-5",
+    });
+    await query.get("routerQuery")({ systemPrompt: "s", userPrompt: "u", schema: { type: "object" }, model: "haiku", effort: "low", querySource: "meow_router", maxTokens: 6000 });
+    const { options, thinkingConfig } = asked[0];
+    // the request builder's own effort code, on the options the router's query hands it
+    const sent = () => sendRequest(up, { model: options.model, querySource: options.querySource, thinking: thinkingConfig, options });
+    for (const env of [undefined, "xhigh", "auto"]) {
+      if (env === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+      else process.env.CLAUDE_CODE_EFFORT_LEVEL = env;
+      const r = sent();
+      expect([env, r.resolved, r.markers, r.topLevel]).toEqual([env, "low", ["low"], "low"]);
+      expect(r.meowRouter).toBeUndefined();
+    }
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
   });
 
   test("an agent's request never asks the router", async () => {

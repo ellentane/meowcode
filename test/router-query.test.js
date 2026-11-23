@@ -16,7 +16,8 @@ const suite = present ? describe : describe.skip;
 
 const SCHEMA = { type: "object", properties: { level: { type: "string" } }, required: ["level"], additionalProperties: false };
 const ARGS = { systemPrompt: "You set the effort.", userPrompt: "## Request\nfix it", schema: SCHEMA, model: "haiku", effort: "medium", querySource: "meow_router", maxTokens: 2000 };
-const MODELS = { haiku: "claude-haiku-from-small-fast", sonnet: "claude-sonnet-default", opus: "claude-opus-resolved" };
+// what upstream's pickers return for each alias (stood in: they read the provider and the config)
+const MODELS = { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-5", opus: "claude-opus-5-5" };
 
 // A response as collectAssistantMessage returns it: the streamed message, its final usage
 // written on at message_delta, thinking before the answer.
@@ -31,7 +32,7 @@ const response = (over = {}) => ({
   ...over,
 });
 
-async function setup({ reply = () => response(), configureRouter } = {}) {
+async function setup({ reply = () => response(), configureRouter, models = MODELS } = {}) {
   if (!fs.existsSync(`${SRC}/meow-router-query.js`)) throw new Error(`${SRC}: no meow-router-query.js (the router's side query is not in this tree)`);
   const calls = [];
   const priced = [];
@@ -45,9 +46,9 @@ async function setup({ reply = () => response(), configureRouter } = {}) {
       if (req.signal.aborted) throw new APIUserAbortError();
       return reply(req);
     },
-    getDefaultHaikuModel: () => MODELS.haiku,
-    getDefaultSonnetModel: () => MODELS.sonnet,
-    resolveModelAlias: (alias) => (alias === "opus" ? MODELS.opus : null),
+    getDefaultHaikuModel: () => models.haiku,
+    getDefaultSonnetModel: () => models.sonnet,
+    resolveModelAlias: (alias) => (alias === "opus" ? models.opus : null),
     calculateModelCostInUsd: (model, usage) => (priced.push({ model, usage }), 0.00125),
     ...(configureRouter && { configureRouter }),
   });
@@ -63,7 +64,9 @@ suite("routerQuery", () => {
       await routerQuery({ ...ARGS, model: alias, effort: "low", credentials });
       const req = calls.at(-1);
       expect(req.options.model).toBe(id);
-      expect(req.options.effortValue).toBe("low");
+      expect(req.options.hookEffortValue).toBe("low");
+      // every 5.5 model thinks adaptively, so the effort governs how much
+      expect(req.thinkingConfig).toEqual({ type: "adaptive" });
     }
     const req = calls.at(-1);
     expect(req.systemPrompt).toEqual(["You set the effort."]);
@@ -76,7 +79,7 @@ suite("routerQuery", () => {
     expect(agentContext.agentType).toBe("main");
     expect(rest).toEqual({
       model: MODELS.opus,
-      effortValue: "low",
+      hookEffortValue: "low",
       maxOutputTokensOverride: 2000,
       enablePromptCaching: true,
       leavesLimitStateAlone: true,
@@ -88,8 +91,31 @@ suite("routerQuery", () => {
       querySource: "meow_router",
       credentials,
     });
-    // upstream's helper-effort hook resolves the user's effort, not the router's: never passed
+    // upstream's helper-effort hook resolves the user's effort, not the router's: never passed;
+    // nor is effortValue, which CLAUDE_CODE_EFFORT_LEVEL outranks (router-wire.test.js runs it)
     expect("helperEffortFor" in req.options).toBe(false);
+    expect("effortValue" in req.options).toBe(false);
+  });
+
+  test("a model without adaptive thinking gets thinking off, never a thinking budget inside the token cap", async () => {
+    // Haiku 4.5 (ANTHROPIC_SMALL_FAST_MODEL, ANTHROPIC_DEFAULT_HAIKU_MODEL, a provider's fallback)
+    const { calls, mod } = await setup({ models: { ...MODELS, haiku: "claude-haiku-4-5", opus: "claude-opus-4-6" } });
+    const routerQuery = mod.get("routerQuery");
+    await routerQuery({ ...ARGS, model: "haiku", maxTokens: 4000 });
+    expect(calls[0].options.model).toBe("claude-haiku-4-5");
+    expect(calls[0].thinkingConfig).toEqual({ type: "disabled", mechanical: true });
+    // CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING turns a 4.6 model to a budget: thinking off there too
+    await routerQuery({ ...ARGS, model: "opus" });
+    expect(calls[1].thinkingConfig).toEqual({ type: "adaptive" });
+    const before = process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING;
+    process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = "1";
+    try {
+      await routerQuery({ ...ARGS, model: "opus" });
+      expect(calls[2].thinkingConfig).toEqual({ type: "disabled", mechanical: true });
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING;
+      else process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = before;
+    }
   });
 
   test("the query source and token cap are the caller's; no credentials yet means upstream's default auth", async () => {
@@ -123,6 +149,26 @@ suite("routerQuery", () => {
     expect(priced).toEqual([]);
   });
 
+  test("an answer cut at its token cap is priced at the cap, on the model asked for", async () => {
+    // upstream yields its max-tokens error last, and collectAssistantMessage keeps only that: the
+    // billed tokens are gone, so the cap is the floor
+    const cut = (apiErrorParams) => () => ({
+      type: "assistant",
+      isApiErrorMessage: true,
+      apiError: "max_output_tokens",
+      apiErrorParams,
+      error: "max_output_tokens",
+      message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: the response exceeded the output token maximum." }], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    });
+    const floor = { input_tokens: 0, output_tokens: 6000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    for (const params of [{ cut: "output_limit" }, { cut: "context_window" }]) {
+      const { priced, mod } = await setup({ reply: cut(params) });
+      const out = await mod.get("routerQuery")({ ...ARGS, maxTokens: 6000 });
+      expect(out).toMatchObject({ costUsd: 0.00125, isError: true });
+      expect(priced).toEqual([{ model: MODELS.haiku, usage: floor }]);
+    }
+  });
+
   test("an abort before any output rejects, and decide reports it as aborted", async () => {
     const { mod, APIUserAbortError } = await setup();
     const routerQuery = mod.get("routerQuery");
@@ -143,7 +189,7 @@ suite("routerQuery", () => {
     const { decide } = await import(`${SRC}/meow-router-client.js`);
     const out = await decide({ digest: "## Request\nfix it", choice: "haiku-high", query: mod.get("routerQuery") });
     expect(out).toMatchObject({ ok: true, decision: { level: "low", confidence: 0.8, kind: "read", reason: "reading files" }, costUsd: 0.00125 });
-    expect(calls[0].options).toMatchObject({ model: MODELS.haiku, effortValue: "high", querySource: "meow_router" });
+    expect(calls[0].options).toMatchObject({ model: MODELS.haiku, hookEffortValue: "high", querySource: "meow_router", maxOutputTokensOverride: 6000 });
   });
 });
 

@@ -20,13 +20,15 @@ function importsOf(text) {
   return out;
 }
 
-// the text of `function name(...) { ... }` or `var name = ...;` at the module's top level
+// the text of `function name(...) { ... }` or `var name = ...;` at the module's top level (a value
+// on one line, or an object or array literal over several, closed at the start of a line)
 function definitionOf(text, name) {
   for (const head of [`\nfunction ${name}(`, `\nasync function ${name}(`]) {
     const at = text.indexOf(head);
     if (at >= 0) return { kind: "function", text: text.slice(at + 1, text.indexOf("\n}\n", at) + 2) };
   }
-  const v = new RegExp(`\\n(?:var|let|const) ${name.replace(/\$/g, "\\$")} = ([^\\n]*);\\n`).exec(text);
+  const id = name.replace(/\$/g, "\\$");
+  const v = new RegExp(`\\n(?:var|let|const) ${id} = ([^\\n]*);\\n`).exec(text) ?? new RegExp(`\\n(?:var|let|const) ${id} = ([{[]\\n[\\s\\S]*?\\n[}\\]]);\\n`).exec(text);
   return v ? { kind: "value", text: v[1] } : null;
 }
 
