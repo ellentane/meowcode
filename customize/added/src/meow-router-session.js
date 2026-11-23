@@ -1084,8 +1084,10 @@ function dispatched({ assistantText, toolUses, messageUuid, thinkingMs }) {
 // failed when its is_error says so or when it reports failing tests; the digest's exit-code reading
 // is used only when a result carries no is_error, since it can misread a command's output. A call
 // the user or a permission rule denied, or that was cancelled, carries upstream's toolDenialKind
-// (user-rejected, permission-rule, automode-*, interrupted, cancelled): it never ran, so it is no
-// failed check, though its is_error still makes the step's outcome an error.
+// (user-rejected, permission-rule, automode-*, interrupted, cancelled): it never ran, so it is
+// neither a failed check nor a failed step (no failure raise, no ask at a points-timing decision
+// point, not in the digest's failed steps), though its is_error still makes the step's outcome an
+// error, as the transcript has it.
 export function onToolResults(args) {
   guard(() => resultsIn(args && typeof args === "object" ? args : {}));
 }
@@ -1098,7 +1100,8 @@ function resultsIn({ results }) {
   const list = Array.isArray(results) ? results.filter((r) => r && typeof r === "object") : [];
   const facts = new Map();
   const unmatched = [];
-  let error = false;
+  let error = false; // any result is an error: the step's outcome
+  let failure = false; // a call that ran failed: the step failed
   let testFail = false;
   let checks = 0;
   const digestResults = [];
@@ -1116,11 +1119,12 @@ function resultsIn({ results }) {
     else unmatched.push(fact);
     if (failedCheck) checks += 1;
     error = error || errored;
+    failure = failure || (!denied && (errored || tests));
     testFail = testFail || tests;
     digestResults.push({ name, content: r.content, is_error: r.is_error });
   }
   step.outcome = !list.length ? null : testFail ? "test-fail" : error ? "error" : "ok";
-  step.failed = error || testFail;
+  step.failed = failure;
   const turn = step.turn;
   if (!turn || turn !== rt.turn) return;
   turn.lastFailed = step.failed;

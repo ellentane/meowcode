@@ -436,8 +436,63 @@ describe("deciding and applying", () => {
     send(h);
     endTurn({});
     expect(h.turns()[0]).toMatchObject({ failedChecks: 1, redo: 1 });
-    // the denials still make their step an error
+    // nor a failed step: each step's decision counts the failed steps so far, and only the
+    // command that ran and failed is one
+    const failed = h.decisions().slice(1).map((d) => /, (\d+) failed\./.exec(d.args.userPrompt)?.[1]);
+    expect(failed).toEqual(["0", "0", "0", "1"]);
+    // the denials' is_error still makes their step's outcome an error, as the transcript has it
     expect(h.steps().map((st) => st.outcome)).toEqual(["error", "ok", "error", "ok", null]);
+  });
+
+  test("a denial on its own neither asks under points timing nor raises the level past a hold", async () => {
+    const denied = (tu) => onToolResults({ results: [{ tool_use_id: tu[0].id, name: "Bash", content: "Permission to use Bash has been denied.", is_error: true, toolDenialKind: "permission-rule" }] });
+    const bash = [{ name: "Bash", input: { command: "npm test" } }];
+
+    // points timing asks at a decision point: a changed kind of work, a failed step, every 8 steps
+    const h = harness({ settings: { routerTiming: "points" } });
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    let tu = dispatch(h, bash); // step 0 is a decision point
+    await answer(h.decisions()[1], reply("high"));
+    denied(tu);
+    stepLine();
+    send(h);
+    dispatch(h, bash); // the same kind of work after a denial: no decision point
+    expect(h.decisions()).toHaveLength(2);
+    endTurn({});
+    // the same after a command that ran and failed: a decision point
+    userTurn(h);
+    await answer(h.decisions()[2], reply("high"));
+    send(h);
+    tu = dispatch(h, bash);
+    await answer(h.decisions()[3], reply("high"));
+    results(tu, [{ content: "Exit code 1\n1 failing", is_error: true }]);
+    stepLine();
+    send(h);
+    dispatch(h, bash);
+    expect(h.decisions()).toHaveLength(5);
+    endTurn({});
+
+    // a switch holds the level for two steps; only a failed step may raise it inside the hold
+    const g = harness();
+    userTurn(g);
+    await answer(g.decisions()[0], reply("low"));
+    expect(send(g).effort).toBe("low");
+    tu = dispatch(g, bash);
+    await answer(g.decisions()[1], reply("high", { kind: "debug", reason: "debugging a failure" }));
+    denied(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(g).effort).toBe("low");
+    endTurn({});
+    userTurn(g);
+    await answer(g.decisions()[2], reply("low"));
+    expect(send(g).effort).toBe("low");
+    tu = dispatch(g, bash);
+    await answer(g.decisions()[3], reply("high", { kind: "debug", reason: "debugging a failure" }));
+    results(tu, [{ content: "Exit code 1\n1 failing", is_error: true }]);
+    expect(stepLine()).toBe(EFFORT_LINE("high"));
+    endTurn({});
   });
 
   test("drops a decision from an ended turn", async () => {
