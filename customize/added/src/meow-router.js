@@ -45,8 +45,10 @@ export function capLevel(level, { baseline = null, caps = [], ceiling = null } =
   return out;
 }
 
+// `kind` is the kind of work of the decision behind the level in force, null while the user's
+// level stands; it moves with the level and never decides anything.
 export function initialState() {
-  return { baseline: null, level: null, holdLeft: 0, recent: [], failures: 0, paused: false, step: 0 };
+  return { baseline: null, level: null, kind: null, holdLeft: 0, recent: [], failures: 0, paused: false, step: 0 };
 }
 
 const changed = (from, to, why) => (from === to ? null : { from, to, why });
@@ -56,7 +58,7 @@ const changed = (from, to, why) => (from === to ? null : { from, to, why });
 function rebase(state, { baseline, ceiling }, why, extra) {
   const level = capLevel(baseline ?? null, { baseline, ceiling });
   return {
-    state: { ...state, ...extra, baseline: baseline ?? null, level, holdLeft: 0 },
+    state: { ...state, ...extra, baseline: baseline ?? null, level, kind: null, holdLeft: 0 },
     change: changed(state.level, level, why),
   };
 }
@@ -87,11 +89,14 @@ export function reduce(state, event, t = THRESHOLDS) {
       if (!LEVELS.includes(decision.level)) return { state: next, change: null };
       const to = capLevel(decision.level, { baseline: state.baseline, caps: event.caps, ceiling: event.ceiling });
       const confident = typeof decision.confidence === "number" && decision.confidence >= t.confidence;
-      if (!confident || to === state.level) return { state: next, change: null };
+      if (!confident) return { state: next, change: null };
+      // a confident decision for the level in force is behind it from now on
+      const kind = typeof decision.kind === "string" ? decision.kind : null;
+      if (to === state.level) return { state: { ...next, kind }, change: null };
       const failureRaise = !!event.failedStep && rank(to) > rank(state.level);
       if (state.holdLeft > 0 && !failureRaise) return { state: next, change: null };
       return {
-        state: { ...next, level: to, holdLeft: t.holdSteps },
+        state: { ...next, level: to, kind, holdLeft: t.holdSteps },
         change: { from: state.level, to, why: state.holdLeft > 0 ? "failure-raise" : "decision" },
       };
     }

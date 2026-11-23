@@ -318,6 +318,37 @@ describe("deciding and applying", () => {
     expect(takeRouterChanges()).toEqual([]);
   });
 
+  test("each step records the kind of the decision in force", async () => {
+    for (const mode of ["on", "shadow"]) {
+      const h = harness({ settings: { routerMode: mode, routerTiming: "points" } });
+      userTurn(h);
+      await answer(h.decisions()[0], reply("low", { kind: "read" }));
+      send(h);
+      let tu = dispatch(h);
+      // step 1's own decision is unsure: discarded, so read stays in force
+      await answer(h.decisions()[1], reply("high", { confidence: 0.5, kind: "debug" }));
+      results(tu);
+      stepLine();
+      send(h);
+      // no decision point: step 2 has no decision of its own
+      tu = dispatch(h);
+      results(tu);
+      stepLine();
+      send(h);
+      // a hook holds the next turn: no kind
+      endTurn({});
+      userTurn(h);
+      send(h, { hookEffort: "medium" });
+      endTurn({});
+      expect(h.steps().map((s) => [s.decision?.kind ?? null, s.kind])).toEqual([
+        ["read", "read"],
+        ["debug", "read"],
+        [null, "read"],
+        [null, null],
+      ]);
+    }
+  });
+
   test("a decision after the line point waits a step", async () => {
     const h = harness();
     userTurn(h);
@@ -1257,6 +1288,8 @@ describe("spend and records", () => {
         costUsd: 0.0005,
       },
       wouldHave: null,
+      // the decision kept the user's level with confidence, so it is the one in force
+      kind: "edit",
       switched: false,
       line: false,
       routerCostUsd: 0.0005,

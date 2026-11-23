@@ -204,7 +204,10 @@ function usage(u) {
   return { input: num(u.input), output: num(u.output), cacheRead: num(u.cacheRead), cacheWrite: num(u.cacheWrite) };
 }
 
-// One per main-loop response.
+// One per main-loop response. `decision` is the decision made for this step, if any; `kind` is the
+// kind of work of the decision behind the level in force, which in shadow is the one behind
+// `wouldHave` (null when no decision set it: the user's level, a stand-down, a hold, mode off).
+// Most steps under points timing have no decision of their own but do have a kind.
 export function stepRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {
@@ -221,6 +224,7 @@ export function stepRecord(f = {}) {
     standDown: oneOf(STAND_DOWN)(f.standDown),
     decision: decision(f.decision),
     wouldHave: str(f.wouldHave),
+    kind: str(f.kind),
     switched: bool(f.switched),
     line: bool(f.line),
     routerCostUsd: num(f.routerCostUsd),

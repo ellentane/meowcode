@@ -190,7 +190,7 @@ describe("router log", () => {
     ...COMMON,
     "turn", "step", "model", "mode",
     "baseline", "caps", "ceiling", "level", "why", "standDown",
-    "decision", "wouldHave", "switched", "line", "routerCostUsd",
+    "decision", "wouldHave", "kind", "switched", "line", "routerCostUsd",
     "usage", "costUsd", "outputCostUsd", "ms", "ttftMs", "thinkingMs", "requestId", "messageUuid",
     "tools", "outcome", "audit",
   ];
@@ -211,7 +211,7 @@ describe("router log", () => {
       time: "2026-11-23T10:00:00.000Z", session: "s1", turn: "t1", step: 2, model: "claude-opus-5-5", mode: "on",
       baseline: "high", caps: ["low", "medium", "high", "xhigh"], ceiling: "xhigh", level: "medium", why: "router", standDown: null,
       decision: { at: "step", level: "medium", confidence: 0.84, kind: "read", reason: "word ".repeat(60), routerModel: "claude-haiku-5-5", latencyMs: 640, ready: true, tokens: { input: 2800, output: 30, cacheRead: 1200, junk: 1 }, costUsd: 0.0004, extra: "dropped" },
-      wouldHave: null, switched: true, line: true, routerCostUsd: 0.0004,
+      wouldHave: null, kind: "read", switched: true, line: true, routerCostUsd: 0.0004,
       usage: { input: 10, output: 400, cacheRead: 90000, cacheWrite: 500 }, costUsd: 0.09, outputCostUsd: 0.02, ms: 8000, ttftMs: 1200, thinkingMs: 3000,
       requestId: "req_1", messageUuid: "uuid-1", tools: ["Read", "Grep"], outcome: "ok", audit: false,
       prompt: "never stored", digest: "never stored",

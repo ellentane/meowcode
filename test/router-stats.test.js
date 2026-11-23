@@ -106,6 +106,43 @@ describe("summarizeRouter", () => {
     expect(l.switches).toEqual({ on: { turns: 2, switches: 3, perTurn: 1.5 }, shadow: { turns: 1, switches: 1, perTurn: 1 } });
   });
 
+  test("by kind reads the kind of the decision in force, else the step's own decision", () => {
+    const records = [
+      // between decision points: no decision of its own, the kind in force is read
+      step({ level: "low", kind: "read" }),
+      // its own decision (discarded) was run work; the level in force came from an edit decision
+      step({ level: "low", kind: "edit", decision: dec({ kind: "run" }) }),
+      // a step without the field reads its own decision
+      step({ level: "low", decision: dec({ kind: "run" }) }),
+      // shadow: the kind behind wouldHave
+      step({ mode: "shadow", wouldHave: "low", kind: "debug" }),
+    ];
+    const l = summarizeRouter(records, { since: SINCE, now: NOW }).levels;
+    expect(l.asRun.kinds).toEqual({
+      read: { steps: 1, down: 1, same: 0, up: 0 },
+      edit: { steps: 1, down: 1, same: 0, up: 0 },
+      run: { steps: 1, down: 1, same: 0, up: 0 },
+      debug: { steps: 1, down: 0, same: 1, up: 0 },
+    });
+    expect(l.wouldHave.kinds).toEqual({ debug: { steps: 1, down: 1, same: 0, up: 0 } });
+  });
+
+  test("the fallback cell counts only steps that ran at their baseline", () => {
+    const records = [
+      // 19 edit steps at an xhigh baseline, and 5 raised to xhigh from high: not at the baseline
+      ...times(19, (i) => step({ turn: `ed${i}`, kind: "edit", outputCostUsd: 0.08 })),
+      ...times(5, (i) => step({ turn: `up${i}`, why: "router", baseline: "high", level: "xhigh", kind: "edit", outputCostUsd: 0.3 })),
+      step({ turn: "x1", why: "router", level: "medium", kind: "edit", outputCostUsd: 0.05 }),
+    ];
+    const e = summarizeRouter(records, { since: SINCE, now: NOW }).effect;
+    expect(e.down.basis).toEqual({ shadow: 0, all: 0, none: 1 });
+    expect(e.down.savedUsd).toBe(0);
+    // one more at the baseline fills the cell, and the raises still don't move its mean
+    const full = summarizeRouter([...records, step({ turn: "ed19", kind: "edit", outputCostUsd: 0.08 })], { since: SINCE, now: NOW }).effect;
+    expect(full.down.basis).toEqual({ shadow: 0, all: 1, none: 0 });
+    expect(full.down.savedUsd).toBeCloseTo(0.03, 10);
+  });
+
   test("effect estimate from shadow cells, from all steps, and not estimated", () => {
     const records = [
       // a shadow cell: 20 read steps that ran at xhigh and would have run at low, from a shadow

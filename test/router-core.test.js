@@ -185,6 +185,22 @@ describe("meow-router", () => {
     expect(s).toEqual(snapshot);
   });
 
+  test("keeps the kind of the decision behind the level in force", () => {
+    const d = (level, confidence, kind) => ({ type: "decision", decision: { level, confidence, kind, reason: "r" }, failedStep: false, caps: [] });
+    const s0 = start("xhigh");
+    expect(s0.kind).toBe(null);
+    // a confident decision that keeps the level is behind it too
+    expect(reduce(s0, d("xhigh", 0.9, "design")).state.kind).toBe("design");
+    const s1 = reduce(s0, d("low", 0.9, "read")).state;
+    expect(s1).toMatchObject({ level: "low", kind: "read" });
+    // a discarded decision (unsure, or inside the hold) leaves it
+    expect(reduce(s1, d("medium", 0.5, "edit")).state.kind).toBe("read");
+    expect(reduce(s1, d("medium", 0.9, "edit")).state).toMatchObject({ level: "low", kind: "read" });
+    // a new baseline is the user's level, set by no decision
+    expect(reduce(s1, { type: "baseline", baseline: "high", caps: [], ceiling: null }).state.kind).toBe(null);
+    expect(reduce(s1, { type: "turn_start", baseline: "high", caps: [], ceiling: null }).state.kind).toBe(null);
+  });
+
   test("an unknown event leaves the state as it is", () => {
     const s = start("high");
     expect(reduce(s, { type: "nonsense" })).toEqual({ state: s, change: null });

@@ -839,6 +839,7 @@ function openStep(turn) {
     standDown: null,
     effort: undefined,
     wouldHave: null,
+    kind: null,
     switched: facts ? facts.switched : false,
     line: facts ? facts.line : false,
     lineFacts: facts && facts.line ? facts : null, // the line this request follows, until it ran at the line's level
@@ -969,6 +970,8 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
   else if (routerOwned) step.why = "router";
   step.effort = effort;
   step.wouldHave = step.active && s.routerMode === "shadow" ? rt.policy.level : null;
+  // the kind of the decision behind the level in force (in shadow, behind wouldHave)
+  step.kind = step.active && (s.routerMode === "shadow" || s.routerMode === "on") ? rt.policy.kind ?? null : null;
   if (change && routing && s.routerRows) rt.changes.push({ level: change.to, kind: applied.decision.kind, reason: applied.decision.reason });
 
   return {
@@ -1277,6 +1280,7 @@ function closeStep(step, last = false) {
     standDown: step.standDown,
     decision,
     wouldHave: step.wouldHave,
+    kind: step.kind,
     switched: step.switched,
     line: step.line,
     routerCostUsd,

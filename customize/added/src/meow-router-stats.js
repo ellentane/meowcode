@@ -60,7 +60,8 @@ function direction(level, baseline) {
   return a < b ? "down" : a > b ? "up" : "same";
 }
 
-const kindOf = (step) => str(step?.decision?.kind) ?? "none";
+// the kind of the decision behind the step's level in force, else its own decision's
+const kindOf = (step) => str(step?.kind) ?? str(step?.decision?.kind) ?? "none";
 
 // nearest-rank percentile of a sorted list
 const percentile = (sorted, p) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
@@ -236,7 +237,8 @@ function levels(steps, turns, stepsOfTurn) {
 // estimate prices output alone. A routed step's counterfactual is the mean output cost of the
 // steps of its model and kind that ran at its baseline: shadow steps whose decision would have set
 // the step's own level when there are enough of them (they ran at the baseline on the same kind
-// of work the router picked out), else every step at the baseline. Cells under MIN_CELL steps
+// of work the router picked out), else every step that ran at its own baseline (a routed step at
+// that level ran it for another reason, so it doesn't price the baseline). Cells under MIN_CELL steps
 // price nothing and their steps count as not estimated. The cells are built from `priceSteps`,
 // every step the caller passed in and not only the range's: once the router is on, the shadow
 // week that prices its steps lies before a short range.
@@ -267,7 +269,7 @@ function effect(steps, signals, audits, priceSteps) {
   for (const s of priceSteps) {
     if (!finite(s.outputCostUsd) || rank(s.level) < 0) continue;
     const base = `${str(s.model) ?? "unknown"}\u0000${kindOf(s)}\u0000${s.level}`;
-    cell(all, base, s.outputCostUsd);
+    if (s.level === s.baseline) cell(all, base, s.outputCostUsd);
     if (s.mode === "shadow" && s.level === s.baseline && rank(s.wouldHave) >= 0) cell(shadow, `${base}\u0000${s.wouldHave}`, s.outputCostUsd);
   }
   const priced = (vals) => (vals && vals.length >= MIN_CELL ? mean(vals) : null);
