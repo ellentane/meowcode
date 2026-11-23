@@ -20,9 +20,33 @@
 //   - once its body is built, it reports through ran() the level it went out at, its last
 //     marker's or else its top-level effort: the footer, the spinner and the log go by that level,
 //     not by the one asked for.
-// Every local the inserted code uses is captured from the builder's own text; module-level names
+// Where upstream logs a request's success (engine, logApiSuccess), a main-loop request (its own
+// test, the same foreground main-session test the request builder routes by) hands recordUsage its
+// usage as the API reports it, its cost, request id, duration and time to first token. That goes
+// just before the session totals take the usage (`recordApiUsageTotals(usage, isMainLoopQuery);`):
+// patch 63's assert wants its own main-loop block to follow that line directly.
+// The query loop (the `message()` generator inside prepareQueryTurn), for the main thread only
+// (its own test: a main query source and no agent id; a subagent's loop never reaches the router):
+//   - once the response has streamed, where the step's remaining tool results are collected, the
+//     step's tool calls are all known: onToolCallsDispatched gets them, with the response's text,
+//     the uuid of its first assistant message and its thinking time (upstream yields one assistant
+//     message per content block, so these are read across all of them, as the router's transcript
+//     reader does), and the decision for the next step starts while the tools run. Only a step with
+//     tool calls gets there: the no-tool path returns earlier;
+//   - once the tools are done, onToolResults gets their results, joined to the calls by
+//     tool_use_id as upstream's tool-use summary joins them;
+//   - where the next request is built, after the step's results and every attachment are in,
+//     stepLine says whether the level changes. When it does, its effort line joins the tool-result
+//     turn as a stored meta message (yielded, so the transcript keeps it and history stays
+//     append-only, and pushed onto the step's results, so the next request carries it): a
+//     tool-result-only turn takes no new per-message marker, the line makes it one that does.
+//     That is upstream's own pattern for the end-turn message it adds just before, whose deps
+//     (the session's clock and uuids) the line takes too. The request builder can't add the
+//     line: it runs after the messages are assembled, and nothing it adds is stored.
+// Every local the inserted code uses is captured from its own function's text; module-level names
 // are checked to be bound at module level. The assert runs the effort code (patch 54's slice) with
-// a stand-in router and the wait block with stand-ins, so it checks what the code does.
+// a stand-in router, and the wait, the usage and the loop's blocks with stand-ins, so it checks
+// what the code does.
 import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 import { effortSlice, runEffortSlice, standIns } from "./54-fork-effort.js";
 
@@ -31,10 +55,10 @@ const MARK = "// meowcode: effort router";
 // ---- the engine -------------------------------------------------------------------------------
 const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
 const engineImports = (file) => [
-  `import { beforeRequest, levelForRequest } from "${specifier(file, "meow-router-session.js")}";`,
+  `import { beforeRequest, levelForRequest, recordUsage } from "${specifier(file, "meow-router-session.js")}";`,
   `import { ensureRouterConfigured } from "${specifier(file, "meow-router-query.js")}";`,
 ];
-const ENGINE_NAMES = ["beforeRequest", "levelForRequest", "ensureRouterConfigured"];
+const ENGINE_NAMES = ["beforeRequest", "levelForRequest", "recordUsage", "ensureRouterConfigured"];
 
 // In the request builder: its main-query test (`let isMainQuery = classify(options.querySource) ===
 // "main" && !options.agentId;`), patch 54's own turn effort, the foreground main-session test, and
@@ -51,6 +75,9 @@ const HELPERS = ["let meowCeiling = () => ", "let meowResolveOwn = (meowTurnEffo
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${escapeRe(name)}\\b|^import \\{[^}]*\\b${escapeRe(name)}\\b[^}]*\\} from`, "m").test(text);
 
+// how many times `name` is called in `text`
+const callCount = (text, name) => (text.match(new RegExp(`(?<![\\w$.])${escapeRe(name)}\\(`, "g")) ?? []).length;
+
 // [start, end) of the top-level function around `at`
 function enclosing(text, at, file, what) {
   const start = Math.max(...["\nasync function ", "\nfunction ", "\nasync function* ", "\nfunction* "].map((s) => text.lastIndexOf(s, at))) + 1;
@@ -62,7 +89,8 @@ function enclosing(text, at, file, what) {
 // The inserted code, from the locals it was found with, so apply writes it and assert checks it
 // exactly. `wait` goes just before the slice starts (its own indentation), `router` just before
 // patch 54's own turn effort, `ran` just after the body's effort is read.
-const waitBlock = (i, isMain) => `${i}${MARK}: a main request waits for the turn-start decision (mode on, the turn's
+const WAIT_MARK = `${MARK}: a main request waits for the turn-start decision`;
+const waitBlock = (i, isMain) => `${i}${WAIT_MARK} (mode on, the turn's
 ${i}// first request only). It is async, so it stays out of the effort code below, which runs synchronously.
 ${i}if (${isMain}) {
 ${i}  try {
@@ -124,7 +152,7 @@ function locate(text, file) {
 function patchEngine(tree) {
   const file = engineFile(tree);
   const text = tree.read(file);
-  if (!text.includes(MARK)) {
+  if (!text.includes(WAIT_MARK)) {
     const at = locate(text, file);
     const { body, start, own, ownText, sent, sentText } = at;
     // from the end back, so each position still holds
@@ -134,6 +162,273 @@ function patchEngine(tree) {
     tree.write(file, text.slice(0, at.a) + out + text.slice(at.b));
   }
   for (const s of engineImports(file)) ensureImport(tree, file, s);
+}
+
+// ---- the main request's usage (engine) ----------------------------------------------------------
+const SUCCESS = 'logEvent("tengu_api_success", {';
+// In logApiSuccess: its main-loop test, `let isMainLoopQuery = isTrackedMainThreadSource(querySource,
+// isMainAgentContext(agentContext));` (the request builder's own foreground main-session test), then
+// the session totals take the request's usage: `recordApiUsageTotals(usage, isMainLoopQuery);`.
+const MAIN_LOOP_RE = /^ *let (\w+) = isTrackedMainThreadSource\(\w+, [^\n]*\);\n/m;
+const TOTALS_RE = (isMain) => new RegExp(`^( *)recordApiUsageTotals\\((\\w+), ${escapeRe(isMain)}\\);\\n`, "m");
+const PARAM_RE = (key) => new RegExp(`^ *${key}(?:: (\\w+))?,?\\n`, "m"); // a shorthand key binds its own name
+const USAGE_MARK = `${MARK}: the main request's usage`;
+const usageBlock = (i, n) => `${i}${USAGE_MARK} (meow-router-session.js), for its step's record: the main loop's own
+${i}// requests only (the ones the request builder hands the router), as the API reports it
+${i}if (${n.isMainLoop}) {
+${i}  try {
+${i}    recordUsage({ usage: ${n.usage}, costUsd: ${n.cost}, requestId: ${n.requestId}, ms: ${n.ms}, ttftMs: ${n.ttftMs} });
+${i}  } catch {}
+${i}}
+`;
+
+// The one function that logs a request's success with the main-loop test, its parameters'
+// bindings, and where the session totals take the usage.
+function locateUsage(text, file) {
+  const hits = [];
+  for (let at = text.indexOf(SUCCESS); at >= 0; at = text.indexOf(SUCCESS, at + 1)) {
+    const [a, b] = enclosing(text, at, file, "a request's success");
+    if (!hits.some((h) => h[0] === a) && MAIN_LOOP_RE.test(text.slice(a, b))) hits.push([a, b]);
+  }
+  if (hits.length !== 1) throw new AnchorMissing(`${file}: ${hits.length} functions log a request's success with the main-loop test (let isMainLoopQuery = isTrackedMainThreadSource(...))`);
+  const [a, b] = hits[0];
+  const fn = text.slice(a, b);
+  const params = fn.slice(0, fn.indexOf(") {\n"));
+  const main = MAIN_LOOP_RE.exec(fn);
+  const totals = TOTALS_RE(main[1]).exec(fn);
+  if (!totals || totals.index < main.index) throw new AnchorMissing(`${file}: logApiSuccess: the session totals (recordApiUsageTotals(usage, ${main[1]})) after its main-loop test`);
+  const bind = (key) => {
+    const m = PARAM_RE(key).exec(params);
+    if (!m) throw new AnchorMissing(`${file}: logApiSuccess takes no ${key}`);
+    return m[1] ?? key;
+  };
+  const names = {
+    isMainLoop: main[1],
+    usage: bind("usage"),
+    cost: bind("costUSD"),
+    requestId: bind("requestId"),
+    ms: bind("durationMs"),
+    ttftMs: bind("ttftMs"),
+    querySource: bind("querySource"),
+    agentContext: bind("agentContext"),
+  };
+  if (totals[2] !== names.usage) throw new AnchorMissing(`${file}: logApiSuccess: the session totals take ${totals[2]}, not the request's usage (${names.usage})`);
+  return { a, b, fn, totals, i: totals[1], names, mainTest: main[0].trim() };
+}
+
+function patchUsage(tree) {
+  const file = engineFile(tree);
+  const text = tree.read(file);
+  if (!text.includes(USAGE_MARK)) {
+    const at = locateUsage(text, file);
+    const pos = at.a + at.totals.index;
+    tree.write(file, text.slice(0, pos) + usageBlock(at.i, at.names) + text.slice(pos));
+  }
+}
+
+// The usage block as the engine holds it, just before the session totals, with the names it reads
+// and logApiSuccess's own main-loop test (`mainTest`, a statement that declares names.isMainLoop
+// from names.querySource and names.agentContext), so tests can run upstream's test and the block.
+export function usageCode(text, file = "meowcode-engine.js") {
+  const at = locateUsage(text, file);
+  const code = usageBlock(at.i, at.names);
+  if (at.fn.slice(at.totals.index - code.length, at.totals.index) !== code) throw new AnchorMissing(`${file}: logApiSuccess does not hand a main-loop request's usage to the router (recordUsage) just before the session totals`);
+  return { code, names: at.names, mainTest: at.mainTest };
+}
+
+// ---- the query loop ------------------------------------------------------------------------------
+const LOOP_HINT = "agent/messaging/queued-prompt-host-hooks.js";
+const loopFile = (tree) => fileWith(tree, 'markQueryCheckpoint("query_recursive_call");', LOOP_HINT);
+const loopImport = (file) => `import { onToolCallsDispatched, onToolResults, stepLine } from "${specifier(file, "meow-router-session.js")}";`;
+const LOOP_CALLS = ["onToolCallsDispatched", "onToolResults", "stepLine"];
+const LOOP_NAMES = [...LOOP_CALLS, "createUserMessage"];
+// In prepareQueryTurn (the function around the next request's checkpoint), before its loop:
+// `let isMainQuery = querySource.startsWith("repl_main_thread") || querySource === "sdk";` and the
+// main-thread test, `let isMainThreadQuery = isMainQuery && !options.toolUseContext.agentId;`.
+const MAIN_QUERY_RE = /^ *let (\w+) = (\w+)\.startsWith\("repl_main_thread"\) \|\| \2 === "sdk";\n/m;
+const MAIN_THREAD_RE = (isMain, options) => new RegExp(`^ *let (\\w+) = ${escapeRe(isMain)} && !${escapeRe(options)}\\.toolUseContext\\.agentId;\\n`, "gm");
+// In the loop (the nested generator holding the step's checkpoints), in this order:
+//   - the step's lists: `let { assistantMessages, toolResults, toolUseBlocks } = queryState;`;
+//   - where the step's remaining tool results are collected, once the response has streamed:
+//     `let remainingResults = queryState.streamingToolExecutor.getRemainingResults();`;
+//   - `markQueryCheckpoint("query_tool_execution_end");`, once the tools are done;
+//   - the end-turn message, made with the loop's deps (`let endTurnMessage = mcpEndTurnOverride({
+//     ..., deps: modelCallContext, makeUserMessage: createUserMessage });`) and added last:
+//     `if (endTurnMessage) { yield endTurnMessage; toolResults.push(endTurnMessage); }`, then
+//     `markQueryCheckpoint("query_recursive_call");`, then the next request's messages,
+//     `messages: [...messagesSinceCompact, ...assistantMessages, ...toolResults],`.
+const LISTS_RE = (state) => new RegExp(`^ *let \\{\\n((?: *[\\w$]+(?:: [\\w$]+)?,?\\n)+) *\\} = ${escapeRe(state)};\\n`, "m");
+const DISPATCH_RE = /^( *)let \w+ = (\w+)\.streamingToolExecutor\.getRemainingResults\(\);\n/gm;
+const RESULTS_RE = /^( *)markQueryCheckpoint\("query_tool_execution_end"\);\n/gm;
+const LINE_RE = /^( *)markQueryCheckpoint\("query_recursive_call"\);\n/gm;
+const END_RE = /^( *)let (\w+) = [\w$]+\(\{\n(?:\1  [^\n]*\n)*?\1  deps: (\w+),\n\1  makeUserMessage: createUserMessage\n\1\}\);\n/gm;
+const PUSH_RE = (end) => new RegExp(`^( *)if \\(${escapeRe(end)}\\) \\{\\n\\1  yield ${escapeRe(end)};\\n\\1  (\\w+)\\.push\\(${escapeRe(end)}\\);\\n\\1\\}\\n`, "gm");
+const NEXT_RE = /^ *messages: \[\.\.\.\w+, \.\.\.(\w+), \.\.\.(\w+)\],\n/m;
+
+// The inserted code, from the names it was found with: `dispatch` goes just before the remaining
+// results are collected, `results` just after the tools' checkpoint, `line` just before the next
+// request's checkpoint (after the end-turn message). Each is the main thread's only.
+const dispatchBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the step's tool calls are all known once its
+${i}// response has streamed. Upstream yields one assistant message per content block, so the response's
+${i}// text, first uuid and thinking time are read across them. The decision for the next step starts now
+${i}// and runs while the tools do.
+${i}if (${n.isMainThread}) {
+${i}  try {
+${i}    let meowReply = ${n.assistantMessages}.filter((meowMessage) => meowMessage.type === "assistant" && !meowMessage.isApiErrorMessage);
+${i}    onToolCallsDispatched({
+${i}      assistantText: meowReply.flatMap((meowMessage) => meowMessage.message.content),
+${i}      toolUses: ${n.toolUseBlocks},
+${i}      messageUuid: meowReply[0]?.uuid,
+${i}      thinkingMs: meowReply.reduce((meowMs, meowMessage) => typeof meowMessage.thinkingDurationMs === "number" ? (meowMs ?? 0) + meowMessage.thinkingDurationMs : meowMs, undefined)
+${i}    });
+${i}  } catch {}
+${i}}
+`;
+const resultsBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the step's tool results, joined to its calls by
+${i}// tool_use_id as upstream's tool-use summary joins them
+${i}if (${n.isMainThread}) {
+${i}  try {
+${i}    let meowBlocks = ${n.toolResults}.flatMap((meowMessage) => meowMessage.type === "user" && Array.isArray(meowMessage.message.content) ? meowMessage.message.content.filter((meowBlock) => meowBlock?.type === "tool_result") : []);
+${i}    onToolResults({
+${i}      results: ${n.toolUseBlocks}.flatMap((meowToolUse) => {
+${i}        let meowBlock = meowBlocks.find((meowResult) => meowResult.tool_use_id === meowToolUse.id);
+${i}        return meowBlock ? [{ tool_use_id: meowToolUse.id, name: meowToolUse.name, content: meowBlock.content, is_error: meowBlock.is_error }] : [];
+${i}      })
+${i}    });
+${i}  } catch {}
+${i}}
+`;
+const lineBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the next request is built from here. When the router
+${i}// changes the level mid-loop, its effort line joins the tool-result turn as a stored meta message, so
+${i}// the per-message marker applies to the very next reply, which runs at exactly the level it names.
+${i}if (${n.isMainThread}) {
+${i}  let meowLine;
+${i}  try {
+${i}    let meowText = stepLine();
+${i}    meowLine = meowText ? createUserMessage({
+${i}      content: meowText,
+${i}      isMeta: true,
+${i}      turnCompanion: true,
+${i}      now: ${n.deps}.now,
+${i}      uuidFn: ${n.deps}.uuid
+${i}    }) : undefined;
+${i}  } catch {}
+${i}  if (meowLine) {
+${i}    yield meowLine;
+${i}    ${n.toolResults}.push(meowLine);
+${i}  }
+${i}}
+`;
+
+const allMatches = (re, text, from = 0, to = text.length) => [...text.slice(from, to).matchAll(re)].map((m) => Object.assign(m, { index: m.index + from }));
+
+// Everything the loop part needs, found in prepareQueryTurn with or without this patch's code in
+// it. Positions are in `fn` (the function's text, from `a` to `b` in the file).
+function locateLoop(text, file) {
+  const lines = allMatches(LINE_RE, text);
+  if (lines.length !== 1) throw new AnchorMissing(`${file}: ${lines.length} of the next request's checkpoint (markQueryCheckpoint("query_recursive_call");)`);
+  const [a, b] = enclosing(text, lines[0].index, file, "the next request's checkpoint");
+  const fn = text.slice(a, b);
+  const options = /^async function\* [\w$]+\((\w+)[,)]/.exec(fn)?.[1];
+  if (!options) throw new AnchorMissing(`${file}: the query loop's function (async function* prepareQueryTurn(options, ...)) around the next request's checkpoint`);
+  const line = { at: lines[0].index - a, i: lines[0][1] };
+  // the loop: the nested generator that holds the checkpoint
+  const start = fn.lastIndexOf("\n  async function* ", line.at) + 1;
+  const end = fn.indexOf("\n  }\n", line.at);
+  if (start <= 0 || end < 0) throw new AnchorMissing(`${file}: the query loop (a generator nested in prepareQueryTurn) around the next request's checkpoint`);
+  const one = (re, what) => {
+    const got = allMatches(re, fn, start, end);
+    if (got.length !== 1) throw new AnchorMissing(`${file}: ${got.length} of ${what} in the query loop`);
+    return got[0];
+  };
+  const dispatch = one(DISPATCH_RE, "where the step's remaining tool results are collected (let remainingResults = queryState.streamingToolExecutor.getRemainingResults();)");
+  const results = one(RESULTS_RE, 'the tools\' checkpoint (markQueryCheckpoint("query_tool_execution_end");)');
+  if (!(dispatch.index < results.index && results.index < line.at)) throw new AnchorMissing(`${file}: the query loop collects the tools' results, ends them and builds the next request in another order`);
+  const state = dispatch[2];
+  const lists = LISTS_RE(state).exec(fn.slice(start, dispatch.index));
+  if (!lists) throw new AnchorMissing(`${file}: the step's lists (let { assistantMessages, toolResults, toolUseBlocks } = ${state};) before its tools' results are collected`);
+  const local = {};
+  for (const entry of lists[1].split("\n").map((l) => l.trim().replace(/,$/, "")).filter(Boolean)) {
+    const [prop, name = prop] = entry.split(": ");
+    local[prop] = name;
+  }
+  for (const prop of ["assistantMessages", "toolResults", "toolUseBlocks"]) if (!local[prop]) throw new AnchorMissing(`${file}: the step's lists (${state}) have no ${prop}`);
+  const endTurn = allMatches(END_RE, fn, results.index, line.at).at(-1);
+  if (!endTurn) throw new AnchorMissing(`${file}: the end-turn message (let endTurnMessage = ...({ ..., deps, makeUserMessage: createUserMessage })) before the next request's checkpoint`);
+  const push = allMatches(PUSH_RE(endTurn[2]), fn, endTurn.index, line.at).at(-1);
+  if (!push || push[1] !== line.i) throw new AnchorMissing(`${file}: the end-turn message is not added to the step's results (if (${endTurn[2]}) { yield ...; results.push(...); }) just before the next request's checkpoint`);
+  const next = NEXT_RE.exec(fn.slice(line.at, end));
+  if (!next) throw new AnchorMissing(`${file}: the next request's messages (messages: [...since, ...assistantMessages, ...toolResults]) after its checkpoint`);
+  if (push[2] !== local.toolResults || next[2] !== local.toolResults || next[1] !== local.assistantMessages) throw new AnchorMissing(`${file}: the next request is not built from the step's lists (${local.assistantMessages}, ${local.toolResults})`);
+  const mq = MAIN_QUERY_RE.exec(fn.slice(0, start));
+  if (!mq) throw new AnchorMissing(`${file}: prepareQueryTurn's main-query test (let isMainQuery = querySource.startsWith("repl_main_thread") || querySource === "sdk";) before its loop`);
+  const mt = allMatches(MAIN_THREAD_RE(mq[1], options), fn, 0, start).at(-1);
+  if (!mt) throw new AnchorMissing(`${file}: prepareQueryTurn's main-thread test (let isMainThreadQuery = ${mq[1]} && !${options}.toolUseContext.agentId;) before its loop`);
+  const names = {
+    isMainThread: mt[1],
+    assistantMessages: local.assistantMessages,
+    toolUseBlocks: local.toolUseBlocks,
+    toolResults: local.toolResults,
+    deps: endTurn[3],
+    options,
+    querySource: mq[2],
+  };
+  if (new RegExp(`^ *(?:let|const|var) ${escapeRe(names.isMainThread)}\\b`, "m").test(fn.slice(start, end))) throw new AnchorMissing(`${file}: the query loop declares its own ${names.isMainThread}`);
+  return {
+    a,
+    b,
+    fn,
+    names,
+    dispatch: { at: dispatch.index, i: dispatch[1] },
+    results: { at: results.index + results[0].length, i: results[1] },
+    line: { at: line.at, i: line.i, after: push.index + push[0].length },
+    mainQueryTest: mq[0].trim(),
+    mainThreadTest: mt[0].trim(),
+  };
+}
+
+function patchLoop(tree) {
+  const file = loopFile(tree);
+  const text = tree.read(file);
+  if (!text.includes(MARK)) {
+    const at = locateLoop(text, file);
+    const n = at.names;
+    // from the end back, so each position still holds
+    let out = at.fn;
+    out = out.slice(0, at.line.at) + lineBlock(at.line.i, n) + out.slice(at.line.at);
+    out = out.slice(0, at.results.at) + resultsBlock(at.results.i, n) + out.slice(at.results.at);
+    out = out.slice(0, at.dispatch.at) + dispatchBlock(at.dispatch.i, n) + out.slice(at.dispatch.at);
+    tree.write(file, text.slice(0, at.a) + out + text.slice(at.b));
+  }
+  ensureImport(tree, file, loopImport(file));
+}
+
+// The loop's three blocks as the tree holds them at their anchors, with the names they read and
+// prepareQueryTurn's own main-query and main-thread tests (statements declaring names.isMainThread
+// from names.querySource and names.options), so tests can run upstream's tests and the blocks.
+export function loopCode(text, file = LOOP_HINT) {
+  const at = locateLoop(text, file);
+  const { fn, names: n } = at;
+  const dispatch = dispatchBlock(at.dispatch.i, n);
+  const results = resultsBlock(at.results.i, n);
+  const line = lineBlock(at.line.i, n);
+  if (fn.slice(at.dispatch.at - dispatch.length, at.dispatch.at) !== dispatch) throw new AnchorMissing(`${file}: the step's tool calls do not reach the router (onToolCallsDispatched) just before its remaining tool results are collected`);
+  if (!fn.startsWith(results, at.results.at)) throw new AnchorMissing(`${file}: the step's tool results do not reach the router (onToolResults) just after the tools' checkpoint`);
+  if (fn.slice(at.line.after, at.line.at) !== line) throw new AnchorMissing(`${file}: the router's effort line (stepLine) does not join the step's results between the end-turn message and the next request's checkpoint`);
+  return { dispatch, results, line, names: n, mainQueryTest: at.mainQueryTest, mainThreadTest: at.mainThreadTest };
+}
+
+// Runs a block with `scope` (a plain object) for the names it reads; every other name is a global.
+// A block of the loop runs as the loop does, in an async generator, and this resolves to what it
+// yielded; the usage block runs in a plain function, as logApiSuccess does.
+const AsyncGeneratorFunction = (async function* () {}).constructor;
+export async function runLoopBlock(code, scope) {
+  const out = [];
+  for await (const message of new AsyncGeneratorFunction("scope", `with (scope) {\n${code}\n}`)(scope)) out.push(message);
+  return out;
+}
+function runBlock(code, scope) {
+  new Function("scope", `with (scope) {\n${code}\n}`)(scope);
 }
 
 // ---- what the code does, run --------------------------------------------------------------------
@@ -231,11 +526,186 @@ function checkRouterSlice(etext, file, isMainContext) {
   if (off.calls[0]?.baseline !== undefined || off.calls[0].levelFor("low") !== undefined || off.perTurn !== undefined) fail("with thinking off there is no level to route", off.calls[0]);
 }
 
+// The usage block, run with stand-ins: a main-loop request hands recordUsage its usage, cost,
+// request id, duration and time to first token under the router's names; another request hands it
+// nothing; a router that throws never fails the request's bookkeeping.
+function checkUsage(code, n, file) {
+  const fail = (what, got) => {
+    throw new AnchorMissing(`${file}: the router's usage, run: ${what} (got ${JSON.stringify(got)})`);
+  };
+  const USAGE = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 };
+  const run = (main, recordUsage) => {
+    const calls = [];
+    let threw = null;
+    try {
+      runBlock(code, { [n.isMainLoop]: main, [n.usage]: USAGE, [n.cost]: 0.25, [n.requestId]: "req_1", [n.ms]: 1800, [n.ttftMs]: 400, recordUsage: (args) => (calls.push(args), recordUsage?.()) });
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { calls, threw };
+  };
+  const main = run(true);
+  const args = main.calls[0];
+  if (main.threw || main.calls.length !== 1 || Object.keys(args).sort().join() !== "costUsd,ms,requestId,ttftMs,usage") fail("a main-loop request reports once, with usage, costUsd, requestId, ms and ttftMs", main);
+  if (args.usage !== USAGE || args.costUsd !== 0.25 || args.requestId !== "req_1" || args.ms !== 1800 || args.ttftMs !== 400) fail("the usage as the API reports it, the cost, the request id, the duration and the time to first token", args);
+  const other = run(false);
+  if (other.calls.length || other.threw) fail("another request reports nothing", other);
+  const thrown = run(true, () => {
+    throw new Error("x");
+  });
+  if (thrown.threw) fail("a router that throws fails the request", thrown);
+}
+
+// The loop's blocks, run with stand-ins.
+function loopFail(file, part) {
+  return (what, got) => {
+    throw new AnchorMissing(`${file}: the router's ${part}, run: ${what}${got === undefined ? "" : ` (got ${JSON.stringify(got)})`}`);
+  };
+}
+
+// The dispatch: a main-thread step hands onToolCallsDispatched all its tool calls once, with the
+// response's text, the uuid of its first assistant message and its thinking time, read across the
+// messages upstream yields per content block (an API error message is not the response); another
+// loop's step hands it nothing; a router that throws never stops the loop.
+async function checkDispatch(code, n, file) {
+  const fail = loopFail(file, "dispatch");
+  const read = { type: "tool_use", id: "t1", name: "Read", input: { file_path: "/a.js" } };
+  const grep = { type: "tool_use", id: "t2", name: "Grep", input: { pattern: "load" } };
+  const reply = (uuid, block, extra = {}) => ({ type: "assistant", uuid, ...extra, message: { role: "assistant", content: [block] } });
+  const response = [
+    reply("a1", { type: "thinking", thinking: "..." }, { thinkingDurationMs: 1200 }),
+    reply("a2", { type: "text", text: "Reading both." }),
+    reply("a3", read, { thinkingDurationMs: 300 }),
+    reply("a4", grep),
+    reply("e1", { type: "text", text: "API Error" }, { isApiErrorMessage: true, thinkingDurationMs: 99 }),
+  ];
+  const uses = [read, grep];
+  const run = async (main, messages, dispatched) => {
+    const calls = [];
+    let yielded = [];
+    let threw = null;
+    try {
+      yielded = await runLoopBlock(code, { [n.isMainThread]: main, [n.assistantMessages]: messages, [n.toolUseBlocks]: uses, onToolCallsDispatched: (args) => (calls.push(args), dispatched?.()) });
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { calls, yielded, threw };
+  };
+  const main = await run(true, response);
+  const args = main.calls[0];
+  if (main.threw || main.calls.length !== 1 || Object.keys(args).sort().join() !== "assistantText,messageUuid,thinkingMs,toolUses") fail("a main step starts one decision, with assistantText, toolUses, messageUuid and thinkingMs", main);
+  if (args.toolUses.length !== 2 || args.toolUses[0] !== read || args.toolUses[1] !== grep) fail("with all the step's tool calls", args.toolUses);
+  const text = Array.isArray(args.assistantText) ? args.assistantText.filter((b) => b?.type === "text").map((b) => b.text) : args.assistantText;
+  if (JSON.stringify(text) !== JSON.stringify(["Reading both."])) fail("with the response's text, not an API error's", text);
+  if (args.messageUuid !== "a1" || args.thinkingMs !== 1500) fail("with the response's first uuid and all its thinking time", [args.messageUuid, args.thinkingMs]);
+  const quick = await run(true, [reply("b1", read)]);
+  if (quick.calls[0]?.thinkingMs !== undefined || quick.calls[0].messageUuid !== "b1") fail("a response without thinking has no thinking time", quick.calls[0]);
+  const other = await run(false, response);
+  if (other.calls.length || other.yielded.length || other.threw) fail("another loop's step starts no decision", other);
+  const thrown = await run(true, response, () => {
+    throw new Error("x");
+  });
+  if (thrown.threw) fail("a router that throws stops the loop", thrown);
+}
+
+// The results: a main-thread step hands onToolResults each answered call's result, joined by
+// tool_use_id (name, content, is_error), and leaves out a call with no result and anything that
+// isn't a tool result; another loop's step hands it nothing; a router that throws never stops the
+// loop.
+async function checkResults(code, n, file) {
+  const fail = loopFail(file, "results");
+  const uses = [
+    { type: "tool_use", id: "t1", name: "Read", input: {} },
+    { type: "tool_use", id: "t2", name: "Bash", input: {} },
+    { type: "tool_use", id: "t3", name: "Edit", input: {} },
+  ];
+  const failed = [{ type: "text", text: "Exit code 1" }];
+  const toolResults = [
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: failed, is_error: true }, { type: "text", text: "a note" }] } },
+    { type: "attachment", attachment: { type: "edited_text_file" } },
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok", is_error: false }] } },
+    { type: "user", message: { role: "user", content: "a plain message" } },
+  ];
+  const run = async (main, results) => {
+    const calls = [];
+    let yielded = [];
+    let threw = null;
+    try {
+      yielded = await runLoopBlock(code, { [n.isMainThread]: main, [n.toolUseBlocks]: uses, [n.toolResults]: toolResults, onToolResults: (args) => (calls.push(args), results?.()) });
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { calls, yielded, threw };
+  };
+  const main = await run(true);
+  const want = [
+    { tool_use_id: "t1", name: "Read", content: "ok", is_error: false },
+    { tool_use_id: "t2", name: "Bash", content: failed, is_error: true },
+  ];
+  if (main.threw || main.calls.length !== 1 || Object.keys(main.calls[0]).join() !== "results") fail("a main step reports its results once", main);
+  if (JSON.stringify(main.calls[0].results) !== JSON.stringify(want) || main.calls[0].results[1].content !== failed) fail("each answered call's result, joined by tool_use_id", main.calls[0].results);
+  const other = await run(false);
+  if (other.calls.length || other.yielded.length || other.threw) fail("another loop's step reports nothing", other);
+  const thrown = await run(true, () => {
+    throw new Error("x");
+  });
+  if (thrown.threw) fail("a router that throws stops the loop", thrown);
+}
+
+// The line: on the main thread, a line from stepLine becomes one meta user message (upstream's
+// createUserMessage with the loop's clock and uuids, as a turn companion), which the loop yields
+// and adds to the step's results; no line adds nothing; another loop never asks; a router (or a
+// message) that throws adds nothing and never stops the loop.
+async function checkLine(code, n, file) {
+  const fail = loopFail(file, "line");
+  const LINE = "<system-reminder>Effort: low.</system-reminder>";
+  const deps = { now: () => "2026-11-23T10:00:00.000Z", uuid: () => "u-line" };
+  const run = async (main, { line = () => LINE, make } = {}) => {
+    const asked = [];
+    const made = [];
+    const earlier = { type: "user", uuid: "r1" };
+    const toolResults = [earlier];
+    let yielded = [];
+    let threw = null;
+    try {
+      yielded = await runLoopBlock(code, {
+        [n.isMainThread]: main,
+        [n.toolResults]: toolResults,
+        [n.deps]: deps,
+        stepLine: () => (asked.push(true), line()),
+        createUserMessage: make ?? ((o) => (made.push({ type: "user", options: o }), made.at(-1))),
+      });
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { asked: asked.length, made, yielded, toolResults, earlier, threw };
+  };
+  const main = await run(true);
+  const m = main.made[0];
+  if (main.threw || main.asked !== 1 || main.made.length !== 1 || main.yielded.length !== 1 || main.yielded[0] !== m) fail("a line is asked for once and yielded as one message", main);
+  const o = m.options;
+  if (Object.keys(o).sort().join() !== "content,isMeta,now,turnCompanion,uuidFn" || o.content !== LINE || o.isMeta !== true || o.turnCompanion !== true || o.now !== deps.now || o.uuidFn !== deps.uuid) fail("the message is the exact line, meta, a turn companion, on the loop's clock and uuids", o);
+  if (main.toolResults.length !== 2 || main.toolResults[0] !== main.earlier || main.toolResults[1] !== m) fail("the line is added last to the step's results", main.toolResults.length);
+  const none = await run(true, { line: () => null });
+  if (none.asked !== 1 || none.made.length || none.yielded.length || none.toolResults.length !== 1) fail("no line adds nothing", none);
+  const other = await run(false);
+  if (other.asked || other.yielded.length || other.toolResults.length !== 1 || other.threw) fail("another loop never asks for a line", other);
+  for (const [what, opts] of [
+    ["a router that throws", { line: () => { throw new Error("x"); } }],
+    ["a message that can't be made", { make: () => { throw new Error("x"); } }],
+  ]) {
+    const got = await run(true, opts);
+    if (got.threw || got.yielded.length || got.toolResults.length !== 1) fail(`${what} adds nothing and never stops the loop`, got);
+  }
+}
+
 export default {
   id: "effort-router",
-  description: "the effort router: each main-session request waits for the turn-start decision where it must, then runs at the level the router committed (per-message marker), and reports the level it went out at",
+  description: "the effort router: each main-session request waits for the turn-start decision where it must, runs at the level the router committed (per-message marker), reports the level it went out at and its usage; the query loop starts each step's decision as its tools run, reports their results, and adds the effort line where the level changes",
   async apply(tree) {
     patchEngine(tree);
+    patchUsage(tree);
+    patchLoop(tree);
   },
   async assert(tree) {
     const file = engineFile(tree);
@@ -259,5 +729,21 @@ export default {
     const ran = ranBlock(at.si, at.hint, at.refused);
     if (!body.startsWith(ran, at.sent.index + at.sentText.length)) throw new AnchorMissing(`${file}: the request does not report the level it went out at (meowRouter?.ran(...)) where its body's effort is read`);
     checkRouterSlice(text, file, at.isMainContext);
+
+    // the main request's usage: just before the session totals, for the main loop's own requests
+    const usage = usageCode(text, file);
+    if (callCount(text, "recordUsage") !== 1) throw new AnchorMissing(`${file}: the engine does not hand the router a request's usage exactly once`);
+    checkUsage(usage.code, usage.names, file);
+
+    // the query loop: the step's calls, its results and the line, for the main thread
+    const lfile = loopFile(tree);
+    const ltext = tree.read(lfile);
+    if (!ltext.includes(loopImport(lfile))) throw new AnchorMissing(`${lfile}: missing ${loopImport(lfile)}`);
+    for (const name of LOOP_NAMES) if (!moduleBound(ltext, name)) throw new AnchorMissing(`${lfile}: ${name} is not bound at module level where the effort router uses it`);
+    const loop = loopCode(ltext, lfile);
+    for (const name of LOOP_CALLS) if (callCount(ltext, name) !== 1) throw new AnchorMissing(`${lfile}: the query loop does not call ${name} exactly once`);
+    await checkDispatch(loop.dispatch, loop.names, lfile);
+    await checkResults(loop.results, loop.names, lfile);
+    await checkLine(loop.line, loop.names, lfile);
   },
 };

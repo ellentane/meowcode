@@ -1,10 +1,13 @@
 // What a main-session request sends with the effort router: the request builder's own effort code
 // from a built tree (patch 54's slice: upstream's resolution with patches 54 and 74 in it), the
 // router's runtime from that tree (meow-router-session.js, configured with a stand-in side query,
-// clock and log), then upstream's marker placement (attachOutputConfig) and its top-level effort
-// (the last marker's level, sent by applyEffortParam). Upstream's functions run as the tree has
-// them; only the leaves that read the session's config (the model's default effort, the settings'
-// effort caps) are stood in for.
+// clock and log), then upstream's merge of adjacent user messages (mergeAdjacentUserMessages), its
+// marker placement (attachOutputConfig) and its top-level effort (the last marker's level, sent by
+// applyEffortParam). Each step goes through the query loop's own blocks from that tree (patch 74:
+// the step's tool calls, its results and the effort line) and each response's usage through
+// logApiSuccess's own main-loop test and the router's usage block. Upstream's functions run as the
+// tree has them; only the leaves that read the session's config (the model's default effort, the
+// settings' effort caps) are stood in for.
 // Run against a built tree: MEOWCODE_SRC=<the customized tree>. Skipped only where there is no
 // tree at all; a tree without the router fails.
 import { afterEach, describe, expect, test } from "bun:test";
@@ -12,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { link } from "./upstream-link.js";
 import { effortSlice, runEffortSlice } from "../customize/patches/54-fork-effort.js";
+import { loopCode, runLoopBlock, usageCode } from "../customize/patches/74-effort-router.js";
 
 const SRC = path.resolve(process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname);
 const present = fs.existsSync(`${SRC}/meowcode-engine.js`);
@@ -21,6 +25,8 @@ const OPUS = "claude-opus-5-5"; // takes per-message effort
 const OLD = "claude-opus-4-6"; // takes effort, not per-message
 const START = Date.parse("2026-11-23T10:00:00.000Z");
 const SESSION = "5e551011-0000-4000-8000-0000000000bb";
+const MAIN_CONTEXT = { agentType: "main", agentId: SESSION };
+const LINE = (level) => `<system-reminder>Effort: ${level}.</system-reminder>`;
 
 const flush = async () => {
   for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
@@ -38,6 +44,16 @@ async function upstream() {
   const eng = await link(SRC, "meowcode-engine.js", { resolveEffortLevel: pe.get("resolveEffortLevel"), normalizeEffortForModel: pe.get("normalizeEffortForModel") });
   const router = await import(path.join(SRC, "meow-router-session.js"));
   const own = await import(path.join(SRC, "meow-turn-effort.js"));
+  // the query loop's blocks and logApiSuccess's usage block, as the tree holds them
+  const loopText = fs.readFileSync(`${SRC}/agent/messaging/queued-prompt-host-hooks.js`, "utf8");
+  let loop;
+  let success;
+  try {
+    loop = loopCode(loopText);
+    success = usageCode(text);
+  } catch (e) {
+    throw new Error(`${SRC}: the query loop or logApiSuccess hands the router nothing (patch 74's loop and usage parts are not in this tree): ${e.message}`);
+  }
   // the top-level effort: `let top = wrap(() => lastMarkerOr(messages, resolved, l => normalizeEffortForModel(l, model)))`
   const top = new RegExp(`let \\w+ = [\\w$]+\\(\\(\\) => ([\\w$]+)\\(\\w+, ${n.resolvedEffort}, `).exec(text.slice(text.indexOf("// meowcode: an agent's own turn effort")));
   loaded = {
@@ -50,7 +66,11 @@ async function upstream() {
     lastMarkerOr: eng.get(top[1]),
     attach: eng.get("attachOutputConfig"),
     applyEffortParam: eng.get("applyEffortParam"),
+    merge: eng.get("mergeAdjacentUserMessages"),
+    createUserMessage: eng.get("createUserMessage"),
     BETA: eng.get(n.beta),
+    loop,
+    success,
   };
   return loaded;
 }
@@ -95,9 +115,69 @@ async function answer(h, level, opts) {
   await flush();
 }
 
+// The loop's clock and uuids (upstream's deps), for the messages the loop makes.
+const DEPS = { now: () => "2026-11-23T10:00:30.000Z", uuid: () => "line-uuid" };
+
+// One step of a query loop through the loop's own blocks from the tree: the dispatch once the
+// response has streamed (`replies`, one assistant message per content block, as upstream yields
+// them, and `uses`, its tool calls), then `between` while the tools run, then the results once
+// they are done (`results`, the step's tool-result messages), then the line where the next request
+// is built. `main` is the loop's main-thread test. Returns the step's results as the next request
+// gets them and what the blocks yielded, in order.
+async function loopStep(up, { main = true, replies = [], uses = [], results = [], between } = {}) {
+  const n = up.loop.names;
+  const toolResults = [...results];
+  const scope = {
+    [n.isMainThread]: main,
+    [n.assistantMessages]: replies,
+    [n.toolUseBlocks]: uses,
+    [n.toolResults]: toolResults,
+    [n.deps]: DEPS,
+    onToolCallsDispatched: up.router.onToolCallsDispatched,
+    onToolResults: up.router.onToolResults,
+    stepLine: up.router.stepLine,
+    createUserMessage: up.createUserMessage,
+  };
+  const yielded = await runLoopBlock(up.loop.dispatch, scope);
+  await between?.();
+  yielded.push(...(await runLoopBlock(up.loop.results, scope)));
+  yielded.push(...(await runLoopBlock(up.loop.line, scope)));
+  return { toolResults, yielded };
+}
+
+// The query loop's main-thread test, upstream's own (prepareQueryTurn's), for a loop's query
+// source and agent id.
+function isMainThread(up, { querySource, agentId }) {
+  const n = up.loop.names;
+  const scope = { [n.querySource]: querySource, [n.options]: { toolUseContext: { agentId } } };
+  return new Function("scope", `with (scope) {\n${up.loop.mainQueryTest}\n${up.loop.mainThreadTest}\nreturn ${n.isMainThread};\n}`)(scope);
+}
+
+// A request's success as logApiSuccess logs it: its own main-loop test, then the router's usage
+// block, with the request's query source, agent context, usage, cost, id and timing.
+const USAGE = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 };
+function reportUsage(up, { querySource = "repl_main_thread", agentContext = MAIN_CONTEXT, usage = USAGE, costUSD = 0.01, requestId, durationMs = 1200, ttftMs = 300 } = {}) {
+  const n = up.success.names;
+  const vars = {
+    [n.querySource]: querySource,
+    [n.agentContext]: agentContext,
+    [n.usage]: usage,
+    [n.cost]: costUSD,
+    [n.requestId]: requestId,
+    [n.ms]: durationMs,
+    [n.ttftMs]: ttftMs,
+    recordUsage: up.router.recordUsage,
+  };
+  const scope = new Proxy(vars, {
+    has: (t, k) => typeof k === "string" && (k in t || !(k in globalThis)),
+    get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : up.eng.get(k)),
+  });
+  new Function("scope", `with (scope) {\n${up.success.mainTest}\n${up.success.code}\n}`)(scope);
+}
+
 // A main-session conversation, one request at a time: what the builder resolves, the markers the
-// conversation gets, the top-level effort it sends, then the response's usage, so the runtime
-// counts the next request as the next step.
+// conversation gets, the top-level effort it sends, then the response's usage (unless `usage` is
+// false), so the runtime counts the next request as the next step.
 function conversation(up, h, defaults = {}) {
   const c = { messages: [], sent: [], seq: 0 };
   c.user = (text = "Fix the failing date test.") => {
@@ -105,30 +185,34 @@ function conversation(up, h, defaults = {}) {
     c.messages.push(m);
     up.router.onUserTurn({ messages: [m], human: true, baseline: defaults.baseline ?? "high", model: defaults.model ?? OPUS });
   };
-  c.request = (over = {}) => {
+  c.request = (over = {}, { usage = true } = {}) => {
     const r = sendRequest(up, { ...defaults, ...over, messages: c.messages });
     r.meowRouter?.ran(r.markers.at(-1) ?? r.topLevel);
-    up.router.recordUsage({ usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 }, costUsd: 0.01, requestId: `req_${++c.seq}` });
+    r.requestId = `req_${++c.seq}`;
+    if (usage) reportUsage(up, { querySource: r.options.querySource, agentContext: r.options.agentContext, requestId: r.requestId });
     c.sent.push({ markers: r.markers, topLevel: r.topLevel });
     c.last = r;
     return r;
   };
-  // the step's tool call and its result; the decision the call starts (where the router asks one)
-  // is answered with `level` while the tools run; the effort line, when the runtime gives one,
-  // joins the tool-result turn as the query loop will add it (Task 10)
-  c.tools = async (level, opts) => {
+  // the step's tool call and its result through the loop's blocks; the decision the call starts
+  // (where the router asks one) is answered with `level` while the tools run, or after the line
+  // point with `late` (no answer with level null). The step's messages join the conversation as
+  // the next request gets them: the call, its result, and the effort line where the loop adds one.
+  // Returns the line's text, or null.
+  c.tools = async (level, opts, { late = false } = {}) => {
     const id = `toolu_${++c.seq}`;
-    const asst = { type: "assistant", uuid: `a${c.seq}`, perTurnEffort: c.last.perTurn, message: { role: "assistant", content: [{ type: "tool_use", id, name: "Read", input: { file_path: "/repo/a.js" } }] } };
+    const use = { type: "tool_use", id, name: "Read", input: { file_path: "/repo/a.js" } };
+    const asst = { type: "assistant", uuid: `a${c.seq}`, perTurnEffort: c.last.perTurn, message: { role: "assistant", content: [use] } };
+    const result = { type: "user", uuid: `r${c.seq}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error: false }] } };
     c.messages.push(asst);
     const asked = h.decisions().length;
-    up.router.onToolCallsDispatched({ assistantText: "", toolUses: asst.message.content, messageUuid: asst.uuid, thinkingMs: 0 });
-    if (h.decisions().length > asked) await answer(h, level, opts);
-    up.router.onToolResults({ results: [{ tool_use_id: id, name: "Read", content: "ok", is_error: false }] });
-    const line = up.router.stepLine();
-    const content = [{ type: "tool_result", tool_use_id: id, content: "ok" }];
-    if (line) content.push({ type: "text", text: line });
-    c.messages.push({ type: "user", uuid: `r${c.seq}`, message: { role: "user", content } });
-    return line;
+    const decide = async () => {
+      if (level != null && h.decisions().length > asked) await answer(h, level, opts);
+    };
+    c.step = await loopStep(up, { replies: [asst], uses: [use], results: [result], between: late ? undefined : decide });
+    if (late) await decide();
+    c.messages.push(...c.step.toolResults);
+    return c.step.yielded[0]?.message.content ?? null;
   };
   return c;
 }
@@ -161,7 +245,8 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
     set: (t, k, v) => ((t[k] = v), true),
   });
   const r = runEffortSlice(slice, scope, ["meowRouter"]);
-  const convo = messages ?? [{ type: "user", message: { role: "user", content: "Fix the bug." } }];
+  // upstream's normalization merges adjacent user messages (the tool-result turn and the line)
+  const convo = up.merge(messages ?? [{ type: "user", message: { role: "user", content: "Fix the bug." } }]);
   // upstream's normalization attaches markers only where the beta is on and the model takes them
   const marks = vars[n.betas].includes(BETA) && eng.get("supportsPerTurnEffort")({ model, canonical: eng.get("resolveModelIdentity")(model) });
   const sentMessages = marks && r.perTurn !== undefined ? up.attach(convo, { effort: r.perTurn }) : convo;
@@ -169,10 +254,11 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
   const outputConfig = {};
   up.applyEffortParam(sent, outputConfig, {}, [], model);
   const markers = sentMessages.filter((m) => m.type === "api_system" && m.outputConfig?.effort).map((m) => m.outputConfig.effort);
-  return { ...r, markers, topLevel: outputConfig.effort, sentMessages };
+  return { ...r, markers, topLevel: outputConfig.effort, sentMessages, options };
 }
 
-const lines = (c) => c.messages.flatMap((m) => (Array.isArray(m.message.content) ? m.message.content : [])).filter((b) => b.type === "text" && /Effort:/.test(b.text));
+const blocksOf = (m) => (typeof m.message?.content === "string" ? [{ type: "text", text: m.message.content }] : Array.isArray(m.message?.content) ? m.message.content : []);
+const lines = (c) => c.messages.flatMap(blocksOf).filter((b) => b.type === "text" && /Effort:/.test(b.text));
 
 let env;
 const saveEnv = () => {
@@ -417,5 +503,220 @@ suite("the router's level on the wire", () => {
     } finally {
       up.own.setOwnTurnEffort("fork-1", undefined);
     }
+  });
+});
+
+const reply = (uuid, block, extra = {}) => ({ type: "assistant", uuid, perTurnEffort: "high", ...extra, message: { role: "assistant", content: [block] } });
+const toolResult = (id, content, isError = false) => ({ type: "user", uuid: `r-${id}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
+
+suite("the query loop's router wiring", () => {
+  test("a step's tool calls start a decision once, with the full set of calls", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user("Where is the config loaded?");
+    await answer(h, "high");
+    c.request();
+    const asked = h.decisions().length;
+    // the response as upstream yields it, one assistant message per content block: its thinking,
+    // its text and two tool calls, which started one by one as they streamed
+    const read = { type: "tool_use", id: "toolu_read", name: "Read", input: { file_path: "/repo/src/config.js" } };
+    const grep = { type: "tool_use", id: "toolu_grep", name: "Grep", input: { pattern: "loadConfig" } };
+    const replies = [
+      reply("a-think", { type: "thinking", thinking: "Find where the config loads." }, { thinkingDurationMs: 2400 }),
+      reply("a-text", { type: "text", text: "I'll read the config and find its callers." }),
+      reply("a-read", read),
+      reply("a-grep", grep),
+    ];
+    let digest = null;
+    const step = await loopStep(up, {
+      replies,
+      uses: [read, grep],
+      results: [toolResult("toolu_read", "export function loadConfig() {}"), toolResult("toolu_grep", "src/app.js:3:  loadConfig();")],
+      between: async () => {
+        // one decision, started once the response has streamed, while the tools run
+        expect(h.decisions()).toHaveLength(asked + 1);
+        digest = h.decisions().at(-1).args.userPrompt;
+        await answer(h, "low");
+      },
+    });
+    expect(h.decisions()).toHaveLength(asked + 1);
+    // its digest has the response's text and both calls
+    const calls = digest.slice(digest.indexOf("Tool calls:"), digest.indexOf("## Results"));
+    expect(digest).toContain("I'll read the config and find its callers.");
+    expect(calls.match(/^- /gm)).toHaveLength(2);
+    expect(calls).toContain("/repo/src/config.js");
+    expect(calls).toContain("loadConfig");
+    expect(step.yielded.map((m) => m.message.content)).toEqual([LINE("low")]);
+    c.messages.push(...replies, ...step.toolResults);
+    c.request();
+    // the next step's decision reads this step's results, joined to its calls
+    await c.tools(null);
+    const next = h.decisions().at(-1).args.userPrompt;
+    expect(next.slice(next.indexOf("## Results"))).toContain("src/app.js:3:  loadConfig();");
+    up.router.endTurn({});
+    // the step's record: both tools, the response's first uuid and all its thinking time
+    expect(h.steps()[0]).toMatchObject({ step: 0, tools: ["Read", "Grep"], messageUuid: "a-think", thinkingMs: 2400, outcome: "ok", line: false });
+    expect(h.steps()[1]).toMatchObject({ step: 1, level: "low", line: true, switched: true });
+  });
+
+  test("the effort line joins the tool-result turn only on a change in mode on", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user();
+    await answer(h, "high");
+    c.request();
+    // a change: one meta message with the exact line, on the loop's clock and uuids, added last
+    // to the step's results and yielded, so the transcript stores it
+    expect(await c.tools("low")).toBe(LINE("low"));
+    const [line] = c.step.yielded;
+    expect(line).toMatchObject({ type: "user", isMeta: true, turnCompanion: true, uuid: "line-uuid", timestamp: DEPS.now(), message: { role: "user", content: LINE("low") } });
+    expect(c.step.toolResults).toHaveLength(2);
+    expect(c.step.toolResults[1]).toBe(line);
+    c.request();
+    // the same level again: nothing is added
+    expect(await c.tools("low")).toBeNull();
+    expect(c.step.yielded).toEqual([]);
+    expect(c.step.toolResults).toHaveLength(1);
+    c.request();
+    up.router.endTurn({});
+    expect(lines(c).map((b) => b.text)).toEqual([LINE("low")]);
+
+    // shadow decides the same and adds nothing; off neither decides nor adds anything
+    for (const mode of ["shadow", "off"]) {
+      const g = harness(up, { routerMode: mode });
+      const d = conversation(up, g);
+      d.user();
+      if (mode === "shadow") await answer(g, "high");
+      d.request();
+      expect(await d.tools("low")).toBeNull();
+      expect(d.step.yielded).toEqual([]);
+      expect(d.step.toolResults).toHaveLength(1);
+      d.request();
+      up.router.endTurn({});
+      expect(lines(d)).toEqual([]);
+      expect(g.decisions()).toHaveLength(mode === "shadow" ? 2 : 0);
+    }
+  });
+
+  test("the line and the marker agree", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user();
+    await answer(h, "high");
+    expect(c.request().markers).toEqual(["high"]);
+    const line = await c.tools("low");
+    expect(line).toBe(LINE("low"));
+    const r = c.request();
+    // [user, assistant tool_use, user tool_result + the line] as upstream's normalization merges
+    // them: the tool-result turn and the line are one user message, which takes the request's
+    // marker, the committed level, right after it; upstream copies it top-level
+    const sent = r.sentMessages;
+    const turn = sent.at(-2);
+    expect(turn.type).toBe("user");
+    expect(turn.message.content.map((b) => b.type)).toEqual(["tool_result", "text"]);
+    expect(turn.message.content.at(-1).text).toBe(line);
+    expect(sent.at(-1)).toMatchObject({ type: "api_system", outputConfig: { effort: "low" } });
+    expect([r.perTurn, r.markers.at(-1), r.topLevel]).toEqual(["low", "low", "low"]);
+    expect(line).toBe(LINE(r.markers.at(-1)));
+    // control: without the line, upstream places no new marker after a tool-result-only turn, so
+    // a marker the API would ignore never goes out (an upstream that drops the rule fails here)
+    const without = up.merge(c.messages.filter((m) => !m.isMeta));
+    const placed = up.attach(without, { effort: "low" });
+    expect(placed.at(-1).type).toBe("user");
+    expect(placed.filter((m) => m.type === "api_system").map((m) => m.outputConfig.effort)).toEqual(["high"]);
+
+    // a decision that lands after the line point waits for the next step's line: the request in
+    // between keeps the committed level, its marker and the log agree on it
+    expect(await c.tools("medium", { kind: "debug" }, { late: true })).toBeNull();
+    const held = c.request();
+    expect([held.perTurn, held.markers, held.topLevel]).toEqual(["low", ["high", "low"], "low"]);
+    expect(await c.tools(null)).toBe(LINE("medium"));
+    const moved = c.request();
+    expect([moved.perTurn, moved.markers, moved.topLevel]).toEqual(["medium", ["high", "low", "medium"], "medium"]);
+    expect(moved.sentMessages.at(-2).message.content.at(-1).text).toBe(LINE("medium"));
+    up.router.endTurn({});
+    // every step's logged level is the marker it went out with, and a line stands where it moved
+    expect(h.steps().map((s) => [s.level, s.line])).toEqual([["high", false], ["low", true], ["low", false], ["medium", true]]);
+    // the late decision is recorded on the step it was for, as not ready in time
+    expect(h.steps()[1].decision).toMatchObject({ at: "step", level: "low", ready: true });
+    expect(h.steps()[2].decision).toMatchObject({ at: "step", level: "medium", ready: false });
+  });
+
+  test("no line and no decision for subagent loops", async () => {
+    saveEnv();
+    const up = await upstream();
+    // upstream's own main-thread test: a main query source and no agent id
+    expect(isMainThread(up, { querySource: "repl_main_thread" })).toBe(true);
+    expect(isMainThread(up, { querySource: "agent:custom", agentId: "agent-1" })).toBe(false);
+    expect(isMainThread(up, { querySource: "repl_main_thread", agentId: "fork-1" })).toBe(false);
+    expect(isMainThread(up, { querySource: "side_question" })).toBe(false);
+
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user();
+    await answer(h, "high");
+    c.request();
+    // a subagent's step runs while the main step's decision is out: it starts none, records
+    // nothing and adds no line, and the main step's line still comes at its own line point
+    const use = { type: "tool_use", id: "toolu_main", name: "Read", input: { file_path: "/repo/a.js" } };
+    const sub = { type: "tool_use", id: "toolu_sub", name: "Bash", input: { command: "npm test" } };
+    let subagent = null;
+    const step = await loopStep(up, {
+      replies: [reply("a-main", use)],
+      uses: [use],
+      results: [toolResult("toolu_main", "ok")],
+      between: async () => {
+        await answer(h, "low");
+        const before = h.decisions().length;
+        subagent = await loopStep(up, { main: isMainThread(up, { querySource: "agent:custom", agentId: "agent-1" }), replies: [reply("a-sub", sub)], uses: [sub], results: [toolResult("toolu_sub", "Exit code 1", true)] });
+        expect(h.decisions()).toHaveLength(before);
+      },
+    });
+    expect(subagent.yielded).toEqual([]);
+    expect(subagent.toolResults).toHaveLength(1);
+    expect(step.yielded.map((m) => m.message.content)).toEqual([LINE("low")]);
+    c.messages.push(reply("a-main", use), ...step.toolResults);
+    c.request();
+    up.router.endTurn({});
+    expect(h.steps().map((s) => [s.tools, s.outcome, s.line])).toEqual([[["Read"], "ok", false], [[], null, true]]);
+  });
+
+  test("usage recorded per main request, not for the router's own queries", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user();
+    await answer(h, "high");
+    // the main request is out; the router's own queries (decision, signal, audit) and a
+    // subagent's request finish first, then the main request's response
+    c.request({}, { usage: false });
+    for (const querySource of ["meow_router", "meow_router_signal", "meow_router_audit"]) {
+      reportUsage(up, { querySource, usage: { input_tokens: 900, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, costUSD: 0.0004, requestId: `req_${querySource}` });
+    }
+    reportUsage(up, { querySource: "agent:custom", agentContext: { agentType: "subagent", agentId: "agent-1" }, costUSD: 0.2, requestId: "req_agent" });
+    reportUsage(up, {
+      usage: { input_tokens: 1200, output_tokens: 340, cache_read_input_tokens: 52000, cache_creation_input_tokens: 800 },
+      costUSD: 0.042,
+      requestId: "req_main_0",
+      durationMs: 5400,
+      ttftMs: 900,
+    });
+    await c.tools("high");
+    c.request({}, { usage: false });
+    reportUsage(up, { costUSD: 0.013, requestId: "req_main_1", durationMs: 2100, ttftMs: 450 });
+    up.router.endTurn({});
+    expect(h.steps().map((s) => s.requestId)).toEqual(["req_main_0", "req_main_1"]);
+    expect(h.steps()[0]).toMatchObject({ usage: { input: 1200, output: 340, cacheRead: 52000, cacheWrite: 800 }, costUsd: 0.042, ms: 5400, ttftMs: 900 });
+    expect(h.steps()[1]).toMatchObject({ usage: { input: 10, output: 5, cacheRead: 100, cacheWrite: 0 }, costUsd: 0.013, ms: 2100, ttftMs: 450 });
+    const turn = h.records.find((r) => r.type === "turn");
+    expect(turn.steps).toBe(2);
+    expect(turn.mainCostUsd).toBeCloseTo(0.055, 10);
   });
 });
