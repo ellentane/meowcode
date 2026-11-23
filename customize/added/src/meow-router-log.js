@@ -238,8 +238,9 @@ export function stepRecord(f = {}) {
   };
 }
 
-// One per user turn. `start` and `end` are ISO times, `down` and `up` whether any request ran
-// below or above the baseline, and `redo` a count.
+// One per user turn. `start` and `end` are ISO times, `down` and `up` whether the router ran a
+// request below or above the user's level (router-set steps only, not an /effort change, a hook
+// or the env), and `redo` a count.
 export function turnRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {
