@@ -36,14 +36,16 @@ import { createUserMessage } from "./meowcode-engine.js";
 // its tool results) and {type: "tool_result"}. Only a new user turn clears it: the work the
 // level was chosen for goes on through queued input and tool results. A route to the level the
 // user's setting resolves to (`baseline`) ends the routed one instead of pinning that level.
-// {type: "lapse"} ends it too: a request that can no longer apply it cheaply.
+// {type: "lapse"} ends it too: a request that can no longer apply it cheaply; and {type:
+// "reset"}: the conversation was cleared or compacted (patch 62), so the work it was chosen for is
+// gone from it.
 export function routedEffortFor(state, event) {
   const now = typeof state === "string" && state ? state : null;
   if (event?.type === "route") {
     if (typeof event.effort !== "string" || !event.effort) return now;
     return event.effort === event.baseline ? null : event.effort;
   }
-  if (event?.type === "user_turn" || event?.type === "lapse") return null;
+  if (event?.type === "user_turn" || event?.type === "lapse" || event?.type === "reset") return null;
   return now;
 }
 
@@ -55,6 +57,7 @@ let routed = null;
 let last = null;
 let shown = null;
 let turn = null;
+let session; // the session the state belongs to
 const listeners = new Set();
 const CARRIED = "carried over from the previous turn";
 
@@ -76,7 +79,26 @@ function setShown(level) {
   }
 }
 
+// Another session (resumed, or switched to) starts without the last one's route and requests.
+export function followSession(id) {
+  if (session !== undefined && id !== session) forget();
+  session = id;
+}
+function follow() {
+  try { followSession(currentSessionId()); } catch {}
+}
+function forget() {
+  routed = null;
+  last = null;
+  setShown(null);
+}
+
 export function routeEvent(event) {
+  // /clear and compaction: no route, and no request to judge the next one by
+  if (event?.type === "reset") {
+    forget();
+    return;
+  }
   if (event?.type === "route" && turn && typeof event.effort === "string") turn.routes.push({ effort: event.effort, reason: event.reason ?? "" });
   // a Route call that changed nothing: counted, nothing changes
   if (event?.type === "noop") {
@@ -112,6 +134,7 @@ export const useRoutedEffort = () => useSyncExternalStore(subscribeRoutedEffort,
 // none), `ran(level)` for the builder to report the level the request went out at, once its body
 // is built. That level, not the one asked for, is what Route and the footer go by.
 export function mainRouteRequest({ model, baseline, perMessage, levelFor, ceiling } = {}) {
+  follow();
   const req = {
     model: typeof model === "string" ? model : null,
     baseline: typeof baseline === "string" ? baseline : null,
@@ -223,6 +246,7 @@ export const NO_PER_MESSAGE = "Route needs per-message effort, which this model 
 export function routeRefusal(context) {
   if (context?.agentContext !== undefined && !isMainAgentContext(context.agentContext)) return MAIN_ONLY;
   if (getEffortLevelFromEnvironment() !== undefined) return EFFORT_SET_BY_ENV;
+  follow();
   if (!last) return NO_REQUEST;
   if (last.baseline === null) return NO_EFFORT;
   if (!last.perMessage) return NO_PER_MESSAGE;
@@ -485,6 +509,7 @@ export function turnEntry({ startedAt, endedAt, sessionId, baselineEffort, route
 // one that started with it off is not.
 export function beginRouteTurn(s = settings()) {
   try {
+    follow();
     turn = { startedAt: Date.now(), start: mainLoopTotals(), on: s?.selfRouting === true, carried: routed, routes: [], noops: 0, requests: [] };
   } catch {
     turn = null;

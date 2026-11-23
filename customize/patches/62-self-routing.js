@@ -47,7 +47,11 @@
 //     suffix prefers, so the suffix names the routed level and marks it. The
 //     level comes from a store hook called on every render; the component is not memoised;
 //   - the transcript: the Route call's result adds a display-only system row (subtype
-//     meow_route), drawn dim by meow-route.js: `routed to high: <reason>`.
+//     meow_route), drawn dim by meow-route.js: `routed to high: <reason>`;
+//   - the reset (upstream's cleanup after a compaction, which /clear runs too): for the main
+//     session it drops the route and the last request (meow-route.js, {type: "reset"}), so a
+//     first turn after /clear or a compaction that the user did not start inherits no old
+//     route. A switch to another session does the same, by its session id (meow-route.js).
 // Every upstream local the inserted code uses is captured from its function's own text;
 // module-level names are checked to be bound at module level.
 import { fileWith, specifier, ensureImport, functionContaining, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
@@ -259,6 +263,28 @@ ${own[0].slice(0, -1)} ?? meowRoutedEffort;`);
   ensureImport(tree, file, engineImport(file));
 }
 
+// ---- the reset ---------------------------------------------------------------------------------
+// upstream's cleanup after a compaction, which /clear runs too (found by the reason it hands on):
+// `let isMainThread = isMainThreadTelemetrySource(source);` then, for the main session itself (no
+// agent id), `if (isMainThread && agentId === undefined) {` the expected cache drop
+const RESET_NEEDLE = '"post_compact_cleanup", ';
+const RESET_MAIN_RE = /^( *)let (\w+) = isMainThreadTelemetrySource\(\w+\);\n\1if \(\2 && (\w+) === undefined\) \{\n/m;
+const RESET_LINE = 'routeEvent({ type: "reset" }); // meowcode: self-routing: a cleared or compacted conversation drops the route and the last request';
+const resetImport = (file) => `import { routeEvent } from "${specifier(file, "meow-route.js")}";`;
+
+async function patchReset(tree) {
+  const fn = await functionContaining(tree, RESET_NEEDLE);
+  const text = tree.read(fn.file);
+  let body = text.slice(fn.start, fn.end);
+  if (!body.includes(RESET_LINE)) {
+    const m = RESET_MAIN_RE.exec(body);
+    if (!m) throw new AnchorMissing(`${fn.file}:${fn.name}: the main-session test after a compaction (let isMain = isMainThreadTelemetrySource(source); if (isMain && agentId === undefined) {)`);
+    body = body.replace(m[0], () => `${m[0]}${m[1]}  ${RESET_LINE}\n`);
+    tree.write(fn.file, text.slice(0, fn.start) + body + text.slice(fn.end));
+  }
+  ensureImport(tree, fn.file, resetImport(fn.file));
+}
+
 // ---- the spinner ------------------------------------------------------------------------------
 // the spinner's status line component, found by the feature flag it reads (its tips are gone from 2.1.328)
 const SPINNER_NEEDLE = '"tengu_shining_fractals"';
@@ -313,6 +339,7 @@ export default {
   async apply(tree) {
     patchSession(tree);
     patchEngine(tree);
+    await patchReset(tree);
     await patchSpinner(tree);
     await patchRow(tree);
   },
@@ -359,6 +386,14 @@ export default {
     const ranAt = etext.slice(ea, eb).search(/^ *meowRoute\?\.ran\(\w+ \?\? \w+\);$/m);
     if (ranAt < 0 || ea + ranAt < routeAt) throw new AnchorMissing(`${engine}: the request does not report the level it went out at`);
     checkRoutedSlice(etext, engine);
+
+    const rs = await functionContaining(tree, RESET_NEEDLE);
+    const rtext0 = tree.read(rs.file);
+    const rbody = rtext0.slice(rs.start, rs.end);
+    const rm = RESET_MAIN_RE.exec(rbody);
+    if (!rm || !rbody.startsWith(`${rm[0]}${rm[1]}  ${RESET_LINE}\n`, rm.index)) throw new AnchorMissing(`${rs.file}:${rs.name}: a compaction or /clear of the main session does not reset the route`);
+    if (!rtext0.includes(resetImport(rs.file)) && !new RegExp(`^import \\{[^}]*\\brouteEvent\\b[^}]*\\} from "${escapeRe(specifier(rs.file, "meow-route.js"))}";`, "m").test(rtext0)) throw new AnchorMissing(`${rs.file}: missing ${resetImport(rs.file)}`);
+    if (!moduleBound(rtext0, "isMainThreadTelemetrySource")) throw new AnchorMissing(`${rs.file}: isMainThreadTelemetrySource is not bound at module level`);
 
     const sp = await functionContaining(tree, SPINNER_NEEDLE);
     const stext = tree.read(sp.file);

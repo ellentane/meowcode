@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, turnLevel, routeCall: routeWith, beginRouteTurn, endRouteTurn, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, turnLevel, routeCall: routeWith, beginRouteTurn, endRouteTurn, followSession, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 // a main-session request as the request builder reports one: the user's setting resolves to
@@ -304,6 +304,26 @@ suite("the level a request actually runs at", () => {
       reset();
       request("xhigh");
       expect(routeWith({ effort: "medium", reason: "cleanup" }, { maxEffort: "high" }).data).toMatchObject({ effort: "medium", baseline: "xhigh" });
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("/clear, a compaction or another session: no route and no last request carry over", async () => {
+    const restore = env();
+    reset();
+    try {
+      for (const end of [() => routeEvent({ type: "reset" }), () => followSession("another-session")]) {
+        request("high");
+        await RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+        request("high").ran("low");
+        expect(routedEffort()).toBe("low");
+        end();
+        expect(routedEffort()).toBeNull();
+        // the first request after it (a turn the user did not start) runs at the user's level
+        expect(routeRefusal({})).toBe(NO_REQUEST);
+        expect(request("high").effort).toBeUndefined();
+      }
     } finally {
       reset();
       restore();
