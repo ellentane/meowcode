@@ -199,7 +199,9 @@ export function modelEntry(doc, kept = []) {
   if (doc.description) parts.push(sentence(doc.description));
   parts.push(...mine("lead"), ...mine("scores"));
   for (const [slot, label] of ADVICE) {
-    const text = [...(doc.advice?.[slot] ? [sentence(doc.advice[slot])] : []), ...mine(slot)];
+    // a hand-kept entry with mode "replace" stands in for the generated text of its slot
+    const replaced = kept.some((m) => m.family === doc.family && m.slot === slot && m.mode === "replace");
+    const text = [...(doc.advice?.[slot] && !replaced ? [sentence(doc.advice[slot])] : []), ...mine(slot)];
     if (text.length) parts.push(`*${label}:* ${text.join(" ")}`);
   }
   return parts.join(" ");

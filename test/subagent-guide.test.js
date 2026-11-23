@@ -149,6 +149,29 @@ suite("model entries", () => {
       "- **opus: Claude Opus 5.5 ($1 / $2).** For opus work. low 42 / 31.3 / 52.9 ($0.55). *Use for:* hard coding. *Not for:* bulk reading, which goes to haiku. *Failure modes:* it starts quickly. *Effort:* medium by default. High is the best value.");
   });
 
+  test("a replace entry stands in for the generated text of its slot, other slots untouched", () => {
+    const advice = { useFor: "hard coding", notFor: "bulk reading", failureModes: "it starts quickly", effort: "high only where you've seen a gain" };
+    const replace = [
+      { ids: ["claude-opus-5-5"], family: "opus", slot: "effort", mode: "replace", text: "high for work that must be right." },
+      { ids: ["claude-opus-5-5"], family: "opus", slot: "effort", text: "xhigh costs 1.9×." },
+    ];
+    const opus = { ...OPUS, advice };
+    const entry = modelEntry(opus, currentMeasured([opus], replace));
+    expect(entry).toEndWith("*Failure modes:* it starts quickly. *Effort:* high for work that must be right. xhigh costs 1.9×.");
+    expect(entry).not.toContain("only where you've seen a gain");
+    // tagged for a model that is no longer current: dropped, and the docs' text is back
+    const next = { ...opus, id: "claude-opus-6", name: "Claude Opus 6" };
+    expect(modelEntry(next, currentMeasured([next], replace))).toEndWith("*Effort:* high only where you've seen a gain.");
+  });
+
+  test("the shipped opus effort line replaces the docs' text while opus 5.5 is current", () => {
+    if (!GUIDE_TEXT.includes("**opus: Claude Opus 5.5")) return;
+    const opus = GUIDE_TEXT.split("\n").find((l) => l.startsWith("- **opus:"));
+    expect(opus).toContain("*Effort:* low for routine coding and lookups");
+    expect(opus.match(/\*Effort:\*/g)).toHaveLength(1);
+    expect(opus).toEndWith("so only where that is clearly worth it.");
+  });
+
   test("a model without a prompting guide gets a facts-only entry", () => {
     expect(modelEntry(SONNET, [])).toBe("- **sonnet: Claude Sonnet 5.5 ($1 / $2).** For sonnet work.");
     expect(modelEntry({ ...SONNET, description: null }, [])).toBe("- **sonnet: Claude Sonnet 5.5 ($1 / $2).**");

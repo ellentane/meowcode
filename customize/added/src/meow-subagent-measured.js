@@ -14,6 +14,9 @@
 //           failureModes, effort; or param, the family's clause in the Agent tool's `model`
 //           parameter (without one, the clause is the docs' description)
 //   text    the sentence(s), ending in a period (param: a phrase, no period)
+//   mode    "replace": the text stands in for the generated advice of its slot rather than
+//           following it (where our measurements and the docs disagree); while the entry is
+//           dropped, the docs' text is back
 //
 // Scores are Artificial Analysis Intelligence Index / Terminal-Bench 4.0 / AutomationBench-AA and
 // cost per index task, as of October 2026.
@@ -42,7 +45,7 @@ export const MEASURED = [
   { ids: [OPUS], family: "opus", slot: "param", text: "judgment, hard coding, review, verification" },
   { ids: [OPUS], family: "opus", slot: "scores", text: "low 42 / 31.3 / 52.9 ($0.55), medium 51 / 52.5 / 61.2 ($1.34), high 54 / 56.6 / 63.2 ($1.82), xhigh 56 / 59.6 / 65.0 ($3.46)." },
   { ids: [HAIKU, SONNET, OPUS], family: "opus", slot: "notFor", text: "Bulk reading and mechanical edits cost a fraction on Haiku or Sonnet." },
-  { ids: [OPUS], family: "opus", slot: "effort", text: "High is the best value for important work; xhigh adds about 2 points for about 1.9× the cost." },
+  { ids: [OPUS], family: "opus", slot: "effort", mode: "replace", text: "low for routine coding and lookups, where it comes close to medium for less; medium, its default, for most coding and knowledge work; high for work that must be right, the best value for important work; xhigh adds about 2 points for about 1.9× the cost, so only where that is clearly worth it." },
 
   // fable
   { ids: [OPUS, FABLE], family: "fable", slot: "param", text: "only when the user asks for it by name" },
