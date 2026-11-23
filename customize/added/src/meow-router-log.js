@@ -177,6 +177,7 @@ const common = (type, f) => ({ v: 1, type, time: str(f.time), session: str(f.ses
 
 const MODES = ["off", "shadow", "on"];
 const WHY = ["router", "user", "held-hook", "held-env", "stood-down"];
+const SWITCH_WHY = ["decision", "failure-raise", "held-raise"];
 const STAND_DOWN = ["off", "no-per-message", "no-effort", "budget", "paused", "no-turn"];
 const OUTCOMES = ["ok", "error", "test-fail"];
 const REASON_CHARS = 120;
@@ -209,7 +210,12 @@ function usage(u) {
 // `wouldHave` (null when no confident decision has set it since the turn's start or an /effort
 // change, and on a stand-down, a hook hold or mode off; a confident keep at the user's level
 // sets it).
-// Most steps under points timing have no decision of their own but do have a kind.
+// Most steps under points timing have no decision of their own but do have a kind. `switched`
+// says the step follows a change of level, and `switchWhy` why the router changed it: `decision`
+// (a decision applied when it landed), `failure-raise` (a raise a failed step let through the
+// hold) or `held-raise` (a raise that landed inside the hold and applied once the hold ended);
+// null when the step follows no switch, or a switch that is the router stepping aside or a line
+// retried after one the request didn't carry.
 export function stepRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {
@@ -228,6 +234,7 @@ export function stepRecord(f = {}) {
     wouldHave: str(f.wouldHave),
     kind: str(f.kind),
     switched: bool(f.switched),
+    switchWhy: oneOf(SWITCH_WHY)(f.switchWhy),
     line: bool(f.line),
     routerCostUsd: num(f.routerCostUsd),
     usage: usage(f.usage),

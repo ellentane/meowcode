@@ -555,6 +555,121 @@ describe("deciding and applying", () => {
     endTurn({});
   });
 
+  test("a raise inside the hold applies at the line where the hold ends, and that request runs at it", async () => {
+    const debug = { kind: "debug", reason: "debugging a failure" };
+    // points timing: the second read is no decision point, so no newer decision comes
+    const h = harness({ settings: { routerTiming: "points" } });
+    userTurn(h);
+    await answer(h.decisions()[0], reply("low"));
+    expect(send(h).effort).toBe("low"); // the turn-start switch holds two steps
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("xhigh", debug));
+    results(tu);
+    expect(stepLine()).toBeNull(); // inside the hold: the raise waits
+    expect(send(h).effort).toBe("low");
+    tu = dispatch(h);
+    expect(h.decisions()).toHaveLength(2);
+    results(tu);
+    expect(stepLine()).toBe(EFFORT_LINE("xhigh")); // the hold is over: the raise applies here
+    expect(takeRouterChanges()).toEqual([
+      { level: "low", kind: "read", reason: "reading files for context" },
+      { level: "xhigh", ...debug },
+    ]);
+    // the line and the marker agree on the request after the line
+    const r = request(h);
+    expect(r.effort).toBe("xhigh");
+    r.ran("xhigh");
+    expect(routerLevel()).toBe("xhigh");
+    recordUsage({ usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 0.01, requestId: "req_after", ms: 10, ttftMs: 5 });
+    endTurn({});
+    expect(h.steps().map((s) => [s.level, s.switched, s.line, s.switchWhy, s.kind])).toEqual([
+      ["low", true, false, "decision", "read"],
+      ["low", false, false, null, "read"],
+      ["xhigh", true, true, "held-raise", "debug"],
+    ]);
+    expect(h.turns()[0].switches).toBe(2);
+
+    // in shadow it moves the level the router would have set, at the same step, with no line
+    const g = harness({ settings: { routerMode: "shadow", routerTiming: "points" } });
+    userTurn(g);
+    await answer(g.decisions()[0], reply("low"));
+    send(g);
+    tu = dispatch(g);
+    await answer(g.decisions()[1], reply("xhigh", debug));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    send(g);
+    results(dispatch(g));
+    expect(stepLine()).toBeNull();
+    send(g);
+    endTurn({});
+    expect(g.steps().map((s) => [s.level, s.wouldHave, s.switched, s.switchWhy])).toEqual([
+      ["high", "low", true, "decision"],
+      ["high", "low", false, null],
+      ["high", "xhigh", true, "held-raise"],
+    ]);
+  });
+
+  test("a decision back at the line where the hold ends replaces the raise that waited", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("low"));
+    send(h);
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("xhigh", { kind: "debug", reason: "debugging a failure" }));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    send(h);
+    tu = dispatch(h);
+    // newer, and confident that low still fits
+    await answer(h.decisions()[2], reply("low"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    expect(send(h).effort).toBe("low");
+    results(dispatch(h));
+    expect(stepLine()).toBeNull(); // nothing waits any more
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+    expect(h.steps().map((s) => s.switchWhy)).toEqual(["decision", null, null, null]);
+
+    // an /effort change clears a raise that waited: the turn returns to the user's new level
+    const g = harness({ settings: { routerTiming: "points" } });
+    userTurn(g);
+    await answer(g.decisions()[0], reply("low"));
+    send(g);
+    tu = dispatch(g);
+    await answer(g.decisions()[1], reply("xhigh"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    // this request still runs at the level the API applies, until the next line
+    expect(send(g, { baseline: "medium" }).effort).toBe("low");
+    results(dispatch(g, [{ name: "Read", input: { file_path: "/repo/b.js" } }]));
+    expect(g.decisions()).toHaveLength(2);
+    expect(stepLine()).toBe(EFFORT_LINE("medium"));
+    expect(send(g, { baseline: "medium" }).effort).toBeUndefined();
+    results(dispatch(g));
+    expect(stepLine()).toBeNull();
+    endTurn({});
+
+    // and a new turn clears it too
+    const k = harness({ settings: { routerTiming: "points" } });
+    userTurn(k);
+    await answer(k.decisions()[0], reply("low"));
+    send(k);
+    tu = dispatch(k);
+    await answer(k.decisions()[1], reply("xhigh"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    send(k);
+    endTurn({});
+    userTurn(k);
+    expect(send(k).effort).toBeUndefined(); // the turn-start decision is still out: the user's level
+    results(dispatch(k));
+    expect(stepLine()).toBeNull();
+    expect(send(k).effort).toBeUndefined();
+    endTurn({});
+  });
+
   test("drops a decision from an ended turn", async () => {
     const h = harness();
     // still in flight when the user interrupts
@@ -1291,6 +1406,7 @@ describe("spend and records", () => {
       // the decision kept the user's level with confidence, so it is the one in force
       kind: "edit",
       switched: false,
+      switchWhy: null,
       line: false,
       routerCostUsd: 0.0005,
       usage: { input: 1000, output: 200, cacheRead: 5000, cacheWrite: 300 },
@@ -1310,6 +1426,7 @@ describe("spend and records", () => {
       step: 1,
       level: "low",
       switched: true,
+      switchWhy: "decision",
       line: true,
       routerCostUsd: 0.0004,
       decision: { at: "step", level: "low", ready: true, costUsd: 0.0004 },

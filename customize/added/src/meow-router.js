@@ -47,9 +47,11 @@ export function capLevel(level, { baseline = null, caps = [], ceiling = null } =
 
 // `kind` is the kind of work of the decision behind the level in force: null from a rebase until
 // a confident decision sets it, a confident keep included, so a step at the user's level can
-// carry one. It moves with the level and never decides anything.
+// carry one. It moves with the level and never decides anything. `pending` is a confident raise
+// that landed inside the hold, { level (capped), decision }, waiting for the hold to end; null
+// when none waits.
 export function initialState() {
-  return { baseline: null, level: null, kind: null, holdLeft: 0, recent: [], failures: 0, paused: false, step: 0 };
+  return { baseline: null, level: null, kind: null, holdLeft: 0, pending: null, recent: [], failures: 0, paused: false, step: 0 };
 }
 
 const changed = (from, to, why) => (from === to ? null : { from, to, why });
@@ -59,7 +61,7 @@ const changed = (from, to, why) => (from === to ? null : { from, to, why });
 function rebase(state, { baseline, ceiling }, why, extra) {
   const level = capLevel(baseline ?? null, { baseline, ceiling });
   return {
-    state: { ...state, ...extra, baseline: baseline ?? null, level, kind: null, holdLeft: 0 },
+    state: { ...state, ...extra, baseline: baseline ?? null, level, kind: null, holdLeft: 0, pending: null },
     change: changed(state.level, level, why),
   };
 }
@@ -67,7 +69,17 @@ function rebase(state, { baseline, ceiling }, why, extra) {
 // Folds one event into the state and says whether the level in force changed. Never mutates
 // `state`. Hysteresis: a decision switches only at or above the confidence threshold, and after
 // a switch the level holds for `holdSteps` steps, except that a step whose tool results failed
-// may raise it at once.
+// may raise it at once. A confident raise that lands inside the hold waits in `pending` and
+// applies at the first line point after the hold ends (`why: "held-raise"`), so a raise is never
+// lost to the hold while points timing asks again only steps later; a lower inside the hold is
+// dropped, since too low is the costlier error. A newer confident decision replaces the waiting
+// raise (a raise waits in its place; a keep, a lower or a switch clears it), and a rebase, a
+// reset or a pause clears it.
+//
+// Events: `turn_start` and `baseline` rebase; `step` counts a line point and the hold down;
+// `decision` folds in a router answer; `line` closes a line point, after any decision back by
+// then, and applies a waiting raise once the hold is over; `failure` counts a failed router
+// call; `reset` starts over.
 export function reduce(state, event, t = THRESHOLDS) {
   switch (event?.type) {
     case "turn_start":
@@ -76,9 +88,20 @@ export function reduce(state, event, t = THRESHOLDS) {
       return rebase(state, event, "baseline", {});
     case "step":
       return { state: { ...state, step: state.step + 1, holdLeft: Math.max(0, state.holdLeft - 1) }, change: null };
+    case "line": {
+      const held = state.pending;
+      if (!held || state.paused || state.holdLeft > 0) return { state, change: null };
+      if (rank(held.level) <= rank(state.level)) return { state: { ...state, pending: null }, change: null };
+      const kind = typeof held.decision?.kind === "string" ? held.decision.kind : null;
+      return {
+        state: { ...state, level: held.level, kind, holdLeft: t.holdSteps, pending: null },
+        change: { from: state.level, to: held.level, why: "held-raise" },
+      };
+    }
     case "failure": {
       const failures = state.failures + 1;
-      return { state: { ...state, failures, paused: state.paused || failures >= t.pauseAfterFailures }, change: null };
+      const paused = state.paused || failures >= t.pauseAfterFailures;
+      return { state: { ...state, failures, paused, pending: paused ? null : state.pending ?? null }, change: null };
     }
     case "reset":
       return { state: initialState(), change: null };
@@ -91,13 +114,16 @@ export function reduce(state, event, t = THRESHOLDS) {
       const to = capLevel(decision.level, { baseline: state.baseline, caps: event.caps, ceiling: event.ceiling });
       const confident = typeof decision.confidence === "number" && decision.confidence >= t.confidence;
       if (!confident) return { state: next, change: null };
+      // from here the decision is newer than any raise waiting for the hold to end
+      const fresh = { ...next, pending: null };
       // a confident decision for the level in force is behind it from now on
       const kind = typeof decision.kind === "string" ? decision.kind : null;
-      if (to === state.level) return { state: { ...next, kind }, change: null };
-      const failureRaise = !!event.failedStep && rank(to) > rank(state.level);
-      if (state.holdLeft > 0 && !failureRaise) return { state: next, change: null };
+      if (to === state.level) return { state: { ...fresh, kind }, change: null };
+      const raise = rank(to) > rank(state.level);
+      const failureRaise = !!event.failedStep && raise;
+      if (state.holdLeft > 0 && !failureRaise) return { state: raise ? { ...fresh, pending: { level: to, decision } } : fresh, change: null };
       return {
-        state: { ...next, level: to, kind, holdLeft: t.holdSteps },
+        state: { ...fresh, level: to, kind, holdLeft: t.holdSteps },
         change: { from: state.level, to, why: state.holdLeft > 0 ? "failure-raise" : "decision" },
       };
     }

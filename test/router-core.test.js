@@ -118,6 +118,87 @@ describe("meow-router", () => {
     expect(run(s2, { type: "step" }, { type: "step" }).holdLeft).toBe(0);
   });
 
+  test("a confident raise inside the hold waits and applies at the line where the hold ends", () => {
+    const d = (level, kind, confidence = 0.9) => ({ type: "decision", decision: { level, confidence, kind, reason: kind }, failedStep: false, caps: [] });
+    const step = { type: "step" };
+    const line = { type: "line" };
+    const s0 = run(start("xhigh"), d("low", "read"));
+    expect(s0).toMatchObject({ level: "low", holdLeft: 2, pending: null });
+
+    // one step into the hold: the raise is kept, not applied, and the kind in force stays
+    const kept = reduce(run(s0, step), d("high", "debug"));
+    expect(kept.change).toBe(null);
+    expect(kept.state).toMatchObject({ level: "low", kind: "read", holdLeft: 1 });
+    expect(kept.state.pending).toEqual({ level: "high", decision: { level: "high", confidence: 0.9, kind: "debug", reason: "debug" } });
+    // the line point inside the hold leaves it waiting
+    expect(reduce(kept.state, line)).toEqual({ state: kept.state, change: null });
+
+    // the hold ends at the next line point, and the raise applies there with a hold of its own
+    const ended = run(kept.state, step);
+    expect(ended).toMatchObject({ level: "low", holdLeft: 0 });
+    const applied = reduce(ended, line);
+    expect(applied.change).toEqual({ from: "low", to: "high", why: "held-raise" });
+    expect(applied.state).toMatchObject({ level: "high", kind: "debug", holdLeft: 2, pending: null });
+    // applied once only
+    expect(reduce(applied.state, line).change).toBe(null);
+
+    // a capped raise waits at the capped level (the model's ceiling, here)
+    const capped = reduce(run(s0, step), { ...d("xhigh", "debug"), ceiling: "medium" });
+    expect(capped.state.pending.level).toBe("medium");
+    expect(reduce(run(capped.state, step), line).change).toEqual({ from: "low", to: "medium", why: "held-raise" });
+  });
+
+  test("a newer confident decision replaces a held raise; a lower inside the hold stays dropped", () => {
+    const d = (level, confidence = 0.9, failedStep = false) => ({ type: "decision", decision: { level, confidence, kind: "edit", reason: "r" }, failedStep, caps: [] });
+    const step = { type: "step" };
+    const line = { type: "line" };
+    const inHold = run(start("high"), d("medium"), step);
+    expect(inHold.holdLeft).toBe(1);
+
+    // a lower inside the hold is dropped and never waits
+    expect(reduce(inHold, d("low")).state).toMatchObject({ level: "medium", pending: null });
+
+    const raised = run(inHold, d("xhigh"));
+    expect(raised.pending.level).toBe("xhigh");
+    // a newer raise replaces it
+    expect(run(raised, d("high")).pending.level).toBe("high");
+    // a newer confident keep or lower clears it: the router no longer wants the raise
+    expect(run(raised, d("medium")).pending).toBe(null);
+    expect(run(raised, d("low")).pending).toBe(null);
+    expect(reduce(run(raised, d("low"), step), line).change).toBe(null);
+    // an unsure decision, or one for no routable level, leaves it
+    expect(run(raised, d("low", 0.5)).pending.level).toBe("xhigh");
+    expect(run(raised, d("max")).pending.level).toBe("xhigh");
+
+    // a decision back at the line where the hold ends is newer than the held raise, and wins
+    const atEnd = run(raised, step);
+    const fresh = reduce(atEnd, d("high"));
+    expect(fresh.change).toEqual({ from: "medium", to: "high", why: "decision" });
+    expect(fresh.state.pending).toBe(null);
+    expect(reduce(fresh.state, line).change).toBe(null);
+    const keep = run(atEnd, d("medium"));
+    expect(keep).toMatchObject({ level: "medium", pending: null });
+    expect(reduce(keep, line).change).toBe(null);
+
+    // a failed step's raise applies at once and clears it
+    const failed = reduce(raised, d("high", 0.9, true));
+    expect(failed.change).toEqual({ from: "medium", to: "high", why: "failure-raise" });
+    expect(failed.state.pending).toBe(null);
+  });
+
+  test("a rebase, a reset or a pause clears a held raise", () => {
+    const raised = run(start("high"), decide("medium"), { type: "step" }, decide("xhigh"));
+    expect(raised.pending.level).toBe("xhigh");
+    expect(reduce(raised, { type: "turn_start", baseline: "high", caps: [], ceiling: null }).state.pending).toBe(null);
+    expect(reduce(raised, { type: "baseline", baseline: "low", caps: [], ceiling: null }).state.pending).toBe(null);
+    expect(reduce(raised, { type: "reset" }).state.pending).toBe(null);
+    const paused = run(raised, { type: "failure" }, { type: "failure" }, { type: "failure" });
+    expect(paused).toMatchObject({ paused: true, pending: null });
+    expect(reduce(run(paused, { type: "step" }), { type: "line" }).change).toBe(null);
+    // failures short of the pause keep it
+    expect(run(raised, { type: "failure" }).pending.level).toBe("xhigh");
+  });
+
   test("three failures pause; a decision resets the count", () => {
     const s0 = start("xhigh");
     const two = run(s0, { type: "failure" }, { type: "failure" });
@@ -179,10 +260,17 @@ describe("meow-router", () => {
   test("reduce never mutates its input", () => {
     const s = Object.freeze({ ...start("xhigh"), recent: Object.freeze([]) });
     const snapshot = structuredClone(s);
-    for (const e of [decide("low"), { type: "step" }, { type: "failure" }, { type: "baseline", baseline: "low", caps: [] }, { type: "turn_start", baseline: "high", caps: [] }, { type: "reset" }]) {
+    for (const e of [decide("low"), { type: "step" }, { type: "line" }, { type: "failure" }, { type: "baseline", baseline: "low", caps: [] }, { type: "turn_start", baseline: "high", caps: [] }, { type: "reset" }]) {
       reduce(s, e);
     }
     expect(s).toEqual(snapshot);
+    // nor a state with a raise waiting
+    const held = run(start("high"), decide("medium"), { type: "step" }, decide("xhigh"), { type: "step" });
+    const frozen = Object.freeze({ ...held, pending: Object.freeze(held.pending), recent: Object.freeze(held.recent) });
+    const before = structuredClone(frozen);
+    reduce(frozen, { type: "line" });
+    reduce(frozen, decide("low"));
+    expect(frozen).toEqual(before);
   });
 
   test("keeps the kind of the decision behind the level in force", () => {

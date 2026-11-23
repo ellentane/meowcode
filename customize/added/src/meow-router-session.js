@@ -135,7 +135,7 @@ function freshState() {
     routedTurn: false, // the router has set this turn's level itself (a routed first request, a line)
     committedByRouter: false, // `committed` is a level the router chose, not the user's level
     fresh: true, // the next request carries new input (a turn's start, a reset), so its level counts
-    next: null, // what the last line point decided for the next step: { turn, switched, line }
+    next: null, // what the last line point decided for the next step: { turn, switched, switchWhy, line }
     previous: null, // the last turn, kept in memory for the next turn's classification
     credentials: undefined, // the main session's latest credentials, for the side queries
     lastCeiling: null, // the last request's { model, ceiling }
@@ -841,6 +841,7 @@ function openStep(turn) {
     wouldHave: null,
     kind: null,
     switched: facts ? facts.switched : false,
+    switchWhy: facts ? facts.switchWhy : null,
     line: facts ? facts.line : false,
     lineFacts: facts && facts.line ? facts : null, // the line this request follows, until it ran at the line's level
     usage: null,
@@ -946,6 +947,7 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
       }
     }
     step.switched = change !== null;
+    step.switchWhy = change ? change.why : null;
   }
 
   const routing = step.active && s.routerMode === "on";
@@ -1004,6 +1006,7 @@ function lineNotApplied(step, facts) {
   const level = step.level;
   step.line = false;
   step.switched = false;
+  step.switchWhy = null;
   rt.committed = level;
   rt.committedByRouter = level === facts.before.committed ? facts.before.byRouter : isLevel(step.baseline) && level !== step.baseline;
   if (facts.row) {
@@ -1192,10 +1195,10 @@ function lineFor() {
   turn.lastLine = step.index;
   const active = stepActive(step, s);
   let change = null;
-  let applied = null;
+  let behind = null; // the decision behind `change`
   // only a decision made in this turn applies; a reset or the turn's end clears the rest too
   if (active && rt.ready && rt.ready.call.turn === turn) {
-    applied = rt.ready;
+    const applied = rt.ready;
     const r = reduce(rt.policy, {
       type: "decision",
       decision: applied.decision,
@@ -1205,9 +1208,21 @@ function lineFor() {
     });
     rt.policy = r.state;
     change = r.change;
+    behind = applied.decision;
   }
   // a decision that couldn't apply here (stood down, held, paused) is dropped
   rt.ready = null;
+  // a raise that landed inside the hold applies at the first line point after it, unless the
+  // decision above was newer and replaced it; it moves the level here, so this line carries it
+  if (active) {
+    const held = rt.policy.pending;
+    const r = reduce(rt.policy, { type: "line" });
+    rt.policy = r.state;
+    if (r.change) {
+      change = r.change;
+      behind = held.decision;
+    }
+  }
   // The next request's level: the router's when it routes. When it steps aside (the mode
   // changed, it paused, the budget ran out) after setting this turn's level itself, the next
   // request goes at the user's level, and that takes a line too. A turn it never routed (shadow,
@@ -1228,12 +1243,15 @@ function lineFor() {
     text = EFFORT_LINE(target);
     switched = fromRouter || rt.committedByRouter;
     if (switched && s.routerMode === "on" && s.routerRows) {
-      row = { level: target, kind: change ? applied.decision.kind : null, reason: change ? applied.decision.reason : null };
+      row = { level: target, kind: change ? behind.kind : null, reason: change ? behind.reason : null };
       rt.changes.push(row);
     }
   }
+  // why the level changed, for the record: the reducer's reason, or none when the switch is the
+  // router stepping aside or a line that retries one that didn't take
+  const switchWhy = switched && change ? change.why : null;
   // the next request's facts, and what to re-sync to if the line doesn't take (see ran())
-  rt.next = { turn, switched, line: text !== null, level: text === null ? null : target, row, before };
+  rt.next = { turn, switched, switchWhy, line: text !== null, level: text === null ? null : target, row, before };
   closeStep(step);
   return text;
 }
@@ -1282,6 +1300,7 @@ function closeStep(step, last = false) {
     wouldHave: step.wouldHave,
     kind: step.kind,
     switched: step.switched,
+    switchWhy: step.switchWhy,
     line: step.line,
     routerCostUsd,
     usage: step.usage,

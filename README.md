@@ -203,7 +203,9 @@ the audits' (default 5), and `routerAuditModel`, `opus-medium` (the default), `o
 `sonnet-medium`.
 
 A level changes only when the router is at least 0.75 confident, and after a change it holds for
-2 steps unless a failed step calls for a raise. The defaults (`haiku-high`, points timing, 0.75)
+2 steps unless a failed step calls for a raise. A confident raise that comes during those 2 steps
+waits and applies when they end, unless a newer decision replaces it; a lower one is dropped. The
+defaults (`haiku-high`, points timing, 0.75)
 come from an offline replay of 400 recorded steps against a stronger model's labels
 ([docs/router/2026-11-23-replay.md](docs/router/2026-11-23-replay.md)). On the held-out half
 `haiku-high` agreed with the labels 11 points more often than running every step at your level,
