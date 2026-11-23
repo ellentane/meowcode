@@ -141,6 +141,16 @@ describe("router log", () => {
     // short words, hyphenated phrases and a 19-character run stay
     writeRecord({ type: "session", session: "s", event: "mode", mode: "on", reason: "a well-known follow-up fix abcdefghijklmnopqrs" });
     expect(readRouterLog().at(-1).reason).toBe("a well-known follow-up fix abcdefghijklmnopqrs");
+
+    // a long token straddling the 120-char cut is redacted whole before the cut, not cut short
+    // below the 20-character rule and kept
+    const token = "abcdefghijklmnopqrstuvwxyz0123";
+    const straddle = "a".repeat(10) + " " + "word ".repeat(18) + " ".repeat(4) + token + " tail";
+    expect(straddle.indexOf(token)).toBe(105);
+    const cut = stepRecord({ decision: { reason: straddle } }).decision.reason;
+    expect(cut.length).toBeLessThanOrEqual(120);
+    expect(cut).toContain("[redacted]");
+    expect(cut).not.toContain("abcdefghijklmno");
   });
 
   test("reads the self-routing log as its own period", () => {
@@ -200,7 +210,7 @@ describe("router log", () => {
     const full = stepRecord({
       time: "2026-11-23T10:00:00.000Z", session: "s1", turn: "t1", step: 2, model: "claude-opus-5-5", mode: "on",
       baseline: "high", caps: ["low", "medium", "high", "xhigh"], ceiling: "xhigh", level: "medium", why: "router", standDown: null,
-      decision: { at: "step", level: "medium", confidence: 0.84, kind: "read", reason: "x".repeat(300), routerModel: "claude-haiku-5-5", latencyMs: 640, ready: true, tokens: { input: 2800, output: 30, cacheRead: 1200, junk: 1 }, costUsd: 0.0004, extra: "dropped" },
+      decision: { at: "step", level: "medium", confidence: 0.84, kind: "read", reason: "word ".repeat(60), routerModel: "claude-haiku-5-5", latencyMs: 640, ready: true, tokens: { input: 2800, output: 30, cacheRead: 1200, junk: 1 }, costUsd: 0.0004, extra: "dropped" },
       wouldHave: null, switched: true, line: true, routerCostUsd: 0.0004,
       usage: { input: 10, output: 400, cacheRead: 90000, cacheWrite: 500 }, costUsd: 0.09, outputCostUsd: 0.02, ms: 8000, ttftMs: 1200, thinkingMs: 3000,
       requestId: "req_1", messageUuid: "uuid-1", tools: ["Read", "Grep"], outcome: "ok", audit: false,
@@ -221,9 +231,18 @@ describe("router log", () => {
     expect(Object.keys(emptyTurn).sort()).toEqual([...TURN_KEYS].sort());
     expect(emptyTurn).toMatchObject({ v: 1, type: "turn", levels: {}, wouldHave: {} });
     for (const k of TURN_KEYS) if (!["v", "type", "levels", "wouldHave"].includes(k)) expect(emptyTurn[k]).toBeNull();
-    const turn = turnRecord({ session: "s1", turn: "t1", human: true, start: "2026-11-23T10:00:00.000Z", end: "2026-11-23T10:02:00.000Z", steps: 5, levels: { high: 3, low: 2, bad: "x" }, wouldHave: { medium: 5 }, switches: 2, down: 1, up: 1, mainCostUsd: 0.4, routerCostUsd: 0.002, ms: 120000, interrupted: false, failedChecks: 1, redo: 0, other: "dropped" });
+    const turn = turnRecord({ session: "s1", turn: "t1", human: true, start: "2026-11-23T10:00:00.000Z", end: "2026-11-23T10:02:00.000Z", steps: 5, levels: { high: 3, low: 2, bad: "x" }, wouldHave: { medium: 5 }, switches: 2, down: true, up: false, mainCostUsd: 0.4, routerCostUsd: 0.002, ms: 120000, interrupted: false, failedChecks: 1, redo: 0, other: "dropped" });
     expect(Object.keys(turn).sort()).toEqual([...TURN_KEYS].sort());
     expect(turn).toMatchObject({ levels: { high: 3, low: 2 }, wouldHave: { medium: 5 }, human: true, steps: 5, interrupted: false, redo: 0 });
+    expect(turn).toMatchObject({ start: "2026-11-23T10:00:00.000Z", end: "2026-11-23T10:02:00.000Z", down: true, up: false });
+    // start and end are ISO times: epoch ms are converted and an unparseable string is unknown
+    const ms = Date.parse("2026-11-23T10:00:00.000Z");
+    expect(turnRecord({ start: ms, end: ms + 1500 })).toMatchObject({ start: "2026-11-23T10:00:00.000Z", end: "2026-11-23T10:00:01.500Z" });
+    expect(turnRecord({ start: "yesterday-ish", end: Infinity })).toMatchObject({ start: null, end: null });
+    // redo is a count; a flag is not one. down and up are flags; a count is not one.
+    expect(turnRecord({ redo: 2 }).redo).toBe(2);
+    expect(turnRecord({ redo: true }).redo).toBeNull();
+    expect(turnRecord({ down: 1, up: 0 })).toMatchObject({ down: null, up: null });
   });
 
   test("sums the month's router and audit spend", () => {

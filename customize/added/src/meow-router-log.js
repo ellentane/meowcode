@@ -168,7 +168,11 @@ const counts = (v) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
   return Object.fromEntries(Object.entries(v).filter(([, n]) => num(n) !== null));
 };
-const time = (v) => (typeof v === "string" && v ? v : typeof v === "number" && Number.isFinite(v) ? v : null);
+// a time as an ISO string: epoch ms are converted, and a string that doesn't parse is unknown
+const time = (v) => {
+  const t = typeof v === "number" ? v : typeof v === "string" && v ? Date.parse(v) : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+};
 const common = (type, f) => ({ v: 1, type, time: str(f.time), session: str(f.session) });
 
 const MODES = ["off", "shadow", "on"];
@@ -185,7 +189,8 @@ function decision(d) {
     level: str(d.level),
     confidence: num(d.confidence),
     kind: str(d.kind),
-    reason: typeof d.reason === "string" ? d.reason.slice(0, REASON_CHARS) : null,
+    // redacted before the cut, so a cut can't shorten a long token below the redaction rule
+    reason: typeof d.reason === "string" ? redact(d.reason).slice(0, REASON_CHARS) : null,
     routerModel: str(d.routerModel),
     latencyMs: num(d.latencyMs),
     ready: bool(d.ready),
@@ -233,7 +238,8 @@ export function stepRecord(f = {}) {
   };
 }
 
-// One per user turn. `redo` is a count or a flag, as the caller tracks it.
+// One per user turn. `start` and `end` are ISO times, `down` and `up` whether any request ran
+// below or above the baseline, and `redo` a count.
 export function turnRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {
@@ -246,14 +252,14 @@ export function turnRecord(f = {}) {
     levels: counts(f.levels),
     wouldHave: counts(f.wouldHave),
     switches: int(f.switches),
-    down: int(f.down),
-    up: int(f.up),
+    down: bool(f.down),
+    up: bool(f.up),
     mainCostUsd: num(f.mainCostUsd),
     routerCostUsd: num(f.routerCostUsd),
     ms: num(f.ms),
     interrupted: bool(f.interrupted),
     failedChecks: int(f.failedChecks),
-    redo: typeof f.redo === "boolean" ? f.redo : int(f.redo),
+    redo: int(f.redo),
   };
 }
 
