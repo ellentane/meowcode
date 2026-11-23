@@ -693,7 +693,7 @@ describe("deciding and applying", () => {
       expect.objectContaining({ event: "pause", mode: "on", reason: "api" }),
     ]);
 
-    // /clear and compaction keep it for the session, with no resume record
+    // a reset in the same session (compaction) keeps it, with no resume record
     onReset();
     onReset();
     expect(h.sessions().filter((s) => s.event === "resume")).toEqual([]);
@@ -703,7 +703,7 @@ describe("deciding and applying", () => {
     endTurn({});
     expect(h.steps().at(-1)).toMatchObject({ why: "stood-down", standDown: "paused" });
 
-    // another session lifts it
+    // another session lifts it; /clear lands here, since it gives the conversation a new id
     h.session = "5e551011-0000-4000-8000-0000000000bb";
     userTurn(h);
     expect(h.sessions().filter((s) => s.event === "resume")).toEqual([expect.objectContaining({ session: SESSION, reason: "reset" })]);

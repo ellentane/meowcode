@@ -223,11 +223,12 @@ to 1.5 seconds for its decision. A mid-turn change adds one short line to the to
 per-message effort after new input; the line is stored with the turn, so history stays
 append-only and the prompt cache holds. The router stands down where a request can't carry a
 per-message effort, where the model has no effort, before a session's first message, after three
-failed router calls in a row (for the rest of the session: `/clear` and compaction keep the pause)
-and once `routerBudget` is spent for the month (a UTC month, as the log's files are). Once a
-request on a model has stood down because it can't carry a per-message effort or any effort, or
-a hook's effort held a turn's first request, the turns after it ask the router nothing and don't
-wait until a request can be routed again; the first turn after such a change still asks once.
+failed router calls in a row (for the rest of the session: compaction keeps the pause, and
+`/clear` starts a new session, which lifts it) and once `routerBudget` is spent for the month (a
+UTC month, as the log's files are). Once a request on a model has stood down because it can't
+carry a per-message effort or any effort, or a hook's effort held a turn's first request, the
+turns after it make no routing call and don't wait (the classifier still reads each message)
+until a request can be routed again; the first turn after such a change still asks once.
 A router timeout (8 seconds), error or unreadable answer keeps the level in force; no router
 problem ever fails a request. The footer reads `◐ xhigh → ● medium (router)` while a routed level
 is in force, and the spinner says "with medium effort (router)".

@@ -730,8 +730,8 @@ function writeTurn(turn, lastStep) {
 // /clear, compaction and a session switch: anything in flight is aborted and the router returns
 // to its initial state. A turn that goes on after a compaction keeps its telemetry; its next
 // request carries new input (the summary), so the level it asks for counts from there. A pause
-// holds for the rest of the session: /clear and compaction keep it, and only a change of session
-// lifts it.
+// holds for the rest of the session: compaction keeps it, and only a change of session lifts it,
+// which includes /clear (it gives the conversation a new session id).
 export function onReset() {
   guard(() => {
     if (rt.headless) return;
