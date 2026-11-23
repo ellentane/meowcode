@@ -55,7 +55,7 @@ async function upstream() {
   const pe = await link(SRC, "agent/models/permission-effort-config.js", { getDefaultEffort: () => "high", getConfiguredMaxEffortLevel: () => null, getMaxEffortLevel: () => null });
   const eng = await link(SRC, "meowcode-engine.js", { resolveEffortLevel: pe.get("resolveEffortLevel"), normalizeEffortForModel: pe.get("normalizeEffortForModel") });
   const router = await import(path.join(SRC, "meow-router-session.js"));
-  const ui = await import(path.join(SRC, "meow-router-ui.js"));
+  const rows = await import(path.join(SRC, "meow-router-rows.js"));
   const own = await import(path.join(SRC, "meow-turn-effort.js"));
   // the query loop's blocks and logApiSuccess's usage block, as the tree holds them
   const loopText = fs.readFileSync(`${SRC}/agent/messaging/queued-prompt-host-hooks.js`, "utf8");
@@ -77,7 +77,7 @@ async function upstream() {
     pe,
     eng,
     router,
-    ui,
+    rows,
     own,
     lastMarkerOr: eng.get(top[1]),
     attach: eng.get("attachOutputConfig"),
@@ -159,7 +159,7 @@ async function loopStep(up, { main = true, replies = [], uses = [], results = []
     onToolResults: up.router.onToolResults,
     stepLine: up.router.stepLine,
     createUserMessage: up.createUserMessage,
-    takeRouterRows: up.ui.takeRouterRows,
+    takeRouterRows: up.rows.takeRouterRows,
   };
   const all = await runLoopBlock(up.loop.dispatch, scope);
   await between?.();

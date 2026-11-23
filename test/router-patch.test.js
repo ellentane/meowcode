@@ -70,7 +70,7 @@ function unpatchEngine(text) {
 
 // The query loop without this patch: its import and its three blocks taken out again.
 function unpatchLoop(text) {
-  let out = text.replace('import { onToolCallsDispatched, onToolResults, stepLine } from "../../meow-router-session.js";\n', "").replace('import { takeRouterRows } from "../../meow-router-ui.js";\n', "");
+  let out = text.replace('import { onToolCallsDispatched, onToolResults, stepLine } from "../../meow-router-session.js";\n', "").replace('import { takeRouterRows } from "../../meow-router-rows.js";\n', "");
   // each block: its comment, then `if (<main thread>) {` to the brace at its own indentation
   const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\)[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \([^\n]*\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m;
   for (let k = 0; k < 3; k++) out = out.replace(block, "");
@@ -178,7 +178,7 @@ suite("patch 74: the request builder", () => {
     // the step's calls: once the response has streamed, just before the remaining results are
     // collected, which only a step with tool calls reaches (the no-tool path has returned); on
     // prepareQueryTurn's main-thread test, declared before the loop
-    const dispatch = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  try \\{\\n\\1    let meowReply = (\\w+)\\.filter\\([^\\n]*\\n\\1    onToolCallsDispatched\\(\\{\\n\\1      assistantText: [^\\n]*\\n\\1      toolUses: (\\w+),\\n(?:\\1      [^\\n]*\\n){2}\\1    \\}\\);\\n\\1  \\} catch \\{\\}\\n\\1  // meowcode: effort router \\(meow-router-ui\\.js\\)[^\\n]*\\n\\1  //[^\\n]*\\n\\1  yield\\* takeRouterRows\\(\\);\\n\\1\\}\\n\\1let \\w+ = \\w+\\.streamingToolExecutor\\.getRemainingResults\\(\\);\\n`).exec(fn);
+    const dispatch = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  try \\{\\n\\1    let meowReply = (\\w+)\\.filter\\([^\\n]*\\n\\1    onToolCallsDispatched\\(\\{\\n\\1      assistantText: [^\\n]*\\n\\1      toolUses: (\\w+),\\n(?:\\1      [^\\n]*\\n){2}\\1    \\}\\);\\n\\1  \\} catch \\{\\}\\n\\1  // meowcode: effort router \\(meow-router-rows\\.js\\)[^\\n]*\\n\\1  //[^\\n]*\\n\\1  yield\\* takeRouterRows\\(\\);\\n\\1\\}\\n\\1let \\w+ = \\w+\\.streamingToolExecutor\\.getRemainingResults\\(\\);\\n`).exec(fn);
     expect(dispatch).not.toBeNull();
     const isMain = dispatch[2];
     const declared = new RegExp(`\\n *let ${isMain} = (\\w+) && !\\w+\\.toolUseContext\\.agentId;\\n`).exec(fn);
@@ -192,7 +192,7 @@ suite("patch 74: the request builder", () => {
     // the line: after the end-turn message, just before the next request's checkpoint, yielded
     // and added to the same results the next request is built from
     const toolResults = results[3];
-    const line = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  yield \\2;\\n\\1  ${toolResults}\\.push\\(\\2\\);\\n\\1\\}\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain}\\) \\{\\n\\1  let meowLine;\\n\\1  try \\{\\n\\1    let meowText = stepLine\\(\\);\\n\\1    meowLine = meowText \\? createUserMessage\\(\\{\\n\\1      content: meowText,\\n\\1      isMeta: true,\\n\\1      turnCompanion: true,\\n\\1      now: (\\w+)\\.now,\\n\\1      uuidFn: \\3\\.uuid\\n\\1    \\}\\) : undefined;\\n\\1  \\} catch \\{\\}\\n\\1  if \\(meowLine\\) \\{\\n\\1    yield meowLine;\\n\\1    ${toolResults}\\.push\\(meowLine\\);\\n\\1  \\}\\n\\1  // meowcode: effort router \\(meow-router-ui\\.js\\)[^\\n]*\\n\\1  yield\\* takeRouterRows\\(\\);\\n\\1\\}\\n\\1markQueryCheckpoint\\("query_recursive_call"\\);\\n(?:[^\\n]*\\n){1,12}? *messages: \\[\\.\\.\\.\\w+, \\.\\.\\.${dispatch[3]}, \\.\\.\\.${toolResults}\\],\\n`).exec(fn);
+    const line = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  yield \\2;\\n\\1  ${toolResults}\\.push\\(\\2\\);\\n\\1\\}\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain}\\) \\{\\n\\1  let meowLine;\\n\\1  try \\{\\n\\1    let meowText = stepLine\\(\\);\\n\\1    meowLine = meowText \\? createUserMessage\\(\\{\\n\\1      content: meowText,\\n\\1      isMeta: true,\\n\\1      turnCompanion: true,\\n\\1      now: (\\w+)\\.now,\\n\\1      uuidFn: \\3\\.uuid\\n\\1    \\}\\) : undefined;\\n\\1  \\} catch \\{\\}\\n\\1  if \\(meowLine\\) \\{\\n\\1    yield meowLine;\\n\\1    ${toolResults}\\.push\\(meowLine\\);\\n\\1  \\}\\n\\1  // meowcode: effort router \\(meow-router-rows\\.js\\)[^\\n]*\\n\\1  yield\\* takeRouterRows\\(\\);\\n\\1\\}\\n\\1markQueryCheckpoint\\("query_recursive_call"\\);\\n(?:[^\\n]*\\n){1,12}? *messages: \\[\\.\\.\\.\\w+, \\.\\.\\.${dispatch[3]}, \\.\\.\\.${toolResults}\\],\\n`).exec(fn);
     expect(line).not.toBeNull();
     // the line's clock and uuids are the end-turn message's
     expect(new RegExp(`deps: ${line[3]},\\n *makeUserMessage: createUserMessage\\n`).test(fn.slice(results.index, line.index))).toBe(true);
@@ -201,7 +201,25 @@ suite("patch 74: the request builder", () => {
     expect(results.index).toBeLessThan(line.index);
     for (const name of ["onToolCallsDispatched(", "onToolResults(", "stepLine("]) expect(text.split(name).length).toBe(2);
     expect(text.split("yield* takeRouterRows();").length).toBe(3);
-    expect(text).toContain('import { takeRouterRows } from "../../meow-router-ui.js";\n');
+    // the loop module, which headless and SDK runs load, holds no renderer: its static imports
+    // reach neither meow-router-ui.js nor ink's screen renderer
+    const closure = new Set();
+    const walk = (rel) => {
+      if (closure.has(rel)) return;
+      closure.add(rel);
+      let t;
+      try {
+        t = read(rel);
+      } catch {
+        return;
+      }
+      for (const m of t.matchAll(/^(?:import|export)\s[^;]*?from\s+"(\.[^"]+)";?$/gm)) walk(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
+    };
+    walk(LOOP);
+    expect(closure.has("meow-router-rows.js")).toBe(true);
+    expect(closure.has("meow-router-ui.js")).toBe(false);
+    expect(closure.has("vendor/ink/screen-renderer.js")).toBe(false);
+    expect(text).toContain('import { takeRouterRows } from "../../meow-router-rows.js";\n');
 
     // the usage: in logApiSuccess, for its main-loop requests, just before the session totals
     const etext = engine();
@@ -501,7 +519,7 @@ suite("patch 74: the turn, the display and the reset", () => {
   });
 
   test("a change adds one display-only row unless rows are off", async () => {
-    const ui = await import(path.join(SRC, "meow-router-ui.js"));
+    const ui = await import(path.join(SRC, "meow-router-rows.js"));
     const code = loopCode(loop());
     const n = code.names;
     const read = { type: "tool_use", id: "t1", name: "Read", input: { file_path: "/a.js" } };

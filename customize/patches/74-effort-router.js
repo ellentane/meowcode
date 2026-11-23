@@ -44,7 +44,9 @@
 //     line: it runs after the messages are assembled, and nothing it adds is stored;
 //   - at the dispatch and after the line, each change of level the router applied (the turn's
 //     first request's, the line's, a re-sync) is yielded as a dim display-only row
-//     (meow-router-ui.js takeRouterRows: none unless the mode is on and routerRows is on). Rows are
+//     (meow-router-rows.js takeRouterRows: none unless the mode is on and routerRows is on; that
+//     module has no React or ink, so headless runs, which load the loop too, don't load the
+//     renderer). Rows are
 //     only yielded, never added to the step's results: system rows never reach the model. A
 //     turn-start change on a step without tools shows in the footer and the spinner only.
 // The turn controller (main-session.js, TurnController.run): the run declares its router turn
@@ -294,11 +296,11 @@ const LOOP_HINT = "agent/messaging/queued-prompt-host-hooks.js";
 const loopFile = (tree) => fileWith(tree, 'markQueryCheckpoint("query_recursive_call");', LOOP_HINT);
 const loopImports = (file) => [
   `import { onToolCallsDispatched, onToolResults, stepLine } from "${specifier(file, "meow-router-session.js")}";`,
-  `import { takeRouterRows } from "${specifier(file, "meow-router-ui.js")}";`,
+  `import { takeRouterRows } from "${specifier(file, "meow-router-rows.js")}";`,
 ];
 const LOOP_CALLS = ["onToolCallsDispatched", "onToolResults", "stepLine"];
 const LOOP_NAMES = [...LOOP_CALLS, "takeRouterRows", "createUserMessage"];
-const ROWS_NOTE = "// meowcode: effort router (meow-router-ui.js)";
+const ROWS_NOTE = "// meowcode: effort router (meow-router-rows.js)";
 // In prepareQueryTurn (the function around the next request's checkpoint), before its loop:
 // `let isMainQuery = querySource.startsWith("repl_main_thread") || querySource === "sdk";` and the
 // main-thread test, `let isMainThreadQuery = isMainQuery && !options.toolUseContext.agentId;`.
@@ -1328,6 +1330,7 @@ export default {
     for (const name of LOOP_NAMES) if (!moduleBound(ltext, name)) throw new AnchorMissing(`${lfile}: ${name} is not bound at module level where the effort router uses it`);
     const loop = loopCode(ltext, lfile);
     for (const name of LOOP_CALLS) if (callCount(ltext, name) !== 1) throw new AnchorMissing(`${lfile}: the query loop does not call ${name} exactly once`);
+    if (ltext.includes("meow-router-ui.js")) throw new AnchorMissing(`${lfile}: the query loop imports meow-router-ui.js, which loads React and ink into headless runs`);
     if (callCount(ltext, "takeRouterRows") !== 2) throw new AnchorMissing(`${lfile}: the query loop does not show the router's rows at the dispatch and the line, and only there`);
     await checkDispatch(loop.dispatch, loop.names, lfile);
     await checkResults(loop.results, loop.names, lfile);

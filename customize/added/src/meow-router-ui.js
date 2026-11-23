@@ -14,15 +14,13 @@
 // Nothing here throws into a render or a turn: every entry point is wrapped. Non-ASCII text is
 // written with \u escapes, here and in the comments (\u25d0 a half circle, \u2192 an arrow), as
 // the patched modules need.
-import { randomUUID } from "node:crypto";
 import { jsx } from "./vendor/react/jsx-runtime.js";
 import { useSyncExternalStore } from "./vendor/react/react.js";
 import { Box2 as Box, Ansi as Text } from "./vendor/ink/screen-renderer.js";
 import { resolveEffortLevel, normalizeEffortLevel, supportsEffort } from "./agent/models/permission-effort-config.js";
-import { routerLevel, subscribeRouterLevel, takeRouterChanges } from "./meow-router-session.js";
+import { routerLevel, subscribeRouterLevel } from "./meow-router-session.js";
 
 const ARROW = "\u2192";
-const DOT = "\u00b7";
 
 // ---- the footer and the spinner ------------------------------------------------------------------
 
@@ -54,33 +52,9 @@ export function routerSuffix(suffix, level) {
 
 // ---- the transcript -------------------------------------------------------------------------------
 
-const oneLine = (s) => (typeof s === "string" ? s.replace(/\s+/g, " ").trim() : "");
-
-// The display-only row for a change of level: `router \u2192 medium \u00b7 reading test output`.
-// A change with no reason (the router re-synced to the level a request ran at) reads
-// `router \u2192 medium`.
-export function routerChangeRow(level, kind, reason) {
-  const detail = oneLine(reason) || oneLine(kind);
-  return {
-    type: "system",
-    subtype: "meow_router",
-    level: "notice",
-    isMeta: false,
-    content: `router ${ARROW} ${level}${detail ? ` ${DOT} ${detail}` : ""}`,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-  };
-}
-
-// The rows for the changes the router applied since the last call (none unless the mode is on and
-// routerRows is on), for the query loop to yield. Never throws.
-export function takeRouterRows() {
-  try {
-    return takeRouterChanges().map((c) => routerChangeRow(c.level, c.kind, c.reason));
-  } catch {
-    return [];
-  }
-}
+// The rows themselves (routerChangeRow, takeRouterRows) live in meow-router-rows.js, which has no
+// React or ink, so the query loop that yields them doesn't load the renderer into headless runs.
+export { routerChangeRow, takeRouterRows } from "./meow-router-rows.js";
 
 // Draws a meow_router row, and self-routing's old meow_route rows, as one dim line.
 export function routerRow({ message, addMargin } = {}) {
