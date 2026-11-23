@@ -8,7 +8,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, ROUTE_GUIDE_TEXT, launchLine } = guide;
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine } = guide;
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -90,20 +90,6 @@ suite("subagent guide", () => {
     expect(MODEL_PARAM_TEXT).toEndWith("See Choosing a subagent.");
     expect(EFFORT_PARAM_TEXT).toStartWith("Choose by task, up to xhigh (max is not available).");
     expect(EFFORT_PARAM_TEXT).toEndWith("See Choosing a subagent.");
-  });
-
-  test("route guide is short and calm", () => {
-    expect(ROUTE_GUIDE_TEXT.split(/\s+/).filter(Boolean).length).toBeLessThan(250);
-    expect(ROUTE_GUIDE_TEXT).not.toMatch(/\bmax\b/i);
-    expect(ROUTE_GUIDE_TEXT).not.toMatch(/\b(CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS|MANDATORY|REQUIRED|ABSOLUTELY)\b/);
-    expect(ROUTE_GUIDE_TEXT).toContain("start of a turn");
-    expect(ROUTE_GUIDE_TEXT).toContain("one short sentence");
-  });
-
-  test("route guide points at routing down and says when a route is a no-op", () => {
-    expect(ROUTE_GUIDE_TEXT).toContain("Most of the gain is in routing down");
-    expect(ROUTE_GUIDE_TEXT).toContain("Routing to the level already in force changes nothing.");
-    expect(ROUTE_GUIDE_TEXT).toContain("tells you the level it runs at");
   });
 
   test("launch line", () => {

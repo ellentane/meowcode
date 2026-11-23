@@ -142,8 +142,10 @@ suite("patch 74: the request builder", () => {
   });
 
   test("the main pool has no Route tool and turns carry no note", () => {
-    // self-routing's patches are gone, and nothing in the tree imports or calls their module
+    // self-routing's patches and module are gone, and nothing in the tree imports or calls them
     for (const f of ["62-self-routing.js", "63-route-stats.js"]) expect(fs.existsSync(new URL(`../customize/patches/${f}`, import.meta.url))).toBe(false);
+    expect(fs.existsSync(new URL("../customize/added/src/meow-route.js", import.meta.url))).toBe(false);
+    expect(fs.existsSync(path.join(SRC, "meow-route.js"))).toBe(false);
     for (const rel of Object.values(FILES)) {
       const text = read(rel);
       expect(text.includes("meow-route.js")).toBe(false);

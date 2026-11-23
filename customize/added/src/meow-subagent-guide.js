@@ -283,19 +283,6 @@ the agent starts.`);
 // 60): scripts choose a model and effort per agent, for example a Haiku sweep and an Opus verifier.
 export const MODEL_EFFORT_GUIDE_TEXT = GUIDE_TEXT.slice(GUIDE_TEXT.indexOf("**Models.**"), GUIDE_TEXT.indexOf("**Writing the prompt.**")).trim();
 
-// The guide's effort material for choosing one's own effort (the Route tool's description): new
-// text, not a quote, so it states the routing rules and keeps the per-model effort lines.
-export const ROUTE_GUIDE_TEXT = `### Choosing your own effort
-
-Effort sets how deeply you think, how many tool calls you make and how much you write. Each turn that starts with the user's message tells you the level it runs at. Choose from the task in front of you at the start of a turn, and again when the work changes partway, for example a hard debugging step followed by cleanup. Don't route for every tool call. Routing to the level already in force changes nothing. The level holds until the user's next message, which returns you to their setting. Give \`reason\` as one short sentence.
-
-Most of the gain is in routing down: a lookup, a mechanical edit, a status check or a short answer rarely needs more than low or medium, even when the user's setting is high. Knowledge work levels off around medium; coding keeps improving with effort at a steeply rising cost. When a piece comes back weak, go up one level for that piece. Levels go up to \`xhigh\`.
-
-By the model you run on:
-- Haiku: low for one-shot lookups, medium for multistep or coding, high for strict instruction following, xhigh for its hardest reasoning.
-- Sonnet: medium for specified agentic work, high for longer or harder tasks, low for search and extraction loops, xhigh only for long tool-heavy autonomous runs.
-- Opus: medium by default, low for routine coding, high for work that must be right, xhigh only when the cost is clearly worth it.`;
-
 // "38k tokens": the briefing's size, to the nearest thousand (never shown as 0k)
 const kTokens = (n) => `${Math.max(1, Math.round(n / 1000))}k tokens`;
 // the clamp's notes, by what they are about

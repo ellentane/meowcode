@@ -31,8 +31,8 @@
 // again.
 //
 // Nothing here throws into a request: every entry point is wrapped, and a failure is a step at
-// the user's level that counts toward the router's pause. One main session per process, like
-// meow-route.js; a change of session id resets it.
+// the user's level that counts toward the router's pause. One main session per process; a change
+// of session id resets it.
 import { THRESHOLDS, initialState, rank, reduce, shouldAsk, toolCategory } from "./meow-router.js";
 import { buildDigest, describeToolResult, messageText } from "./meow-router-digest.js";
 import { ROUTER_MODELS, decide } from "./meow-router-client.js";
