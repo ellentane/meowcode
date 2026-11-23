@@ -152,8 +152,8 @@ function patchEngine(tree) {
     const perMessageBeta = beta[2];
     const block = `${i}${MARK_REQ} (meow-turn-effort.js): it goes in the per-message marker (upstream copies the
 ${i}// last marker's level top-level as well); without per-message effort it goes top-level only.
-${i}// The helpers resolve another turn effort the way this request resolves its own (patch 62 uses
-${i}// them for the main session's routed level): hook effort and CLAUDE_CODE_EFFORT_LEVEL rank above
+${i}// The helpers resolve another turn effort the way this request resolves its own (patch 74 uses
+${i}// them for the effort router's level): hook effort and CLAUDE_CODE_EFFORT_LEVEL rank above
 ${i}// a turn effort, and the model's ceiling caps it.
 ${i}let meowCeiling = () => ${ceiling};
 ${i}let meowResolveOwn = (meowTurnEffort) => ${cap}(${wrap}(() => resolveEffortLevel(${model}, ${options}.effortValue, {
@@ -188,8 +188,8 @@ ${i}}
 // ---- the request's effort, run -----------------------------------------------------------------
 // The request builder's effort code as a customized tree has it: from the request's effort
 // resolution (its carried effort first) through this patch's block, with whatever later patches
-// insert before it (patch 62's routed level). The assert below runs it with stand-ins for upstream's
-// effort functions, test/route-wire.test.js with the tree's own, so both check what the code does
+// insert before it (patch 74's router level). The assert below runs it with stand-ins for upstream's
+// effort functions, test/router-wire.test.js with the tree's own, so both check what the code does
 // with the request's locals rather than how it reads. `names` are the locals it was found with.
 export function effortSlice(text, file = "meowcode-engine.js") {
   const at = text.indexOf(MARK_REQ);
