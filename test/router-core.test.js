@@ -25,7 +25,7 @@ describe("meow-router", () => {
     expect(LEVELS).toEqual(["low", "medium", "high", "xhigh"]);
     expect(KINDS).toEqual(["read", "run", "edit", "debug", "design", "answer", "other"]);
     expect(THRESHOLDS).toEqual({
-      confidence: 0.7,
+      confidence: 0.75,
       holdSteps: 2,
       turnStartWaitMs: 1500,
       decisionTimeoutMs: 8000,
@@ -76,8 +76,8 @@ describe("meow-router", () => {
 
   test("switches only above the confidence threshold", () => {
     const s0 = reduce(initialState(), { type: "turn_start", baseline: "xhigh", caps: [], ceiling: null }).state;
-    expect(reduce(s0, { type: "decision", decision: { level: "low", confidence: 0.69, kind: "read", reason: "r" }, failedStep: false, caps: [] }).change).toBe(null);
-    expect(reduce(s0, { type: "decision", decision: { level: "low", confidence: 0.7, kind: "read", reason: "r" }, failedStep: false, caps: [] }).state.level).toBe("low");
+    expect(reduce(s0, { type: "decision", decision: { level: "low", confidence: 0.74, kind: "read", reason: "r" }, failedStep: false, caps: [] }).change).toBe(null);
+    expect(reduce(s0, { type: "decision", decision: { level: "low", confidence: 0.75, kind: "read", reason: "r" }, failedStep: false, caps: [] }).state.level).toBe("low");
   });
 
   test("a decision for the level in force, or one capped to it, changes nothing", () => {

@@ -10,7 +10,7 @@ export const KINDS = ["read", "run", "edit", "debug", "design", "answer", "other
 
 // one table, so the evaluation can tune every threshold in one place
 export const THRESHOLDS = {
-  confidence: 0.7,
+  confidence: 0.75,
   holdSteps: 2,
   turnStartWaitMs: 1500,
   decisionTimeoutMs: 8000,

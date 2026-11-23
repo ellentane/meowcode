@@ -167,10 +167,10 @@ describe("meow-router-client", () => {
     expect(c.schema).toBe(DECISION_SCHEMA);
     expect(c.signal).toBeInstanceOf(AbortSignal);
 
-    // an unknown choice falls back to the default, haiku at medium
+    // an unknown choice falls back to the default, haiku at low
     const second = stub(ok(JSON.stringify(answer)));
     await decide({ digest: "d", choice: "gpt-9", query: second.query });
-    expect(second.calls[0]).toMatchObject({ model: "haiku", effort: "medium" });
+    expect(second.calls[0]).toMatchObject({ model: "haiku", effort: "low" });
   });
 
   test("the default timeout is the threshold table's", () => {

@@ -10,7 +10,7 @@ const { normalizeSubagentSettings } = present ? await import(`${SRC}/meow-subage
 
 const DEFAULTS = {
   maxModel: null, maxEffort: null, promptCheck: "on",
-  routerMode: "off", routerModel: "haiku-medium", routerTiming: "step", routerRows: true,
+  routerMode: "off", routerModel: "haiku-low", routerTiming: "points", routerRows: true,
   routerBudget: 20, routerAuditBudget: 5, routerAuditModel: "opus-medium",
 };
 
@@ -37,8 +37,8 @@ suite("subagent settings", () => {
   test("router defaults", () => {
     const s = normalizeSubagentSettings({});
     expect(s.routerMode).toBe("off");
-    expect(s.routerModel).toBe("haiku-medium");
-    expect(s.routerTiming).toBe("step");
+    expect(s.routerModel).toBe("haiku-low");
+    expect(s.routerTiming).toBe("points");
     expect(s.routerRows).toBe(true);
     expect(s.routerBudget).toBe(20);
     expect(s.routerAuditBudget).toBe(5);

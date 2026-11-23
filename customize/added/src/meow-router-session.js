@@ -62,7 +62,7 @@ const AUDIT_COST_SAMPLES = 3;
 const MIN_STEPS_PER_MONTH = 5000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOOKBACK_MS = 30 * DAY_MS;
-const DEFAULT_ROUTER_MODEL = "haiku-medium";
+const DEFAULT_ROUTER_MODEL = "haiku-low";
 const MODES = ["off", "shadow", "on"];
 
 const isString = (v) => typeof v === "string" && v !== "";
@@ -105,7 +105,7 @@ function readSettings() {
   return {
     routerMode: MODES.includes(s.routerMode) ? s.routerMode : "off",
     routerModel: Object.hasOwn(ROUTER_MODELS, String(s.routerModel)) ? s.routerModel : DEFAULT_ROUTER_MODEL,
-    routerTiming: s.routerTiming === "points" ? "points" : "step",
+    routerTiming: s.routerTiming === "step" ? "step" : "points",
     routerRows: s.routerRows !== false,
     routerBudget: budget(s.routerBudget, 20),
     routerAuditBudget: budget(s.routerAuditBudget, 5),
