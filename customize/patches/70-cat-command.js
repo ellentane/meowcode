@@ -5,8 +5,9 @@
 import { functionContaining, specifier, ensureImport, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const NEEDLE = 'getCommandsForGroup("fleetFork")';
-// patches 40, 63 and 67: /update, /route, /subagents
-const AFTER_RE = /^updateCommand, routeCommand, subagentsCommand, /;
+// patches 40, 74 and 67: /update, /route (once patch 74, applied later, has added it),
+// /subagents
+const AFTER_RE = /^updateCommand, (?:routeCommand, )?subagentsCommand, /;
 const DEF = (file) => `var catCommand = {
   type: "local",
   name: "cat",
@@ -38,7 +39,7 @@ export default {
     let text = tree.read(fn.file);
     if (!text.includes("var catCommand = {")) {
       const { l, s, inList, inSet } = locate(text, fn);
-      if (!inList || !inSet) throw new AnchorMissing("/update, /route and /subagents (patches 40, 63, 67) do not open the command list and the interactive set");
+      if (!inList || !inSet) throw new AnchorMissing("/update and /subagents (patches 40, 67) do not open the command list and the interactive set");
       const set = s + inSet[0].length, list = l + inList[0].length;
       text = text.slice(0, set) + "catCommand, " + text.slice(set);
       text = text.slice(0, list) + "catCommand, " + text.slice(list);

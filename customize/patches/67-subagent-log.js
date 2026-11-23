@@ -29,8 +29,9 @@
 //     `agentContext`): recordSubagentRequest adds them to the logged agent the request ran for
 //     (agentContext.agentId), which is where an outcome's cost comes from; upstream keeps no cost
 //     per agent, so a launch whose requests credited none has none;
-//   - /subagents: registered the way patch 63 registers /route, in the built-in command list and
-//     the interactive-commands set, after /route.
+//   - /subagents: registered the way patch 40 registers /update, in the built-in command list and
+//     the interactive-commands set, after /update, /route (where patch 74, applied later, has put
+//     it there).
 // Logging never throws into a launch, a request or a task. Every upstream local the inserted code
 // uses is captured from the function it goes into; the fork's own locals are checked to be
 // declared at launchAgent's top level before the spawn is announced.
@@ -192,8 +193,8 @@ function patchEngine(tree) {
 
 // ---- /subagents ---------------------------------------------------------------------------------
 const NEEDLE = 'getCommandsForGroup("fleetFork")';
-// patch 40's /update first, patch 63's /route after it
-const AFTER_RE = /^updateCommand, routeCommand, /;
+// patch 40's /update first, patch 74's /route after it once applied
+const AFTER_RE = /^updateCommand, (?:routeCommand, )?/;
 const DEF = (file) => `var subagentsCommand = {
   type: "local",
   name: "subagents",
@@ -218,7 +219,7 @@ async function patchCommand(tree) {
   let text = tree.read(fn.file);
   if (!text.includes("var subagentsCommand = {")) {
     const { l, s, inList, inSet } = locate(text, fn);
-    if (!inList || !inSet) throw new AnchorMissing("/update and /route (patches 40, 63) do not open the command list and the interactive set");
+    if (!inList || !inSet) throw new AnchorMissing("/update (patch 40) does not open the command list and the interactive set");
     const set = s + inSet[0].length, list = l + inList[0].length;
     text = text.slice(0, set) + "subagentsCommand, " + text.slice(set);
     text = text.slice(0, list) + "subagentsCommand, " + text.slice(list);

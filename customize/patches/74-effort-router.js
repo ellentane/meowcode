@@ -23,8 +23,7 @@
 // Where upstream logs a request's success (engine, logApiSuccess), a main-loop request (its own
 // test, the same foreground main-session test the request builder routes by) hands recordUsage its
 // usage as the API reports it, its cost, request id, duration and time to first token. That goes
-// just before the session totals take the usage (`recordApiUsageTotals(usage, isMainLoopQuery);`):
-// patch 63's assert wants its own main-loop block to follow that line directly.
+// just before the session totals take the usage (`recordApiUsageTotals(usage, isMainLoopQuery);`).
 // The query loop (the `message()` generator inside prepareQueryTurn), for the main thread only
 // (its own test: a main query source and no agent id; a subagent's loop never reaches the router):
 //   - once the response has streamed, where the step's remaining tool results are collected, the
@@ -42,11 +41,43 @@
 //     tool-result-only turn takes no new per-message marker, the line makes it one that does.
 //     That is upstream's own pattern for the end-turn message it adds just before, whose deps
 //     (the session's clock and uuids) the line takes too. The request builder can't add the
-//     line: it runs after the messages are assembled, and nothing it adds is stored.
+//     line: it runs after the messages are assembled, and nothing it adds is stored;
+//   - at the dispatch and after the line, each change of level the router applied (the turn's
+//     first request's, the line's, a re-sync) is yielded as a dim display-only row
+//     (meow-router-ui.js takeRouterRows: none unless the mode is on and routerRows is on). Rows are
+//     only yielded, never added to the step's results: system rows never reach the model. A
+//     turn-start change on a step without tools shows in the footer and the spinner only.
+// The turn controller (main-session.js, TurnController.run), after the turn is admitted (past the
+// concurrency guard) and before its model override: every main turn of an interactive session
+// (upstream's isNonInteractive test; a headless or SDK run never starts one, so its requests never
+// wait) configures the router and starts its turn (onUserTurn) with the turn's new messages,
+// whether the user's own message is one (upstream's isHumanUserMessage), the level its requests
+// will run at before routing (meow-router-ui.js turnLevel: upstream's resolution of the turn's
+// effort over the session's) and its model. Where the turn is marked done, the router's turn ends
+// (endTurn) with whether it was interrupted and the last reply in the transcript's snapshot.
+// The display (meow-router-ui.js), at the anchors self-routing used:
+//   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while the main
+//     session's last request ran at a level the router set, the notice reads `◉ xhigh →
+//     ◐ medium (router)` (meow-router-ui.js writes it with \u escapes). Upstream builds the label twice, plain and with its
+//     waits-for-the-next-message flag, and shows the second; the router's level is folded into
+//     both before the notice's memo guard, which compares that text, so a change and its end each
+//     show the notice anew, for upstream's 10 seconds as an /effort change does;
+//   - the spinner (thinking-spinner.js): the main agent's spinner (upstream's own test) says ` with
+//     medium effort (router)`, in place of the turn's and the sent effort. The level comes from a
+//     store hook called on every render; the component is not memoised;
+//   - the transcript (the system-message component, before its memo cache): rows of subtype
+//     meow_router, and self-routing's old meow_route rows, are drawn dim, so a session resumed from
+//     that period still shows them.
+// The reset (upstream's cleanup after a compaction, which /clear runs too): for the main session
+// it returns the router to its initial state (onReset).
+// /route (meow-router-stats.js, commands/route-command.js) is registered the way patch 40
+// registers /update, right after it in the command list and the interactive set, never hidden.
+// Patches 65, 67 and 70, applied earlier, take /route as optional after /update.
 // Every local the inserted code uses is captured from its own function's text; module-level names
 // are checked to be bound at module level. The assert runs the effort code (patch 54's slice) with
-// a stand-in router, and the wait, the usage and the loop's blocks with stand-ins, so it checks
-// what the code does.
+// a stand-in router, and the wait, the usage, the loop's blocks, the turn's start and end, the
+// footer's labels, the spinner's suffix and the reset with stand-ins, so it checks what the code
+// does.
 import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 import { effortSlice, runEffortSlice, standIns } from "./54-fork-effort.js";
 
@@ -257,9 +288,13 @@ export function usageCode(text, file = "meowcode-engine.js") {
 // ---- the query loop ------------------------------------------------------------------------------
 const LOOP_HINT = "agent/messaging/queued-prompt-host-hooks.js";
 const loopFile = (tree) => fileWith(tree, 'markQueryCheckpoint("query_recursive_call");', LOOP_HINT);
-const loopImport = (file) => `import { onToolCallsDispatched, onToolResults, stepLine } from "${specifier(file, "meow-router-session.js")}";`;
+const loopImports = (file) => [
+  `import { onToolCallsDispatched, onToolResults, stepLine } from "${specifier(file, "meow-router-session.js")}";`,
+  `import { takeRouterRows } from "${specifier(file, "meow-router-ui.js")}";`,
+];
 const LOOP_CALLS = ["onToolCallsDispatched", "onToolResults", "stepLine"];
-const LOOP_NAMES = [...LOOP_CALLS, "createUserMessage"];
+const LOOP_NAMES = [...LOOP_CALLS, "takeRouterRows", "createUserMessage"];
+const ROWS_NOTE = "// meowcode: effort router (meow-router-ui.js)";
 // In prepareQueryTurn (the function around the next request's checkpoint), before its loop:
 // `let isMainQuery = querySource.startsWith("repl_main_thread") || querySource === "sdk";` and the
 // main-thread test, `let isMainThreadQuery = isMainQuery && !options.toolUseContext.agentId;`.
@@ -303,6 +338,9 @@ ${i}      messageUuid: meowReply[0]?.uuid,
 ${i}      thinkingMs: meowReply.reduce((meowMs, meowMessage) => typeof meowMessage.thinkingDurationMs === "number" ? (meowMs ?? 0) + meowMessage.thinkingDurationMs : meowMs, undefined)
 ${i}    });
 ${i}  } catch {}
+${i}  ${ROWS_NOTE}: the turn's first level, or a re-sync, as display-only rows:
+${i}  // yielded for the transcript, never added to the step's results, so they never reach the model
+${i}  yield* takeRouterRows();
 ${i}}
 `;
 const resultsBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the step's tool results, joined to its calls by
@@ -340,6 +378,8 @@ ${i}  if (meowLine) {
 ${i}    yield meowLine;
 ${i}    ${n.toolResults}.push(meowLine);
 ${i}  }
+${i}  ${ROWS_NOTE}: the line's change as a display-only row, yielded only, as at the dispatch
+${i}  yield* takeRouterRows();
 ${i}}
 `;
 
@@ -428,7 +468,7 @@ function patchLoop(tree) {
     out = out.slice(0, at.dispatch.at) + dispatchBlock(at.dispatch.i, n) + out.slice(at.dispatch.at);
     tree.write(file, text.slice(0, at.a) + out + text.slice(at.b));
   }
-  ensureImport(tree, file, loopImport(file));
+  for (const s of loopImports(file)) ensureImport(tree, file, s);
 }
 
 // The loop's three blocks as the tree holds them at their anchors, with the names they read and
@@ -615,12 +655,12 @@ async function checkDispatch(code, n, file) {
     reply("e1", { type: "text", text: "API Error" }, { isApiErrorMessage: true, thinkingDurationMs: 99 }),
   ];
   const uses = [read, grep];
-  const run = async (main, messages, dispatched) => {
+  const run = async (main, messages, dispatched, rows = []) => {
     const calls = [];
     let yielded = [];
     let threw = null;
     try {
-      yielded = await runLoopBlock(code, { [n.isMainThread]: main, [n.assistantMessages]: messages, [n.toolUseBlocks]: uses, onToolCallsDispatched: (args) => (calls.push(args), dispatched?.()) });
+      yielded = await runLoopBlock(code, { [n.isMainThread]: main, [n.assistantMessages]: messages, [n.toolUseBlocks]: uses, onToolCallsDispatched: (args) => (calls.push(args), dispatched?.()), takeRouterRows: () => rows });
     } catch (e) {
       threw = e?.message ?? String(e);
     }
@@ -628,15 +668,22 @@ async function checkDispatch(code, n, file) {
   };
   const main = await run(true, response);
   const args = main.calls[0];
-  if (main.threw || main.calls.length !== 1 || Object.keys(args).sort().join() !== "assistantText,messageUuid,thinkingMs,toolUses") fail("a main step starts one decision, with assistantText, toolUses, messageUuid and thinkingMs", main);
+  if (main.threw || main.yielded.length || main.calls.length !== 1 || Object.keys(args).sort().join() !== "assistantText,messageUuid,thinkingMs,toolUses") fail("a main step starts one decision, with assistantText, toolUses, messageUuid and thinkingMs", main);
+  const row = { type: "system", subtype: "meow_router", content: "router row" };
+  const shown = await run(true, response, undefined, [row]);
+  if (shown.yielded.length !== 1 || shown.yielded[0] !== row || shown.calls.length !== 1) fail("the router's rows are yielded once each", shown.yielded);
+  const after = await run(true, response, () => {
+    throw new Error("x");
+  }, [row]);
+  if (after.threw || after.yielded[0] !== row) fail("a router that throws keeps its rows from showing", after);
   if (args.toolUses.length !== 2 || args.toolUses[0] !== read || args.toolUses[1] !== grep) fail("with all the step's tool calls", args.toolUses);
   const text = Array.isArray(args.assistantText) ? args.assistantText.filter((b) => b?.type === "text").map((b) => b.text) : args.assistantText;
   if (JSON.stringify(text) !== JSON.stringify(["Reading both."])) fail("with the response's text, not an API error's", text);
   if (args.messageUuid !== "a1" || args.thinkingMs !== 1500) fail("with the response's first uuid and all its thinking time", [args.messageUuid, args.thinkingMs]);
   const quick = await run(true, [reply("b1", read)]);
   if (quick.calls[0]?.thinkingMs !== undefined || quick.calls[0].messageUuid !== "b1") fail("a response without thinking has no thinking time", quick.calls[0]);
-  const other = await run(false, response);
-  if (other.calls.length || other.yielded.length || other.threw) fail("another loop's step starts no decision", other);
+  const other = await run(false, response, undefined, [row]);
+  if (other.calls.length || other.yielded.length || other.threw) fail("another loop's step starts no decision and shows no rows", other);
   const thrown = await run(true, response, () => {
     throw new Error("x");
   });
@@ -698,7 +745,7 @@ async function checkLine(code, n, file) {
   const fail = loopFail(file, "line");
   const LINE = "<system-reminder>Effort: low.</system-reminder>";
   const deps = { now: () => "2026-11-23T10:00:00.000Z", uuid: () => "u-line" };
-  const run = async (main, { line = () => LINE, make } = {}) => {
+  const run = async (main, { line = () => LINE, make, rows = [] } = {}) => {
     const asked = [];
     const made = [];
     const earlier = { type: "user", uuid: "r1" };
@@ -712,6 +759,7 @@ async function checkLine(code, n, file) {
         [n.deps]: deps,
         stepLine: () => (asked.push(true), line()),
         createUserMessage: make ?? ((o) => (made.push({ type: "user", options: o }), made.at(-1))),
+        takeRouterRows: () => rows,
       });
     } catch (e) {
       threw = e?.message ?? String(e);
@@ -724,10 +772,14 @@ async function checkLine(code, n, file) {
   const o = m.options;
   if (Object.keys(o).sort().join() !== "content,isMeta,now,turnCompanion,uuidFn" || o.content !== LINE || o.isMeta !== true || o.turnCompanion !== true || o.now !== deps.now || o.uuidFn !== deps.uuid) fail("the message is the exact line, meta, a turn companion, on the loop's clock and uuids", o);
   if (main.toolResults.length !== 2 || main.toolResults[0] !== main.earlier || main.toolResults[1] !== m) fail("the line is added last to the step's results", main.toolResults.length);
+  // the line's change shows as a row after it: yielded, never added to the step's results
+  const row = { type: "system", subtype: "meow_router", content: "router row" };
+  const shown = await run(true, { rows: [row] });
+  if (shown.yielded.length !== 2 || shown.yielded[0] !== shown.made[0] || shown.yielded[1] !== row || shown.toolResults.length !== 2 || shown.toolResults.includes(row)) fail("the line's row is yielded after the line and never reaches the step's results", shown.yielded);
   const none = await run(true, { line: () => null });
   if (none.asked !== 1 || none.made.length || none.yielded.length || none.toolResults.length !== 1) fail("no line adds nothing", none);
-  const other = await run(false);
-  if (other.asked || other.yielded.length || other.toolResults.length !== 1 || other.threw) fail("another loop never asks for a line", other);
+  const other = await run(false, { rows: [row] });
+  if (other.asked || other.yielded.length || other.toolResults.length !== 1 || other.threw) fail("another loop never asks for a line or shows a row", other);
   for (const [what, opts] of [
     ["a router that throws", { line: () => { throw new Error("x"); } }],
     ["a message that can't be made", { make: () => { throw new Error("x"); } }],
@@ -737,13 +789,477 @@ async function checkLine(code, n, file) {
   }
 }
 
+// The top-level function around `needle` in the file that holds it (`hint`, where it was last
+// release), found by its text rather than parsed: these files run to megabytes, and the assert runs
+// often. Like functionContaining's: { file, name, start, end, bodyStart, bodyEnd }. Where `needle` is
+// in several places, `test(body)` picks the one function.
+function fnWith(tree, needle, hint, test = () => true) {
+  const file = fileWith(tree, needle, hint);
+  const text = tree.read(file);
+  const hits = [];
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+    const start = Math.max(...["\nasync function ", "\nfunction ", "\nasync function* ", "\nfunction* "].map((h) => text.lastIndexOf(h, at))) + 1;
+    const close = text.indexOf("\n}\n", start);
+    if (start <= 0 || close < at) continue; // not inside a function
+    const head = text.indexOf(") {\n", start);
+    const end = close + 2;
+    if (hits.some((h) => h.start === start) || !test(text.slice(start, end))) continue;
+    hits.push({ file, name: /^(?:async )?function\*? ([\w$]+)\(/.exec(text.slice(start))?.[1], start, end, bodyStart: head + 3, bodyEnd: end - 1 });
+  }
+  if (hits.length !== 1) throw new AnchorMissing(`${file}: ${hits.length} functions hold ${JSON.stringify(needle)}`);
+  return hits[0];
+}
+
+// ---- the turn controller and the footer (main-session.js) ----------------------------------------
+const sessionFile = (tree) => fileWith(tree, '"tengu_concurrent_onquery_detected"', "ui/screens/main-session.js");
+const sessionImports = (file) => [
+  `import { onUserTurn, endTurn } from "${specifier(file, "meow-router-session.js")}";`,
+  `import { ensureRouterConfigured } from "${specifier(file, "meow-router-query.js")}";`,
+  `import { useRouterLevel, routerLabel, turnLevel, lastReplyText } from "${specifier(file, "meow-router-ui.js")}";`,
+];
+// upstream's names the inserted code calls: its human-message test, the session's effort and its
+// non-interactive test (headless and SDK runs)
+const SESSION_NAMES = ["onUserTurn", "endTurn", "ensureRouterConfigured", "useRouterLevel", "routerLabel", "turnLevel", "lastReplyText", "isHumanUserMessage", "resolveSessionEffort", "isNonInteractive"];
+
+// TurnController.run (newMessages, abortController, isMainTurn, commandAllowRules, model, { ...,
+// effort: turnEffort, ... }): the positions of model and turnEffort are checked against the call that
+// hands them on (_runImpl(..., model, { effort: turnEffort, ...))
+const RUN_START = "\n  run = async (";
+// (before 2.1.328 the parameters after model were positional: (..., model, shouldProceed, input, turnEffort, ...))
+const RUN_SIG_RE = /^\n  run = async \((\w+), (\w+), (\w+), (\w+), (\w+), (?:\w+, \w+, (\w+), |\{\n(?: +[^\n]*\n)*? +effort: (\w+),\n)/;
+const OVERRIDE_RE = /^( *)this\._turnModelOverride = /m;
+const RUN_IMPL_RE = (newMessages, abort, isMain, model, turnEffort) =>
+  new RegExp(`this\\._runImpl\\(\\w+, \\w+, ${escapeRe(newMessages)}, ${escapeRe(abort)}, \\w+, ${escapeRe(isMain)}, \\w+, ${escapeRe(model)}, (?:${escapeRe(turnEffort)}, |\\{\\n *effort: ${escapeRe(turnEffort)},\\n)`);
+const ENDED_RE = (isMain) => new RegExp(`if \\(${escapeRe(isMain)} && (\\w+)\\.getState\\(\\)\\.endedByModel\\)`);
+// the turn's end: the transcript's footer links are scanned from its snapshot, then `if
+// (didStartTurn) { markTurnDone(); }`, then the detached-turn test, and the guard is released
+// (once applied, this patch's end block sits between the two)
+const DONE_RE = /^( *)[\w$]+\((\w+)\.getSnapshot\(\), \w+\);\n\1if \((\w+)\) \{\n\1  (\w+)\(\);\n\1\}\n(?=(?:\1[^\n]*\n){0,8}?\1let (\w+) = [^\n]*;\n(?:[^\n]*\n){0,12}? *let \w+ = \5 \|\| this\.guard\.end\()/m;
+const TURN_MARK = `${MARK} (meow-router-session.js): every main turn of an interactive session`;
+const startBlock = (i, n) => `${i}${TURN_MARK} starts the
+${i}// router at the level its requests will run at before any routing, whether the user's own message
+${i}// starts it or the session does (a task notification). The process's first turn starts before any
+${i}// request has configured the router. A headless or SDK run (upstream's non-interactive test) never
+${i}// starts one, so its requests never wait for a decision.
+${i}let meowRouterTurn = false;
+${i}if (${n.isMain}) {
+${i}  try {
+${i}    meowRouterTurn = !isNonInteractive();
+${i}    if (meowRouterTurn) {
+${i}      ensureRouterConfigured();
+${i}      onUserTurn({
+${i}        messages: ${n.newMessages},
+${i}        human: ${n.newMessages}.some(isHumanUserMessage),
+${i}        baseline: turnLevel({ model: ${n.model}, turnEffort: ${n.turnEffort}, sessionEffort: resolveSessionEffort(${n.store}.getState(), ${n.model}) }),
+${i}        model: ${n.model}
+${i}      });
+${i}    }
+${i}  } catch {}
+${i}}
+`;
+const endBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the turn the router started ends, with whether it was
+${i}// interrupted and its last reply, from the transcript as the turn leaves it
+${i}if (meowRouterTurn) {
+${i}  try {
+${i}    endTurn({ interrupted: ${n.abort}.signal.aborted, lastReply: lastReplyText(${n.transcript}.getSnapshot()) });
+${i}  } catch {}
+${i}}
+`;
+
+// Everything the turn's start and end need, found in run with or without this patch's code in it.
+// Positions are in `run` (from `at` to `end` in the file).
+function locateTurn(text, file) {
+  const at = text.indexOf(RUN_START);
+  const guard = text.indexOf('"tengu_concurrent_onquery_detected"', at);
+  const end = text.indexOf("\n  };\n", at);
+  const sig = RUN_SIG_RE.exec(text.slice(at));
+  if (at < 0 || !sig || guard < 0 || end < guard) throw new AnchorMissing(`${file}: TurnController.run (newMessages, abortController, isMainTurn, ...)`);
+  const run = text.slice(at, end);
+  const [, newMessages, abort, isMain, , model] = sig;
+  const turnEffort = sig[6] ?? sig[7];
+  const ended = ENDED_RE(isMain).exec(run);
+  if (!ended || !new RegExp(`for \\(let \\w+ of ${escapeRe(newMessages)}\\) \\{`).test(run)) throw new AnchorMissing(`${file}: run's parameters are not (newMessages, abortController, isMainTurn, ...)`);
+  if (!RUN_IMPL_RE(newMessages, abort, isMain, model, turnEffort).test(run)) throw new AnchorMissing(`${file}: run does not hand (newMessages, abortController, ..., model, turnEffort) on to _runImpl in those places`);
+  const ov = OVERRIDE_RE.exec(run);
+  if (!ov || ov.index < run.indexOf('"tengu_concurrent_onquery_detected"')) throw new AnchorMissing(`${file}: run: the turn's model override after the concurrency guard`);
+  const done = DONE_RE.exec(run);
+  if (!done || done.index < ov.index) throw new AnchorMissing(`${file}: run: the turn's end (scanLinks(transcript.getSnapshot(), ...); if (started) { markTurnDone(); } before the guard is released)`);
+  const [, di, transcript, started] = done;
+  if (!new RegExp(`^ *${escapeRe(started)} = true;$`, "m").test(run.slice(ov.index, done.index))) throw new AnchorMissing(`${file}: run: ${started} is not set when the turn starts`);
+  if (!new RegExp(`^ *let \\{\\n(?: +[\\w$]+(?:: [\\w$]+)?,\\n)*? +${escapeRe(transcript)},?\\n(?: +[^\\n]*\\n)*? *\\} = \\w+;\\n`, "m").test(run.slice(0, ov.index))) throw new AnchorMissing(`${file}: run: ${transcript} is not the host's transcript`);
+  const names = { newMessages, abort, isMain, model, turnEffort, store: ended[1], transcript };
+  return { at, end, run, names, start: { at: ov.index, i: ov[1] }, done: { at: done.index + done[0].length, i: di } };
+}
+
+// The turn's start and end blocks as run holds them, with the names they read, so tests can run them.
+export function turnCode(text, file = "ui/screens/main-session.js") {
+  const t = locateTurn(text, file);
+  const start = startBlock(t.start.i, t.names);
+  const end = endBlock(t.done.i, t.names);
+  if (t.run.slice(t.start.at - start.length, t.start.at) !== start) throw new AnchorMissing(`${file}: run does not start the router's turn just before the turn's model override`);
+  if (!t.run.startsWith(end, t.done.at)) throw new AnchorMissing(`${file}: run does not end the router's turn right where the turn is marked done`);
+  return { start, end, names: t.names };
+}
+
+// the footer: the label function (by its text: level, ultracode, prefix, waits, the level shown),
+// the label, the waits flag and the waiting form (both with the level shown), and the notice built
+// from them (it shows the waiting form, past the effect that re-posts it)
+const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, (\w+) = false, \w+ = false, \w+ = \2\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  let \w+ = \3 \? "effort:" : (\w+)\(\2\);\n/m;
+const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let ([\\w$]+) = ${escapeRe(fn)}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), false, ([\\w$]+)\\);\\n\\1let ([\\w$]+) = [^\\n]*;\\n\\1let ([\\w$]+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\7, \\6\\);\\n`, "m");
+const NOTICE_SPAN = 3000; // from the labels past the effect that re-posts the waiting form
+const NOTICE_RE = (shown, msg) => new RegExp(`kind: "feedback",\\n( *)text: ${escapeRe(shown)} \\?\\? ${escapeRe(msg)},\\n *priority: "high",\\n *timeoutMs: 1e4\\n`);
+const labelBlock = (i, n) => `${i}${MARK} (meow-router-ui.js): the router's level beside the user's while requests run at it,
+${i}// folded into the text the notice's memo guard compares, so a change and its end both redraw the notice,
+${i}// and into the text it shows
+${i}let meowRouterLevel = useRouterLevel();
+${i}${n.msg} = routerLabel(${n.msg}, ${n.level}, meowRouterLevel, ${n.prefix}, ${n.icon});
+${i}${n.shown} = routerLabel(${n.shown}, ${n.level}, meowRouterLevel, ${n.prefix}, ${n.icon});
+`;
+
+function locateLabel(text, file) {
+  const fn = LABEL_FN_RE.exec(text);
+  if (!fn) throw new AnchorMissing(`${file}: the effort label function (level, ultracode, screenReader, waits, shownLevel = level: let head = prefix ? "effort:" : icon(level))`);
+  const [, labelFn, , , icon] = fn;
+  const call = LABEL_CALL_RE(labelFn).exec(text);
+  if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader, false, shownLevel); let waits = ...; let shown = ${labelFn}(level, ultracode, screenReader, waits, shownLevel))`);
+  const [, i, msg, level, , prefix, , , shown] = call;
+  const at = call.index + call[0].length;
+  const notice = NOTICE_RE(shown, msg).exec(text.slice(at, at + NOTICE_SPAN));
+  if (!notice) throw new AnchorMissing(`${file}: the effort notice's notification (text: ${shown} ?? ${msg}, timeoutMs: 1e4)`);
+  return { at, i, names: { msg, shown, level, prefix, icon }, noticeAt: at + notice.index };
+}
+
+// The footer's block as the file holds it, with the names it reads, so tests can run it.
+export function labelCode(text, file = "ui/screens/main-session.js") {
+  const l = locateLabel(text, file);
+  const code = labelBlock(l.i, l.names);
+  if (!text.startsWith(code, l.at)) throw new AnchorMissing(`${file}: the effort notice does not show the router's level right after its labels`);
+  return { code, names: l.names, at: l.at, noticeAt: l.noticeAt };
+}
+
+function patchSession(tree) {
+  const file = sessionFile(tree);
+  let text = tree.read(file);
+  if (!text.includes(TURN_MARK)) {
+    const t = locateTurn(text, file);
+    let run = t.run;
+    run = run.slice(0, t.done.at) + endBlock(t.done.i, t.names) + run.slice(t.done.at);
+    run = run.slice(0, t.start.at) + startBlock(t.start.i, t.names) + run.slice(t.start.at);
+    text = text.slice(0, t.at) + run + text.slice(t.end);
+    const l = locateLabel(text, file);
+    text = text.slice(0, l.at) + labelBlock(l.i, l.names) + text.slice(l.at);
+    tree.write(file, text);
+  }
+  for (const s of sessionImports(file)) ensureImport(tree, file, s);
+}
+
+// ---- the spinner (thinking-spinner.js) ------------------------------------------------------------
+// the spinner's status line component, found by the feature flag it reads
+const SPINNER_NEEDLE = '"tengu_shining_fractals"';
+const spinnerImport = (file) => `import { useRouterLevel, routerSuffix } from "${specifier(file, "meow-router-ui.js")}";`;
+// upstream's main-agent test and the effort suffix (model, session, turn effort, sent effort)
+const CURRENT_RE = /^ *let (\w+) = (\w+) === undefined \|\| \2 === currentAgentId\(\);\n/m;
+const SUFFIX_RE = /^( *)let (\w+) = (\w+)\(([^\n]*), (\w+), (?:meowSpinnerLevel \?\? )?(\w+) \?\? undefined, (?:meowSpinnerLevel \?\? )?(\w+) \?\? undefined\);\n/m;
+const SPINNER_MARK = `${MARK} (meow-router-ui.js): the main agent's requests go out at the router's level`;
+const spinnerBlock = (i, n) => `${i}${SPINNER_MARK}; the
+${i}// hook runs on every render
+${i}let meowRouterLevel = useRouterLevel();
+${i}let meowSpinnerLevel = ${n.isCurrent} ? meowRouterLevel : null;
+${i}let ${n.suffix} = ${n.format}(${n.model}, ${n.session}, meowSpinnerLevel ?? ${n.turnEffort} ?? undefined, meowSpinnerLevel ?? ${n.sent} ?? undefined);
+${i}${n.suffix} = routerSuffix(${n.suffix}, meowSpinnerLevel);
+`;
+
+function locateSpinner(body, where) {
+  const cur = CURRENT_RE.exec(body);
+  const suf = SUFFIX_RE.exec(body);
+  if (!cur || !suf || cur.index > suf.index) throw new AnchorMissing(`${where}: the main-agent test (agentId === undefined || agentId === currentAgentId()) before the effort suffix (fn(model ?? default(), session, turnEffort ?? undefined, sentEffort ?? undefined))`);
+  if (/^ *let \$ = \w+\(\d+\);/m.test(body)) throw new AnchorMissing(`${where}: now memoised; the router's level must join its memo guard`);
+  const [line, i, suffix, format, model, session, turnEffort, sent] = suf;
+  const names = { isCurrent: cur[1], suffix, format, model, session, turnEffort, sent };
+  // once applied, the suffix line is the block's own; the block starts with its comment
+  const own = body.lastIndexOf(`${i}${SPINNER_MARK}`, suf.index);
+  return { at: own >= 0 && own > cur.index ? own : suf.index, line, lineAt: suf.index, i, names };
+}
+
+// The spinner's block as the component holds it, with the names it reads, so tests can run it.
+export async function spinnerCode(tree) {
+  const fn = fnWith(tree, SPINNER_NEEDLE, "ui/components/status/thinking-spinner.js");
+  const text = tree.read(fn.file);
+  const body = text.slice(fn.start, fn.end);
+  const s = locateSpinner(body, `${fn.file}:${fn.name}`);
+  const code = spinnerBlock(s.i, s.names);
+  if (!body.startsWith(code, s.at)) throw new AnchorMissing(`${fn.file}:${fn.name}: the spinner does not name the router's level in its effort suffix`);
+  return { code, names: s.names, file: fn.file, text };
+}
+
+async function patchSpinner(tree) {
+  const fn = fnWith(tree, SPINNER_NEEDLE, "ui/components/status/thinking-spinner.js");
+  const text = tree.read(fn.file);
+  let body = text.slice(fn.start, fn.end);
+  if (!body.includes(SPINNER_MARK)) {
+    const s = locateSpinner(body, `${fn.file}:${fn.name}`);
+    body = body.slice(0, s.lineAt) + spinnerBlock(s.i, s.names) + body.slice(s.lineAt + s.line.length);
+    tree.write(fn.file, text.slice(0, fn.start) + body + text.slice(fn.end));
+  }
+  ensureImport(tree, fn.file, spinnerImport(fn.file));
+}
+
+// ---- the transcript row (message-renderer.js) -----------------------------------------------------
+// the transcript's system-message component, found by a subtype only it handles
+const ROW_NEEDLE = 'subtype === "agents_killed"';
+const ROW_LINE = '  if (arguments[0]?.message?.subtype === "meow_router" || arguments[0]?.message?.subtype === "meow_route") return routerRow(arguments[0]); // meowcode: effort router: its dim rows, and self-routing\'s old route rows\n';
+const rowImport = (file) => `import { routerRow } from "${specifier(file, "meow-router-ui.js")}";`;
+const MEMO_RE = /^ {2}let \$ = \w+\(\d+\);$/m;
+
+async function patchRow(tree) {
+  const fn = fnWith(tree, ROW_NEEDLE, "ui/components/messages/message-renderer.js");
+  const text = tree.read(fn.file);
+  const body = text.slice(fn.bodyStart, fn.bodyEnd);
+  if (!body.includes(ROW_LINE)) {
+    // before the component's memo cache, as /update's row (patch 46) is, so it calls no hook
+    const at = body.search(MEMO_RE);
+    if (at < 0) throw new AnchorMissing(`${fn.file}:${fn.name}: the memo cache (let $ = cache(N))`);
+    tree.write(fn.file, text.slice(0, fn.bodyStart + at) + ROW_LINE + text.slice(fn.bodyStart + at));
+  }
+  ensureImport(tree, fn.file, rowImport(fn.file));
+}
+
+// ---- the reset (engine) ---------------------------------------------------------------------------
+// upstream's cleanup after a compaction, which /clear runs too (found by the reason it hands on):
+// `let isMainThread = isMainThreadTelemetrySource(source);` then, for the main session itself (no
+// agent id), `if (isMainThread && agentId === undefined) {` the expected cache drop
+const RESET_NEEDLE = '"post_compact_cleanup", ';
+const RESET_MAIN_RE = /^( *)let (\w+) = isMainThreadTelemetrySource\((\w+)\);\n\1if \(\2 && (\w+) === undefined\) \{\n/m;
+const RESET_LINE = "try { onReset(); } catch {} // meowcode: effort router: a cleared or compacted conversation returns the router to the user's level";
+const resetImport = (file) => `import { onReset } from "${specifier(file, "meow-router-session.js")}";`;
+
+// The reset as the cleanup holds it: the main-session test and its block's first line, with the
+// names it reads, so tests can run the test and the line.
+export async function resetCode(tree) {
+  const fn = fnWith(tree, RESET_NEEDLE, "meowcode-engine.js", (body) => RESET_MAIN_RE.test(body));
+  const text = tree.read(fn.file);
+  const body = text.slice(fn.start, fn.end);
+  const m = RESET_MAIN_RE.exec(body);
+  if (!m) throw new AnchorMissing(`${fn.file}:${fn.name}: the main-session test after a compaction (let isMain = isMainThreadTelemetrySource(source); if (isMain && agentId === undefined) {)`);
+  const code = `${m[0]}${m[1]}  ${RESET_LINE}\n${m[1]}}\n`;
+  if (!body.startsWith(`${m[0]}${m[1]}  ${RESET_LINE}\n`, m.index)) throw new AnchorMissing(`${fn.file}:${fn.name}: a compaction or /clear of the main session does not reset the router`);
+  return { code, names: { isMain: m[2], source: m[3], agentId: m[4] }, file: fn.file, text };
+}
+
+async function patchReset(tree) {
+  const fn = fnWith(tree, RESET_NEEDLE, "meowcode-engine.js", (body) => RESET_MAIN_RE.test(body));
+  const text = tree.read(fn.file);
+  let body = text.slice(fn.start, fn.end);
+  if (!body.includes(RESET_LINE)) {
+    const m = RESET_MAIN_RE.exec(body);
+    if (!m) throw new AnchorMissing(`${fn.file}:${fn.name}: the main-session test after a compaction (let isMain = isMainThreadTelemetrySource(source); if (isMain && agentId === undefined) {)`);
+    body = body.replace(m[0], () => `${m[0]}${m[1]}  ${RESET_LINE}\n`);
+    tree.write(fn.file, text.slice(0, fn.start) + body + text.slice(fn.end));
+  }
+  ensureImport(tree, fn.file, resetImport(fn.file));
+}
+
+// ---- /route (engine) ------------------------------------------------------------------------------
+// registered the way patch 40 registers /update, in the built-in command list and the
+// interactive-commands set, right after /update; never hidden
+const COMMAND_NEEDLE = 'getCommandsForGroup("fleetFork")';
+const AFTER = "updateCommand, "; // patch 40's, first in the list and the set
+const COMMAND_DEF = (file) => `var routeCommand = {
+  type: "local",
+  name: "route",
+  description: "Effort router: decisions, cost, savings and quality",
+  argumentHint: "[stats [7d|30d|all] | audit]",
+  load: () => import("${specifier(file, "commands/route-command.js")}")
+};
+`;
+
+function locateCommands(text, fn) {
+  const list = text.indexOf("return [", fn.bodyStart);
+  if (list < 0 || list > fn.bodyEnd) throw new AnchorMissing("command list (return [...]) not found");
+  const set = text.indexOf("new Set([", fn.end);
+  if (set < 0 || set - fn.end > 400) throw new AnchorMissing("interactive commands set not found after the command list");
+  const l = list + "return [".length;
+  const s = set + "new Set([".length;
+  if (!text.startsWith(AFTER, l) || !text.startsWith(AFTER, s)) throw new AnchorMissing("/update (patch 40) is not first in the command list and the interactive set");
+  return { list: l + AFTER.length, set: s + AFTER.length };
+}
+
+async function patchCommand(tree) {
+  const fn = fnWith(tree, COMMAND_NEEDLE, "meowcode-engine.js");
+  let text = tree.read(fn.file);
+  if (!text.includes("var routeCommand = {")) {
+    const at = locateCommands(text, fn);
+    text = text.slice(0, at.set) + "routeCommand, " + text.slice(at.set);
+    text = text.slice(0, at.list) + "routeCommand, " + text.slice(at.list);
+    const fnStart = text.lastIndexOf("\n", fn.start) + 1; // just before the command list's function
+    tree.write(fn.file, text.slice(0, fnStart) + COMMAND_DEF(fn.file) + text.slice(fnStart));
+  }
+}
+
+// ---- the display and the turn, run ----------------------------------------------------------------
+// Runs `code` with `scope` (a plain object) for the names it reads; a name it doesn't hold is a global
+// where there is one, else a stand-in function, for upstream's names a check doesn't care about.
+export const runCode = (code, scope, ret = "") => {
+  const names = new Proxy(scope, {
+    has: (s, k) => typeof k === "string" && (k in s || !(k in globalThis)),
+    get: (s, k) => (k === Symbol.unscopables ? undefined : k in s ? s[k] : () => "stand-in"),
+    set: (s, k, v) => ((s[k] = v), true),
+  });
+  return new Function("scope", `with (scope) {\n${code}\n${ret}}`)(names);
+};
+
+// The turn's start, run: every main turn of an interactive session configures the router, then
+// starts its turn with the turn's new messages, whether one is the user's own, and the turn's
+// baseline from run's model, turn effort and the session's effort; a headless run and another
+// turn do neither; nothing the router does throws into the turn. The end, run: the turn the router
+// started ends with whether it was aborted and the last reply of the transcript's snapshot.
+function checkTurn(code, file) {
+  const fail = (what, got) => {
+    throw new AnchorMissing(`${file}: the router's turn, run: ${what}${got === undefined ? "" : ` (got ${JSON.stringify(got)})`}`);
+  };
+  const n = code.names;
+  const HUMAN = { type: "user", uuid: "u1", human: true };
+  const STATE = { effortValue: "xhigh" };
+  const start = ({ main = true, headless = false, messages = [HUMAN], configure, turn } = {}) => {
+    const order = [];
+    const asked = [];
+    let threw = null;
+    let started;
+    try {
+      started = runCode(code.start, {
+        [n.isMain]: main,
+        [n.newMessages]: messages,
+        [n.model]: "m",
+        [n.turnEffort]: "low",
+        [n.store]: { getState: () => STATE },
+        isNonInteractive: () => headless,
+        isHumanUserMessage: (m) => m.human === true,
+        resolveSessionEffort: (state, model) => (asked.push(["session", state, model]), "high"),
+        turnLevel: (args) => (asked.push(["level", args]), "medium"),
+        ensureRouterConfigured: () => (order.push("ensure"), configure?.()),
+        onUserTurn: (args) => (order.push("turn"), asked.push(["turn", args]), turn?.()),
+      }, "return meowRouterTurn;");
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { order, asked, threw, started };
+  };
+  const main = start();
+  const turnArgs = main.asked.find(([k]) => k === "turn")?.[1];
+  if (main.threw || main.order.join() !== "ensure,turn" || main.started !== true) fail("a main turn configures the router, then starts its turn", main);
+  if (!turnArgs || Object.keys(turnArgs).sort().join() !== "baseline,human,messages,model" || turnArgs.messages[0] !== HUMAN || turnArgs.human !== true || turnArgs.baseline !== "medium" || turnArgs.model !== "m") fail("with its new messages, whether the user's own is one, its baseline and its model", turnArgs);
+  const level = main.asked.find(([k]) => k === "level")?.[1];
+  const session = main.asked.find(([k]) => k === "session");
+  if (JSON.stringify(level) !== JSON.stringify({ model: "m", turnEffort: "low", sessionEffort: "high" }) || session?.[1] !== STATE || session[2] !== "m") fail("the baseline is the turn's level from its model, its turn effort and the session's effort", main.asked);
+  const task = start({ messages: [{ type: "user", uuid: "n1" }] });
+  if (task.order.join() !== "ensure,turn" || task.asked.find(([k]) => k === "turn")[1].human !== false) fail("a turn the session starts starts the router too, as not the user's", task.asked);
+  const headless = start({ headless: true });
+  if (headless.order.length || headless.started !== false || headless.threw) fail("a headless or SDK run starts no router turn", headless);
+  const other = start({ main: false });
+  if (other.order.length || other.started !== false || other.threw) fail("another turn starts no router turn", other);
+  for (const [what, opts] of [["a router that throws", { turn: () => { throw new Error("x"); } }], ["a configuration that throws", { configure: () => { throw new Error("x"); } }]]) {
+    if (start(opts).threw) fail(`${what} fails the turn`);
+  }
+
+  const SNAPSHOT = [{ type: "assistant" }];
+  const end = ({ started = true, aborted = false, endTurn } = {}) => {
+    const calls = [];
+    const read = [];
+    let threw = null;
+    try {
+      runCode(code.end, {
+        meowRouterTurn: started,
+        [n.abort]: { signal: { aborted } },
+        [n.transcript]: { getSnapshot: () => SNAPSHOT },
+        lastReplyText: (m) => (read.push(m), "Done."),
+        endTurn: (args) => (calls.push(args), endTurn?.()),
+      });
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { calls, read, threw };
+  };
+  const ended = end({ aborted: true });
+  if (ended.threw || ended.calls.length !== 1 || JSON.stringify(ended.calls[0]) !== JSON.stringify({ interrupted: true, lastReply: "Done." }) || ended.read[0] !== SNAPSHOT) fail("the router's turn ends once, with whether it was aborted and the transcript's last reply", ended);
+  if (end().calls[0]?.interrupted !== false) fail("a turn that ran out is not interrupted");
+  const none = end({ started: false });
+  if (none.calls.length || none.threw) fail("a turn the router didn't start doesn't end one", none);
+  if (end({ endTurn: () => { throw new Error("x"); } }).threw) fail("a router that throws fails the turn's end");
+}
+
+// The footer, run: both labels, the plain one and the one the notice shows, read the router's level
+// with upstream's level, prefix and icon.
+function checkLabel(code, file) {
+  const n = code.names;
+  const ICON = () => "o";
+  const seen = [];
+  const scope = {
+    [n.msg]: "plain",
+    [n.shown]: "waiting",
+    [n.level]: "xhigh",
+    [n.prefix]: false,
+    [n.icon]: ICON,
+    useRouterLevel: () => "medium",
+    routerLabel: (label, level, routed, prefix, icon) => (seen.push([level, routed, prefix, icon === ICON]), `${label}>${routed}`),
+  };
+  runCode(code.code, scope);
+  if (scope[n.msg] !== "plain>medium" || scope[n.shown] !== "waiting>medium" || JSON.stringify(seen) !== JSON.stringify([["xhigh", "medium", false, true], ["xhigh", "medium", false, true]])) throw new AnchorMissing(`${file}: the router's level, run: both effort labels name it (got ${JSON.stringify([scope[n.msg], scope[n.shown], seen])})`);
+}
+
+// The spinner, run: the main agent's suffix names the router's level in place of the turn's and the
+// sent effort, and marks it; another agent's spinner keeps its own.
+function checkSpinner(code, file) {
+  const n = code.names;
+  const go = (current, level) => {
+    const asked = [];
+    const scope = {
+      [n.isCurrent]: current,
+      [n.session]: "xhigh",
+      [n.turnEffort]: "high",
+      [n.sent]: "high",
+      useRouterLevel: () => level,
+      routerSuffix: (s, l) => (l ? `${s}+${l}` : s),
+    };
+    scope[n.format] = (...args) => (asked.push(args.slice(1)), ` with ${args[2]} effort`);
+    return [runCode(code.code, scope, `return ${n.suffix};`), asked[0]];
+  };
+  const [main, mainArgs] = go(true, "medium");
+  const [other, otherArgs] = go(false, "medium");
+  const [none] = go(true, null);
+  if (main !== " with medium effort+medium" || JSON.stringify(mainArgs) !== JSON.stringify(["xhigh", "medium", "medium"]) || other !== " with high effort" || JSON.stringify(otherArgs) !== JSON.stringify(["xhigh", "high", "high"]) || none !== " with high effort") throw new AnchorMissing(`${file}: the router's level, run: the main agent's spinner names it (got ${JSON.stringify([main, mainArgs, other, otherArgs, none])})`);
+}
+
+// The reset, run with upstream's main-session test: /clear (no source) and a main compaction reset
+// the router; a subagent's compaction and another source don't; a reset that throws fails nothing.
+function checkReset(code, isMainSource, file) {
+  const n = code.names;
+  const go = (source, agentId, onReset) => {
+    let resets = 0;
+    let threw = null;
+    try {
+      runCode(code.code, { [n.source]: source, [n.agentId]: agentId, isMainThreadTelemetrySource: isMainSource, onReset: () => (resets++, onReset?.()) });
+    } catch (e) {
+      threw = e?.message ?? String(e);
+    }
+    return { resets, threw };
+  };
+  const got = [go(undefined, undefined), go("repl_main_thread", undefined), go("repl_main_thread", "a1"), go("agent:custom", undefined)];
+  if (JSON.stringify(got.map((g) => g.resets)) !== "[1,1,0,0]" || got.some((g) => g.threw)) throw new AnchorMissing(`${file}: the router's reset, run: /clear and a main compaction reset it, nothing else does (got ${JSON.stringify(got)})`);
+  if (go(undefined, undefined, () => { throw new Error("x"); }).threw) throw new AnchorMissing(`${file}: the router's reset, run: a reset that throws fails the cleanup`);
+}
+
 export default {
   id: "effort-router",
-  description: "the effort router: each main-session request waits for the turn-start decision where it must, runs at the level the router committed (per-message marker), reports the level it went out at and its usage; the query loop starts each step's decision as its tools run, reports their results, and adds the effort line where the level changes",
+  description: "the effort router: each main-session request waits for the turn-start decision where it must, runs at the level the router committed (per-message marker), reports the level it went out at and its usage; the query loop starts each step's decision as its tools run, reports their results, adds the effort line where the level changes and shows each change as a dim row; every interactive main turn starts and ends the router's turn; /clear and compaction reset it; the footer and the spinner name its level; /route reports on it",
   async apply(tree) {
     patchEngine(tree);
     patchUsage(tree);
     patchLoop(tree);
+    patchSession(tree);
+    await patchSpinner(tree);
+    await patchRow(tree);
+    await patchReset(tree);
+    await patchCommand(tree);
   },
   async assert(tree) {
     const file = engineFile(tree);
@@ -776,12 +1292,58 @@ export default {
     // the query loop: the step's calls, its results and the line, for the main thread
     const lfile = loopFile(tree);
     const ltext = tree.read(lfile);
-    if (!ltext.includes(loopImport(lfile))) throw new AnchorMissing(`${lfile}: missing ${loopImport(lfile)}`);
+    for (const s of loopImports(lfile)) if (!ltext.includes(s)) throw new AnchorMissing(`${lfile}: missing ${s}`);
     for (const name of LOOP_NAMES) if (!moduleBound(ltext, name)) throw new AnchorMissing(`${lfile}: ${name} is not bound at module level where the effort router uses it`);
     const loop = loopCode(ltext, lfile);
     for (const name of LOOP_CALLS) if (callCount(ltext, name) !== 1) throw new AnchorMissing(`${lfile}: the query loop does not call ${name} exactly once`);
+    if (callCount(ltext, "takeRouterRows") !== 2) throw new AnchorMissing(`${lfile}: the query loop does not show the router's rows at the dispatch and the line, and only there`);
     await checkDispatch(loop.dispatch, loop.names, lfile);
     await checkResults(loop.results, loop.names, lfile);
     await checkLine(loop.line, loop.names, lfile);
+
+    // the turn controller: every interactive main turn starts the router's turn just before its
+    // model override (after the concurrency guard) and ends it where it is marked done
+    const sfile = sessionFile(tree);
+    const stext = tree.read(sfile);
+    for (const s of sessionImports(sfile)) if (!stext.includes(s)) throw new AnchorMissing(`${sfile}: missing ${s}`);
+    const label = labelCode(stext, sfile);
+    for (const name of [...SESSION_NAMES, label.names.icon]) if (!moduleBound(stext, name)) throw new AnchorMissing(`${sfile}: ${name} is not bound at module level where the effort router uses it`);
+    const turn = turnCode(stext, sfile);
+    for (const name of ["onUserTurn", "endTurn"]) if (callCount(stext, name) !== 1) throw new AnchorMissing(`${sfile}: ${name} is called other than once`);
+    checkTurn(turn, sfile);
+    // the footer: the router's level in both labels, before the notice's memo guard compares them
+    const guard = stext.lastIndexOf("\n  if ($[", label.noticeAt);
+    if (guard < label.at || !stext.slice(guard, stext.indexOf(") {\n", guard)).includes(` !== ${label.names.msg} ||`)) throw new AnchorMissing(`${sfile}: the router's label is not what the effort notice's memo guard compares`);
+    checkLabel(label, sfile);
+
+    // the spinner
+    const spinner = await spinnerCode(tree);
+    if (!spinner.text.includes(spinnerImport(spinner.file))) throw new AnchorMissing(`${spinner.file}: missing ${spinnerImport(spinner.file)}`);
+    for (const name of ["useRouterLevel", "routerSuffix", "currentAgentId"]) if (!moduleBound(spinner.text, name)) throw new AnchorMissing(`${spinner.file}: ${name} is not bound at module level where the effort router uses it`);
+    checkSpinner(spinner, spinner.file);
+
+    // the transcript row: the router's rows and self-routing's old ones, before any hook
+    const row = fnWith(tree, ROW_NEEDLE, "ui/components/messages/message-renderer.js");
+    const rtext = tree.read(row.file);
+    const rbody = rtext.slice(row.bodyStart, row.bodyEnd);
+    const rowAt = rbody.indexOf(ROW_LINE);
+    if (rowAt < 0 || rowAt > rbody.search(MEMO_RE)) throw new AnchorMissing(`${row.file}:${row.name}: meow_router and meow_route rows are not drawn by meow-router-ui.js before the memo cache`);
+    if (!rtext.includes(rowImport(row.file)) || !moduleBound(rtext, "routerRow")) throw new AnchorMissing(`${row.file}: missing ${rowImport(row.file)}`);
+
+    // the reset
+    const reset = await resetCode(tree);
+    if (!reset.text.includes(resetImport(reset.file))) throw new AnchorMissing(`${reset.file}: missing ${resetImport(reset.file)}`);
+    for (const name of ["onReset", "isMainThreadTelemetrySource"]) if (!moduleBound(reset.text, name)) throw new AnchorMissing(`${reset.file}: ${name} is not bound at module level where the effort router uses it`);
+    if (callCount(reset.text, "onReset") !== 1) throw new AnchorMissing(`${reset.file}: the router is reset other than once`);
+    checkReset(reset, (source) => source === undefined || source.startsWith("repl_main_thread"), reset.file);
+
+    // /route
+    const cmd = fnWith(tree, COMMAND_NEEDLE, "meowcode-engine.js");
+    const ctext = tree.read(cmd.file);
+    if (!ctext.includes(COMMAND_DEF(cmd.file))) throw new AnchorMissing("routeCommand definition missing (or importing the command from the wrong path)");
+    const list = ctext.indexOf("return [", cmd.bodyStart) + "return [".length;
+    const set = ctext.indexOf("new Set([", cmd.end) + "new Set([".length;
+    if (!ctext.startsWith(`${AFTER}routeCommand, `, list)) throw new AnchorMissing("routeCommand not in the command list after /update");
+    if (!ctext.startsWith(`${AFTER}routeCommand, `, set)) throw new AnchorMissing("routeCommand not in the interactive commands set after /update");
   },
 };

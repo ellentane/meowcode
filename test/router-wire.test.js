@@ -55,6 +55,7 @@ async function upstream() {
   const pe = await link(SRC, "agent/models/permission-effort-config.js", { getDefaultEffort: () => "high", getConfiguredMaxEffortLevel: () => null, getMaxEffortLevel: () => null });
   const eng = await link(SRC, "meowcode-engine.js", { resolveEffortLevel: pe.get("resolveEffortLevel"), normalizeEffortForModel: pe.get("normalizeEffortForModel") });
   const router = await import(path.join(SRC, "meow-router-session.js"));
+  const ui = await import(path.join(SRC, "meow-router-ui.js"));
   const own = await import(path.join(SRC, "meow-turn-effort.js"));
   // the query loop's blocks and logApiSuccess's usage block, as the tree holds them
   const loopText = fs.readFileSync(`${SRC}/agent/messaging/queued-prompt-host-hooks.js`, "utf8");
@@ -76,6 +77,7 @@ async function upstream() {
     pe,
     eng,
     router,
+    ui,
     own,
     lastMarkerOr: eng.get(top[1]),
     attach: eng.get("attachOutputConfig"),
@@ -141,7 +143,8 @@ const DEPS = { now: () => "2026-11-23T10:00:30.000Z", uuid: () => "line-uuid" };
 // them, and `uses`, its tool calls), then `between` while the tools run, then the results once
 // they are done (`results`, the step's tool-result messages), then the line where the next request
 // is built. `main` is the loop's main-thread test, `aborted` its turn's abort signal. Returns the step's results as the next request
-// gets them and what the blocks yielded, in order.
+// gets them, what the blocks yielded, in order, and apart from that the router's display-only rows
+// (which never join the step's results).
 async function loopStep(up, { main = true, replies = [], uses = [], results = [], between, aborted = false } = {}) {
   const n = up.loop.names;
   const toolResults = [...results];
@@ -156,13 +159,16 @@ async function loopStep(up, { main = true, replies = [], uses = [], results = []
     onToolResults: up.router.onToolResults,
     stepLine: up.router.stepLine,
     createUserMessage: up.createUserMessage,
+    takeRouterRows: up.ui.takeRouterRows,
   };
-  const yielded = await runLoopBlock(up.loop.dispatch, scope);
+  const all = await runLoopBlock(up.loop.dispatch, scope);
   await between?.();
-  yielded.push(...(await runLoopBlock(up.loop.results, scope)));
+  all.push(...(await runLoopBlock(up.loop.results, scope)));
   // an aborted turn leaves the loop (upstream's aborted-tools path) before the next request is built
-  if (!aborted) yielded.push(...(await runLoopBlock(up.loop.line, scope)));
-  return { toolResults, yielded };
+  if (!aborted) all.push(...(await runLoopBlock(up.loop.line, scope)));
+  const isRow = (m) => m.type === "system" && m.subtype === "meow_router";
+  if (toolResults.some(isRow)) throw new Error("a display-only row joined the step's results");
+  return { toolResults, yielded: all.filter((m) => !isRow(m)), rows: all.filter(isRow) };
 }
 
 // The query loop's main-thread test, upstream's own (prepareQueryTurn's), for a loop's query
@@ -601,10 +607,13 @@ suite("the query loop's router wiring", () => {
     expect(line).toMatchObject({ type: "user", isMeta: true, turnCompanion: true, uuid: "line-uuid", timestamp: DEPS.now(), message: { role: "user", content: LINE("low") } });
     expect(c.step.toolResults).toHaveLength(2);
     expect(c.step.toolResults[1]).toBe(line);
+    // and one display-only row for the transcript, never in the step's results
+    expect(c.step.rows.map((m) => m.content.split(" \u00b7 ")[0])).toEqual(["router \u2192 low"]);
     c.request();
     // the same level again: nothing is added
     expect(await c.tools("low")).toBeNull();
     expect(c.step.yielded).toEqual([]);
+    expect(c.step.rows).toEqual([]);
     expect(c.step.toolResults).toHaveLength(1);
     c.request();
     up.router.endTurn({});

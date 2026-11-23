@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { call, routeStats } from "../customize/added/src/commands/route-command.js";
+import { call, routeAudit, routeStats } from "../customize/added/src/commands/route-command.js";
+import { configureRouter } from "../customize/added/src/meow-router-session.js";
 import { writeRecord } from "../customize/added/src/meow-router-log.js";
 import { parseStatsRange, renderRouterStats, summarizeRouter } from "../customize/added/src/meow-router-stats.js";
 
@@ -454,14 +455,83 @@ describe("/route stats", () => {
   });
 
   test("plain /route and /route stats show the report; other arguments get the usage line", async () => {
-    const usage = { type: "text", value: "Usage: /route stats [7d | 30d | all]" };
+    const usage = { type: "text", value: "Usage: /route stats [7d | 30d | all], or /route audit" };
     expect(await call("frobnicate")).toEqual(usage);
     expect(await call("stats 7d extra")).toEqual(usage);
     expect(await call("stats yesterday")).toEqual(usage);
+    expect(await call("audit now")).toEqual(usage);
     for (const arg of ["", "stats", "stats 30d", "all"]) {
       const out = await call(arg);
       expect(out.type).toBe("text");
       expect(out.value).toMatch(/^Effort router/);
     }
+  });
+});
+
+describe("/route audit", () => {
+  const FIXTURE = path.join(import.meta.dir, "fixtures", "router", "transcript.jsonl");
+  const FIXTURE_SESSION = "5e551011-0000-4000-8000-000000000001";
+  let dir, saved;
+  beforeEach(() => {
+    saved = process.env.CLAUDE_CONFIG_DIR;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-audit-config-"));
+    process.env.CLAUDE_CONFIG_DIR = dir;
+  });
+  afterEach(() => {
+    configureRouter({ log: () => true, readLog: () => [] });
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("/route audit runs pending audits within budget", async () => {
+    const project = path.join(dir, "projects", "-repo");
+    fs.mkdirSync(project, { recursive: true });
+    fs.copyFileSync(FIXTURE, path.join(project, `${FIXTURE_SESSION}.jsonl`));
+    const now = Date.parse("2026-11-23T10:00:00.000Z");
+    const marked = (requestId, n) => step({ time: new Date(now - 60000 + n * 1000).toISOString(), session: FIXTURE_SESSION, turn: "u1", step: n, requestId, baseline: "medium", level: "low", why: "router", decision: dec(), audit: true });
+    const records = [marked("req_1", 0), marked("req_2", 1)];
+    const asked = [];
+    const answers = [
+      { verdict: "too low", better: "medium", confidence: 0.8, note: "the fix needed more care" },
+      { verdict: "right", better: "low", confidence: 0.9, note: "routine reading" },
+    ];
+    // the router configured as ensureRouterConfigured would, with a stand-in auditor at $0.03 a
+    // call and an audit budget of $0.05: the second audit would pass it
+    const configure = () => {
+      asked.push("configure");
+      configureRouter({
+        query: async (args) => {
+          asked.push(args.querySource);
+          return { text: JSON.stringify(answers.shift()), usage: null, costUsd: 0.03, model: "claude-opus-5-5", isError: false };
+        },
+        settings: () => ({ routerMode: "shadow", routerModel: "haiku-medium", routerTiming: "step", routerRows: true, routerBudget: 20, routerAuditBudget: 0.05, routerAuditModel: "opus-medium", maxEffort: null }),
+        sessionId: () => "s-now",
+        now: () => now,
+        log: (r) => (records.push(r), true),
+        readLog: () => [...records],
+        envEffort: () => undefined,
+        priceOutput: () => 0,
+      });
+    };
+    const text = await routeAudit({ configure });
+    expect(asked).toEqual(["configure", "meow_router_audit"]);
+    expect(records.filter((r) => r.type === "audit").map((r) => [r.requestId, r.verdict])).toEqual([["req_1", "too low"]]);
+    expect(text.split("\n")).toEqual([
+      "Audited 1 step: 1 too low.",
+      "  too low (medium would have been better): the fix needed more care",
+      "Stopped at the audit budget (routerAuditBudget); the rest wait in the log.",
+    ]);
+
+    // the command asks for at most 10, after configuring the router
+    const runs = [];
+    const order = [];
+    await routeAudit({ configure: () => order.push("configure"), run: async (args) => (order.push("run"), runs.push(args), { done: 3, verdicts: [{ verdict: "right" }, { verdict: "right" }, { verdict: null }], overBudget: false }) });
+    expect(order).toEqual(["configure", "run"]);
+    expect(runs).toEqual([{ max: 10 }]);
+    expect(await routeAudit({ configure: () => {}, run: async () => ({ done: 3, verdicts: [{ verdict: "right" }, { verdict: "right" }, { verdict: null }], overBudget: false }) })).toBe("Audited 3 steps: 2 right, 1 without a verdict.");
+    expect(await routeAudit({ configure: () => {}, run: async () => ({ done: 0, verdicts: [], overBudget: false }) })).toBe("No step audited: none is pending, or the auditor didn't answer.");
+    // a configure that throws still runs; a run that throws says so
+    expect(await routeAudit({ configure: () => { throw new Error("x"); }, run: async () => ({ done: 0, verdicts: [], overBudget: true }) })).toBe("No step audited.\nStopped at the audit budget (routerAuditBudget); the rest wait in the log.");
+    expect(await routeAudit({ configure: () => {}, run: async () => { throw new Error("x"); } })).toBe("No step audited: none is pending, or the auditor didn't answer.");
   });
 });
