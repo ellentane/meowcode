@@ -20,9 +20,12 @@ const DAY = 864e5;
 
 // A model × kind × level cell needs this many steps before its mean prices anything.
 export const MIN_CELL = 20;
-// The go-live criteria are judged only on this many shadow audits and mid-loop decisions.
+// The go-live criteria are judged only on this many shadow audits.
 export const MIN_GO_LIVE = 20;
-export const GO_LIVE = { withinOne: 0.8, tooLow: 0.1, midLoopReady: 0.6 };
+// Audit right or one level off, and too low (spec §6). The offline replay also gates on the lag
+// cost, which shadow data can't measure, so mid-loop ready-in-time is reported here as
+// information only (Ruling 24).
+export const GO_LIVE = { withinOne: 0.8, tooLow: 0.1 };
 export const ROLLBACK = { days: 14, points: 5, pauseShare: 0.05 };
 const RECENT = 10;
 const MISSES = 5;
@@ -140,10 +143,9 @@ function goLive(steps, audits, joinAudit) {
   const pass = {
     withinOne: withinOne !== null && withinOne >= GO_LIVE.withinOne,
     tooLow: tooLow !== null && tooLow <= GO_LIVE.tooLow,
-    midLoopReady: midLoopReady !== null && midLoopReady >= GO_LIVE.midLoopReady,
   };
-  const enough = n >= MIN_GO_LIVE && mid.length >= MIN_GO_LIVE;
-  const status = !enough ? "too few" : pass.withinOne && pass.tooLow && pass.midLoopReady ? "met" : "not met";
+  const enough = n >= MIN_GO_LIVE;
+  const status = !enough ? "too few" : pass.withinOne && pass.tooLow ? "met" : "not met";
   return { status, audits: n, withinOne, tooLow, midLoop: mid.length, midLoopReady, pass };
 }
 
@@ -508,13 +510,13 @@ function renderOverview(o) {
   const g = o.goLive;
   if (g) {
     const head = g.status === "too few"
-      ? `too few to judge (${plural(g.audits, "audit")}, ${plural(g.midLoop, "mid-loop decision")}; needs ${MIN_GO_LIVE} of each)`
+      ? `too few to judge (${plural(g.audits, "audit")}; needs ${MIN_GO_LIVE})`
       : `${g.status} (${plural(g.audits, "audit")}, ${plural(g.midLoop, "mid-loop decision")})`;
     const mark = (ok, x) => (x === null ? "no data" : ok ? "ok" : "fails");
     out.push(`  go-live (shadow): ${head}`);
     out.push(`    right or one level off ${pct(g.withinOne)} (needs ${pct(GO_LIVE.withinOne)}): ${mark(g.pass.withinOne, g.withinOne)}`);
     out.push(`    too low ${pct(g.tooLow)} (at most ${pct(GO_LIVE.tooLow)}): ${mark(g.pass.tooLow, g.tooLow)}`);
-    out.push(`    mid-loop ready in time ${pct(g.midLoopReady)} (needs ${pct(GO_LIVE.midLoopReady)}): ${mark(g.pass.midLoopReady, g.midLoopReady)}`);
+    out.push(`    mid-loop ready in time ${pct(g.midLoopReady)} (information only)`);
   }
   return out;
 }

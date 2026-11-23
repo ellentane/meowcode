@@ -305,15 +305,21 @@ describe("go-live and rollback", () => {
   test("go-live criteria and rollback trigger", () => {
     const met = summarizeRouter(shadowData({ right: 16, oneOff: 2, tooLow: 2, ready: 12, of: 20 }), { since: SINCE, now: NOW }).overview.goLive;
     expect(met).toMatchObject({ status: "met", audits: 20, withinOne: 0.9, tooLow: 0.1, midLoop: 20, midLoopReady: 0.6 });
-    expect(met.pass).toEqual({ withinOne: true, tooLow: true, midLoopReady: true });
+    expect(met.pass).toEqual({ withinOne: true, tooLow: true });
 
     const tooLow = summarizeRouter(shadowData({ right: 17, oneOff: 0, tooLow: 3, ready: 20, of: 20 }), { since: SINCE, now: NOW }).overview.goLive;
     expect(tooLow.status).toBe("not met");
-    expect(tooLow.pass).toEqual({ withinOne: true, tooLow: false, midLoopReady: true });
+    expect(tooLow.pass).toEqual({ withinOne: true, tooLow: false });
 
-    const slow = summarizeRouter(shadowData({ right: 20, oneOff: 0, tooLow: 0, ready: 11, of: 20 }), { since: SINCE, now: NOW }).overview.goLive;
-    expect(slow.status).toBe("not met");
-    expect(slow.pass.midLoopReady).toBe(false);
+    // ready-in-time is reported but gates nothing (Ruling 24): a slow router with good audits is met,
+    // and the audits alone decide whether there is enough to judge
+    const slow = summarizeRouter(shadowData({ right: 20, oneOff: 0, tooLow: 0, ready: 1, of: 20 }), { since: SINCE, now: NOW }).overview.goLive;
+    expect(slow).toMatchObject({ status: "met", midLoopReady: 0.05 });
+    const noMid = summarizeRouter(shadowData({ right: 20, oneOff: 0, tooLow: 0, ready: 0, of: 0 }), { since: SINCE, now: NOW }).overview.goLive;
+    expect(noMid).toMatchObject({ status: "met", midLoop: 0, midLoopReady: null });
+    const slowText = renderRouterStats(summarizeRouter(shadowData({ right: 20, oneOff: 0, tooLow: 0, ready: 1, of: 20 }), { since: SINCE, now: NOW }));
+    expect(slowText).toContain("mid-loop ready in time 5% (information only)");
+    expect(slowText).not.toContain("needs 60");
 
     const few = summarizeRouter(shadowData({ right: 5, oneOff: 0, tooLow: 0, ready: 5, of: 5 }), { since: SINCE, now: NOW }).overview.goLive;
     expect(few.status).toBe("too few");
