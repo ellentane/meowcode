@@ -228,8 +228,9 @@ const NOT_A_PROMPT = /^\s*(\[Request interrupted by user|<command-name>|<local-c
 
 // A user entry that starts a turn: text (not tool results), not meta, not a compaction summary,
 // and not one of upstream's command echoes. A task notification starts a turn too, as it does
-// in the query loop.
-function isPrompt(entry) {
+// in the query loop. The router's runtime names its turns with the same test, so the turn ids
+// in its records match the ones derived here from the transcript.
+export function isPrompt(entry) {
   if (entry?.type !== "user" || entry.isMeta || entry.isCompactSummary || entry.isVisibleInTranscriptOnly) return false;
   const content = entry.message?.content;
   if (typeof content !== "string" && !Array.isArray(content)) return false;
