@@ -80,7 +80,8 @@ describe("classifier", () => {
     expect(call.systemPrompt).toBe(CLASSIFY_PROMPT);
     expect(call.schema).toBe(CLASSIFY_SCHEMA);
     expect(call.querySource).toBe("meow_router_signal");
-    expect(call.maxTokens).toBe(1000);
+    // thinking shares the cap with the answer (ruling 20)
+    expect(call.maxTokens).toBe(4000);
     expect(call.model).toBe("sonnet");
     expect(call.effort).toBe("low");
     expect(call.signal).toBe(controller.signal);
@@ -429,7 +430,7 @@ describe("auditor", () => {
     expect(call.systemPrompt).toBe(AUDIT_PROMPT);
     expect(call.schema).toBe(AUDIT_SCHEMA);
     expect(call.querySource).toBe("meow_router_audit");
-    expect(call.maxTokens).toBe(4000);
+    expect(call.maxTokens).toBe(16000);
     expect(call.model).toBe("opus");
     expect(call.effort).toBe("high");
     expect(call.signal).toBe(controller.signal);

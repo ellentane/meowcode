@@ -57,6 +57,11 @@ async function ask(query, args, parse, empty) {
   return { ...(parsed ?? empty), costUsd };
 }
 
+// The side queries' token caps. The answers are short, but adaptive thinking shares the cap with
+// them, and an answer cut at the cap is lost.
+const SIGNAL_MAX_TOKENS = 4000;
+const AUDIT_MAX_TOKENS = 16000;
+
 // ---- the next message's signal -------------------------------------------------------------------
 
 export const SIGNAL_KINDS = ["correction", "follow-up", "approval", "new task", "other"];
@@ -119,7 +124,7 @@ export async function classifyNextMessage({ previous, message, query, signal, mo
   ].join("\n\n");
   return ask(
     query,
-    { systemPrompt: CLASSIFY_PROMPT, userPrompt, schema: CLASSIFY_SCHEMA, model, effort, querySource: "meow_router_signal", maxTokens: 1000, signal },
+    { systemPrompt: CLASSIFY_PROMPT, userPrompt, schema: CLASSIFY_SCHEMA, model, effort, querySource: "meow_router_signal", maxTokens: SIGNAL_MAX_TOKENS, signal },
     parseSignal,
     { kind: null, severity: null },
   );
@@ -543,7 +548,7 @@ export async function auditStep({ excerpt, decision, baseline, caps, query, choi
   ].join("\n\n");
   return ask(
     query,
-    { systemPrompt: AUDIT_PROMPT, userPrompt, schema: AUDIT_SCHEMA, model, effort, querySource: "meow_router_audit", maxTokens: 4000, signal },
+    { systemPrompt: AUDIT_PROMPT, userPrompt, schema: AUDIT_SCHEMA, model, effort, querySource: "meow_router_audit", maxTokens: AUDIT_MAX_TOKENS, signal },
     parseAudit,
     { verdict: null, better: null, confidence: null, note: null },
   );

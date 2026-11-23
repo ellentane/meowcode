@@ -160,7 +160,8 @@ describe("meow-router-client", () => {
     expect(c.model).toBe("sonnet");
     expect(c.effort).toBe("low");
     expect(c.querySource).toBe("meow_router");
-    expect(c.maxTokens).toBe(2000);
+    // thinking shares the cap with the answer (ruling 20)
+    expect(c.maxTokens).toBe(6000);
     expect(c.systemPrompt).toBe(ROUTER_SYSTEM_PROMPT);
     expect(c.userPrompt).toContain("## Request\nfix it");
     expect(c.schema).toBe(DECISION_SCHEMA);

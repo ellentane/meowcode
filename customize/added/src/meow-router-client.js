@@ -151,7 +151,8 @@ export function decide({ digest, choice, query, signal, timeoutMs = THRESHOLDS.d
           model,
           effort,
           querySource: "meow_router",
-          maxTokens: 2000,
+          // the answer is short, but adaptive thinking shares this cap with it
+          maxTokens: 6000,
           signal: inner.signal,
         }),
       );
