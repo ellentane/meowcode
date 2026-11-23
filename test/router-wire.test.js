@@ -140,13 +140,14 @@ const DEPS = { now: () => "2026-11-23T10:00:30.000Z", uuid: () => "line-uuid" };
 // response has streamed (`replies`, one assistant message per content block, as upstream yields
 // them, and `uses`, its tool calls), then `between` while the tools run, then the results once
 // they are done (`results`, the step's tool-result messages), then the line where the next request
-// is built. `main` is the loop's main-thread test. Returns the step's results as the next request
+// is built. `main` is the loop's main-thread test, `aborted` its turn's abort signal. Returns the step's results as the next request
 // gets them and what the blocks yielded, in order.
-async function loopStep(up, { main = true, replies = [], uses = [], results = [], between } = {}) {
+async function loopStep(up, { main = true, replies = [], uses = [], results = [], between, aborted = false } = {}) {
   const n = up.loop.names;
   const toolResults = [...results];
   const scope = {
     [n.isMainThread]: main,
+    [n.context]: { abortController: { signal: { aborted } } },
     [n.assistantMessages]: replies,
     [n.toolUseBlocks]: uses,
     [n.toolResults]: toolResults,
@@ -159,7 +160,8 @@ async function loopStep(up, { main = true, replies = [], uses = [], results = []
   const yielded = await runLoopBlock(up.loop.dispatch, scope);
   await between?.();
   yielded.push(...(await runLoopBlock(up.loop.results, scope)));
-  yielded.push(...(await runLoopBlock(up.loop.line, scope)));
+  // an aborted turn leaves the loop (upstream's aborted-tools path) before the next request is built
+  if (!aborted) yielded.push(...(await runLoopBlock(up.loop.line, scope)));
   return { toolResults, yielded };
 }
 
@@ -735,6 +737,29 @@ suite("the query loop's router wiring", () => {
     up.router.endTurn({});
     expect(h.steps().map((s) => [s.level, s.line, s.switched])).toEqual([["high", false, false], ["high", false, false], ["low", true, true]]);
     expect(h.records.find((r) => r.type === "turn")).toMatchObject({ switches: 1 });
+  });
+
+  test("a denied call is no failed check, and an aborted step reports no results", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h);
+    c.user();
+    await answer(h, "high");
+    c.request();
+    // a command a permission rule denied: upstream marks its result's message toolDenialKind
+    const bash = { type: "tool_use", id: "toolu_deny", name: "Bash", input: { command: "rm -rf build" } };
+    const denied = { ...toolResult("toolu_deny", "Permission to use Bash has been denied.", true), toolDenialKind: "permission-rule" };
+    let step = await loopStep(up, { replies: [reply("a-deny", bash)], uses: [bash], results: [denied] });
+    c.messages.push(reply("a-deny", bash), ...step.toolResults);
+    c.request();
+    // a command the user interrupted: the turn is aborted, so the step reports no results
+    const test = { type: "tool_use", id: "toolu_int", name: "Bash", input: { command: "npm test" } };
+    const interrupted = { ...toolResult("toolu_int", "Interrupted by user", true), toolDenialKind: "interrupted" };
+    step = await loopStep(up, { replies: [reply("a-int", test)], uses: [test], results: [interrupted], aborted: true });
+    up.router.endTurn({ interrupted: true });
+    expect(h.steps().map((s) => [s.tools, s.outcome])).toEqual([[["Bash"], "error"], [["Bash"], null]]);
+    expect(h.records.find((r) => r.type === "turn")).toMatchObject({ failedChecks: 0, interrupted: true });
   });
 
   test("no line and no decision for subagent loops", async () => {

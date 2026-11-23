@@ -269,7 +269,9 @@ const MAIN_THREAD_RE = (isMain, options) => new RegExp(`^ *let (\\w+) = ${escape
 //   - the step's lists: `let { assistantMessages, toolResults, toolUseBlocks } = queryState;`;
 //   - where the step's remaining tool results are collected, once the response has streamed:
 //     `let remainingResults = queryState.streamingToolExecutor.getRemainingResults();`;
-//   - `markQueryCheckpoint("query_tool_execution_end");`, once the tools are done;
+//   - `markQueryCheckpoint("query_tool_execution_end");`, once the tools are done, and after it the
+//     main thread's own bookkeeping, skipped once the turn was aborted: `if (isMainThreadQuery &&
+//     !toolUseContext.abortController.signal.aborted) { ...(); }`;
 //   - the end-turn message, made with the loop's deps (`let endTurnMessage = mcpEndTurnOverride({
 //     ..., deps: modelCallContext, makeUserMessage: createUserMessage });`) and added last:
 //     `if (endTurnMessage) { yield endTurnMessage; toolResults.push(endTurnMessage); }`, then
@@ -282,6 +284,7 @@ const LINE_RE = /^( *)markQueryCheckpoint\("query_recursive_call"\);\n/gm;
 const END_RE = /^( *)let (\w+) = [\w$]+\(\{\n(?:\1  [^\n]*\n)*?\1  deps: (\w+),\n\1  makeUserMessage: createUserMessage\n\1\}\);\n/gm;
 const PUSH_RE = (end) => new RegExp(`^( *)if \\(${escapeRe(end)}\\) \\{\\n\\1  yield ${escapeRe(end)};\\n\\1  (\\w+)\\.push\\(${escapeRe(end)}\\);\\n\\1\\}\\n`, "gm");
 const NEXT_RE = /^ *messages: \[\.\.\.\w+, \.\.\.(\w+), \.\.\.(\w+)\],\n/m;
+const ABORT_RE = (isMain) => new RegExp(`^( *)if \\(${escapeRe(isMain)} && !(\\w+)\\.abortController\\.signal\\.aborted\\) \\{\\n\\1  [\\w$]+\\(\\);\\n\\1\\}\\n`, "gm");
 
 // The inserted code, from the names it was found with: `dispatch` goes just before the remaining
 // results are collected, `results` just after the tools' checkpoint, `line` just before the next
@@ -303,14 +306,16 @@ ${i}  } catch {}
 ${i}}
 `;
 const resultsBlock = (i, n) => `${i}${MARK} (meow-router-session.js): the step's tool results, joined to its calls by
-${i}// tool_use_id as upstream's tool-use summary joins them
-${i}if (${n.isMainThread}) {
+${i}// tool_use_id as upstream's tool-use summary joins them, each with the denial or cancellation upstream
+${i}// marks its message with (toolDenialKind). None once the turn was aborted, as upstream's own bookkeeping
+${i}// here skips it: cancelled tools are no outcome.
+${i}if (${n.isMainThread} && !${n.context}.abortController.signal.aborted) {
 ${i}  try {
-${i}    let meowBlocks = ${n.toolResults}.flatMap((meowMessage) => meowMessage.type === "user" && Array.isArray(meowMessage.message.content) ? meowMessage.message.content.filter((meowBlock) => meowBlock?.type === "tool_result") : []);
+${i}    let meowBlocks = ${n.toolResults}.flatMap((meowMessage) => meowMessage.type === "user" && Array.isArray(meowMessage.message.content) ? meowMessage.message.content.filter((meowBlock) => meowBlock?.type === "tool_result").map((meowBlock) => ({ meowBlock, meowDenial: meowMessage.toolDenialKind })) : []);
 ${i}    onToolResults({
 ${i}      results: ${n.toolUseBlocks}.flatMap((meowToolUse) => {
-${i}        let meowBlock = meowBlocks.find((meowResult) => meowResult.tool_use_id === meowToolUse.id);
-${i}        return meowBlock ? [{ tool_use_id: meowToolUse.id, name: meowToolUse.name, content: meowBlock.content, is_error: meowBlock.is_error }] : [];
+${i}        let meowResult = meowBlocks.find(({ meowBlock }) => meowBlock.tool_use_id === meowToolUse.id);
+${i}        return meowResult ? [{ tool_use_id: meowToolUse.id, name: meowToolUse.name, content: meowResult.meowBlock.content, is_error: meowResult.meowBlock.is_error, toolDenialKind: meowResult.meowDenial }] : [];
 ${i}      })
 ${i}    });
 ${i}  } catch {}
@@ -382,12 +387,17 @@ function locateLoop(text, file) {
   if (!mq) throw new AnchorMissing(`${file}: prepareQueryTurn's main-query test (let isMainQuery = querySource.startsWith("repl_main_thread") || querySource === "sdk";) before its loop`);
   const mt = allMatches(MAIN_THREAD_RE(mq[1], options), fn, 0, start).at(-1);
   if (!mt) throw new AnchorMissing(`${file}: prepareQueryTurn's main-thread test (let isMainThreadQuery = ${mq[1]} && !${options}.toolUseContext.agentId;) before its loop`);
+  // the abort test of the main thread's own bookkeeping just after the tools' checkpoint (after
+  // this patch's results block, once applied)
+  const abort = allMatches(ABORT_RE(mt[1]), fn, results.index, line.at)[0];
+  if (!abort) throw new AnchorMissing(`${file}: the main thread's bookkeeping after the tools' checkpoint (if (${mt[1]} && !context.abortController.signal.aborted) { ...(); })`);
   const names = {
     isMainThread: mt[1],
     assistantMessages: local.assistantMessages,
     toolUseBlocks: local.toolUseBlocks,
     toolResults: local.toolResults,
     deps: endTurn[3],
+    context: abort[2],
     options,
     querySource: mq[2],
   };
@@ -634,9 +644,9 @@ async function checkDispatch(code, n, file) {
 }
 
 // The results: a main-thread step hands onToolResults each answered call's result, joined by
-// tool_use_id (name, content, is_error), and leaves out a call with no result and anything that
-// isn't a tool result; another loop's step hands it nothing; a router that throws never stops the
-// loop.
+// tool_use_id (name, content, is_error, and its message's toolDenialKind), and leaves out a call
+// with no result and anything that isn't a tool result; an aborted turn's step and another loop's
+// step hand it nothing; a router that throws never stops the loop.
 async function checkResults(code, n, file) {
   const fail = loopFail(file, "results");
   const uses = [
@@ -644,19 +654,19 @@ async function checkResults(code, n, file) {
     { type: "tool_use", id: "t2", name: "Bash", input: {} },
     { type: "tool_use", id: "t3", name: "Edit", input: {} },
   ];
-  const failed = [{ type: "text", text: "Exit code 1" }];
+  const denied = [{ type: "text", text: "Permission to use Bash has been denied." }];
   const toolResults = [
-    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: failed, is_error: true }, { type: "text", text: "a note" }] } },
+    { type: "user", toolDenialKind: "permission-rule", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: denied, is_error: true }, { type: "text", text: "a note" }] } },
     { type: "attachment", attachment: { type: "edited_text_file" } },
     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok", is_error: false }] } },
     { type: "user", message: { role: "user", content: "a plain message" } },
   ];
-  const run = async (main, results) => {
+  const run = async (main, results, aborted = false) => {
     const calls = [];
     let yielded = [];
     let threw = null;
     try {
-      yielded = await runLoopBlock(code, { [n.isMainThread]: main, [n.toolUseBlocks]: uses, [n.toolResults]: toolResults, onToolResults: (args) => (calls.push(args), results?.()) });
+      yielded = await runLoopBlock(code, { [n.isMainThread]: main, [n.context]: { abortController: { signal: { aborted } } }, [n.toolUseBlocks]: uses, [n.toolResults]: toolResults, onToolResults: (args) => (calls.push(args), results?.()) });
     } catch (e) {
       threw = e?.message ?? String(e);
     }
@@ -665,12 +675,15 @@ async function checkResults(code, n, file) {
   const main = await run(true);
   const want = [
     { tool_use_id: "t1", name: "Read", content: "ok", is_error: false },
-    { tool_use_id: "t2", name: "Bash", content: failed, is_error: true },
+    { tool_use_id: "t2", name: "Bash", content: denied, is_error: true, toolDenialKind: "permission-rule" },
   ];
   if (main.threw || main.calls.length !== 1 || Object.keys(main.calls[0]).join() !== "results") fail("a main step reports its results once", main);
-  if (JSON.stringify(main.calls[0].results) !== JSON.stringify(want) || main.calls[0].results[1].content !== failed) fail("each answered call's result, joined by tool_use_id", main.calls[0].results);
+  const got = main.calls[0].results;
+  if (JSON.stringify(got) !== JSON.stringify(want) || got[1].content !== denied || !("toolDenialKind" in got[0]) || got[0].toolDenialKind !== undefined) fail("each answered call's result, joined by tool_use_id, with its message's denial", got);
   const other = await run(false);
   if (other.calls.length || other.yielded.length || other.threw) fail("another loop's step reports nothing", other);
+  const aborted = await run(true, undefined, true);
+  if (aborted.calls.length || aborted.threw) fail("an aborted turn's step reports no results", aborted);
   const thrown = await run(true, () => {
     throw new Error("x");
   });

@@ -397,6 +397,49 @@ describe("deciding and applying", () => {
     expect(h.turns()[0]).toMatchObject({ switches: 1, levels: { high: 2, low: 2 } });
   });
 
+  test("a denied or cancelled call is no failed check", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high"));
+    send(h);
+    // an edit, then calls that never ran: a command a permission rule denied, an edit the user
+    // rejected and a command the user interrupted, each an error carrying upstream's marker
+    let tu = dispatch(h, [
+      { name: "Edit", input: { file_path: "/repo/a.js" } },
+      { name: "Bash", input: { command: "npm test" } },
+      { name: "Edit", input: { file_path: "/repo/b.js" } },
+      { name: "Bash", input: { command: "npm run build" } },
+    ]);
+    onToolResults({
+      results: [
+        { tool_use_id: tu[0].id, name: "Edit", content: "ok", is_error: false },
+        { tool_use_id: tu[1].id, name: "Bash", content: "Permission to use Bash has been denied.", is_error: true, toolDenialKind: "permission-rule" },
+        { tool_use_id: tu[2].id, name: "Edit", content: "The user doesn't want to proceed with this tool use.", is_error: true, toolDenialKind: "user-rejected" },
+        { tool_use_id: tu[3].id, name: "Bash", content: "Interrupted by user", is_error: true, toolDenialKind: "interrupted" },
+      ],
+    });
+    stepLine();
+    send(h);
+    // the same file edited again: not a redo, since nothing failed in between
+    tu = dispatch(h, [{ name: "Edit", input: { file_path: "/repo/a.js" } }]);
+    results(tu);
+    stepLine();
+    send(h);
+    // a command that ran and failed is a failed check, and the edit after it a redo
+    tu = dispatch(h, [{ name: "Bash", input: { command: "npm test" } }]);
+    results(tu, [{ content: "Exit code 1\n1 failing", is_error: true }]);
+    stepLine();
+    send(h);
+    tu = dispatch(h, [{ name: "Edit", input: { file_path: "/repo/a.js" } }]);
+    results(tu);
+    stepLine();
+    send(h);
+    endTurn({});
+    expect(h.turns()[0]).toMatchObject({ failedChecks: 1, redo: 1 });
+    // the denials still make their step an error
+    expect(h.steps().map((st) => st.outcome)).toEqual(["error", "ok", "error", "ok", null]);
+  });
+
   test("drops a decision from an ended turn", async () => {
     const h = harness();
     // still in flight when the user interrupts

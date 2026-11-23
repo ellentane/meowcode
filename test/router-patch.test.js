@@ -57,7 +57,7 @@ function unpatchEngine(text) {
 function unpatchLoop(text) {
   let out = text.replace('import { onToolCallsDispatched, onToolResults, stepLine } from "../../meow-router-session.js";\n', "");
   // each block: its comment, then `if (<main thread>) {` to the brace at its own indentation
-  const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\)[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m;
+  const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\)[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \([^\n]*\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m;
   for (let k = 0; k < 3; k++) out = out.replace(block, "");
   if (/meowcode: effort router|onToolCallsDispatched|onToolResults|stepLine|meowLine/.test(out)) throw new Error("the query loop still holds some of patch 74 after taking it out");
   return out;
@@ -124,11 +124,11 @@ suite("patch 74: the request builder", () => {
     expect(declared.index).toBeLessThan(fn.indexOf("\n  async function* "));
     expect(fn.search(/\n *if \(!\w+\.needsFollowUp\) \{\n/)).toBeLessThan(dispatch.index);
     // the step's results: right after the tools' checkpoint, joined to the same calls
-    const results = new RegExp(`\\n( *)markQueryCheckpoint\\("query_tool_execution_end"\\);\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain}\\) \\{\\n\\1  try \\{\\n\\1    let meowBlocks = (\\w+)\\.flatMap\\([^\\n]*\\n\\1    onToolResults\\(\\{\\n\\1      results: ${dispatch[4]}\\.flatMap\\(`).exec(fn);
+    const results = new RegExp(`\\n( *)markQueryCheckpoint\\("query_tool_execution_end"\\);\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain} && !(\\w+)\\.abortController\\.signal\\.aborted\\) \\{\\n\\1  try \\{\\n\\1    let meowBlocks = (\\w+)\\.flatMap\\([^\\n]*meowMessage\\.toolDenialKind[^\\n]*\\n\\1    onToolResults\\(\\{\\n\\1      results: ${dispatch[4]}\\.flatMap\\((?:[^\\n]*\\n){2}[^\\n]*toolDenialKind: meowResult\\.meowDenial \\}\\] : \\[\\];\\n(?:[^\\n]*\\n){4}\\1if \\(${isMain} && !\\2\\.abortController\\.signal\\.aborted\\) \\{\\n`).exec(fn);
     expect(results).not.toBeNull();
     // the line: after the end-turn message, just before the next request's checkpoint, yielded
     // and added to the same results the next request is built from
-    const toolResults = results[2];
+    const toolResults = results[3];
     const line = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  yield \\2;\\n\\1  ${toolResults}\\.push\\(\\2\\);\\n\\1\\}\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain}\\) \\{\\n\\1  let meowLine;\\n\\1  try \\{\\n\\1    let meowText = stepLine\\(\\);\\n\\1    meowLine = meowText \\? createUserMessage\\(\\{\\n\\1      content: meowText,\\n\\1      isMeta: true,\\n\\1      turnCompanion: true,\\n\\1      now: (\\w+)\\.now,\\n\\1      uuidFn: \\3\\.uuid\\n\\1    \\}\\) : undefined;\\n\\1  \\} catch \\{\\}\\n\\1  if \\(meowLine\\) \\{\\n\\1    yield meowLine;\\n\\1    ${toolResults}\\.push\\(meowLine\\);\\n\\1  \\}\\n\\1\\}\\n\\1markQueryCheckpoint\\("query_recursive_call"\\);\\n(?:[^\\n]*\\n){1,12}? *messages: \\[\\.\\.\\.\\w+, \\.\\.\\.${dispatch[3]}, \\.\\.\\.${toolResults}\\],\\n`).exec(fn);
     expect(line).not.toBeNull();
     // the line's clock and uuids are the end-turn message's
@@ -176,7 +176,9 @@ suite("patch 74: the request builder", () => {
         const block = /^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): the step's tool calls[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m.exec(t)[0];
         return t.replace(block, "").replace('markQueryCheckpoint("query_tool_execution_end");\n', (m) => m + block);
       },
-      "results without is_error": (t) => t.replace(", is_error: meowBlock.is_error }", " }"),
+      "results without is_error": (t) => t.replace(", is_error: meowResult.meowBlock.is_error,", ","),
+      "results without the denial": (t) => t.replace(", toolDenialKind: meowResult.meowDenial }", " }"),
+      "results after an abort": (t) => t.replace(/^( *)if \((\w+) && !\w+\.abortController\.signal\.aborted\) \{\n(\1  try \{\n\1    let meowBlocks = )/m, "$1if ($2) {\n$3"),
       "the line not yielded": (t) => t.replace(/^( *)yield meowLine;\n/m, ""),
       "the line not added to the step's results": (t) => t.replace(/^( *)\w+\.push\(meowLine\);\n/m, ""),
       "the line not meta": (t) => t.replace(/^( *)content: meowText,\n\1isMeta: true,\n/m, "$1content: meowText,\n"),

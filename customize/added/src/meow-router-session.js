@@ -1080,9 +1080,12 @@ function dispatched({ assistantText, toolUses, messageUuid, thinkingMs }) {
   );
 }
 
-// The step's tool results, [{ tool_use_id, name, content, is_error }]. A result failed when its
-// is_error says so or when it reports failing tests; the digest's exit-code reading is used only
-// when a result carries no is_error, since it can misread a command's output.
+// The step's tool results, [{ tool_use_id, name, content, is_error, toolDenialKind }]. A result
+// failed when its is_error says so or when it reports failing tests; the digest's exit-code reading
+// is used only when a result carries no is_error, since it can misread a command's output. A call
+// the user or a permission rule denied, or that was cancelled, carries upstream's toolDenialKind
+// (user-rejected, permission-rule, automode-*, interrupted, cancelled): it never ran, so it is no
+// failed check, though its is_error still makes the step's outcome an error.
 export function onToolResults(args) {
   guard(() => resultsIn(args && typeof args === "object" ? args : {}));
 }
@@ -1105,8 +1108,9 @@ function resultsIn({ results }) {
     const errored = typeof r.is_error === "boolean" ? r.is_error : d.exitCode !== null && d.exitCode !== 0;
     const call = step.calls.find((c) => c.id !== undefined && c.id === r.tool_use_id);
     const name = isString(r.name) ? r.name : call?.name ?? "unknown";
-    // a failed check: a failed command or failing tests
-    const failedCheck = tests || (errored && toolCategory([name]) === "shell");
+    // a failed check: a failed command or failing tests, never a call that was denied or cancelled
+    const denied = isString(r.toolDenialKind);
+    const failedCheck = !denied && (tests || (errored && toolCategory([name]) === "shell"));
     const fact = { name, failed: errored || tests, failedCheck };
     if (call) facts.set(call, fact);
     else unmatched.push(fact);
