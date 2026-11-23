@@ -24,9 +24,10 @@
 //     test its prompt boundaries use) clears the routed level. Input the user typed while a turn
 //     ran reaches that turn as queued_command attachments inside the query loop, and tool
 //     results come back there too; neither passes through here, so neither clears it;
-//   - the turn's note (the same place): that turn also gets a meta message stating the level it
-//     runs at (upstream's getModelEffortLevel for the turn's model, from the turn's effort or the
-//     session's), from meow-route.js routeTurnNote, only where the turn's model takes
+//   - the turn's note (the same place): that turn also gets a meta message stating the level its
+//     requests will run at (meow-route.js turnLevel: upstream's resolveEffortLevel for the turn's
+//     model with the turn's effort over the session's, capped by the model's ceiling), from
+//     meow-route.js routeTurnNote, only where the turn's model takes
 //     per-message effort and the API hasn't turned it down. It joins the turn's new messages, so it is
 //     stored with the turn and the history stays append-only. Without it the model can't see its
 //     level and is never asked to choose one;
@@ -63,7 +64,7 @@ const sessionImports = (file) => [
   `import { RouteTool, routeEvent, routedEffort, subscribeRoutedEffort, routedEffortLabel, routeTurnNote } from "${specifier(file, "meow-route.js")}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
 ];
-const SESSION_NAMES = ["isHumanUserMessage", "useSyncExternalStore", "RouteTool", "routeEvent", "routedEffort", "subscribeRoutedEffort", "routedEffortLabel", "readSubagentSettings", "routeTurnNote", "getModelEffortLevel", "resolveSessionEffort", "createUserMessage"];
+const SESSION_NAMES = ["isHumanUserMessage", "useSyncExternalStore", "RouteTool", "routeEvent", "routedEffort", "subscribeRoutedEffort", "routedEffortLabel", "readSubagentSettings", "routeTurnNote", "resolveSessionEffort", "createUserMessage"];
 
 // the pool: its cache key (an object of the pool's inputs), the cache check and the final tools
 const KEY_RE = /^( *)let (\w+) = \{\n( *)toolPermissionContext: (\w+)\.toolPermissionContext,\n *mcpTools: \4\.mcp\.tools,\n/m;
@@ -139,7 +140,7 @@ ${ri}// Queued input and tool results reach a running turn inside the query loop
 ${ri}if (${isMain} && ${newMessages}.some(isHumanUserMessage)) {
 ${ri}  routeEvent({ type: "user_turn" });
 ${ri}  ${NOTE_MARK}, as a meta message stored with the turn
-${ri}  let meowTurnNote = routeTurnNote({ model: ${model}, level: getModelEffortLevel(${model}, ${turnEffort} ?? resolveSessionEffort(${store}.getState(), ${model})) });
+${ri}  let meowTurnNote = routeTurnNote({ model: ${model}, turnEffort: ${turnEffort}, sessionEffort: resolveSessionEffort(${store}.getState(), ${model}) });
 ${ri}  if (meowTurnNote) {
 ${ri}    ${newMessages}.push(createUserMessage({ content: meowTurnNote, isMeta: true }));
 ${ri}  }
@@ -335,7 +336,7 @@ export default {
     // turn's new messages before anything reads them
     const block = run.slice(reset, run.search(OVERRIDE_RE));
     const ended = ENDED_RE(sig[3]).exec(run);
-    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(\\{ model: ${escapeRe(sig[5])}, level: getModelEffortLevel\\(${escapeRe(sig[5])}, ${escapeRe(turnEffortOf(sig))} \\?\\? resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\)\\) \\}\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
+    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(\\{ model: ${escapeRe(sig[5])}, turnEffort: ${escapeRe(turnEffortOf(sig))}, sessionEffort: resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\) \\}\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
     if (!note || !block.includes(NOTE_MARK)) throw new AnchorMissing(`${file}: a new user turn does not get the note stating its level`);
     if (!RUN_IMPL_RE(sig[1], sig[2], sig[3], sig[5], turnEffortOf(sig)).test(run)) throw new AnchorMissing(`${file}: the note's model and turnEffort are not the ones run hands to _runImpl`);
     const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1([\w$]+) = routedEffortLabel\(\2, [\w$]+, meowRoutedEffort, [\w$]+, [\w$]+\);\n\1([\w$]+) = routedEffortLabel\(\3, [\w$]+, meowRoutedEffort, [\w$]+, [\w$]+\);\n/m.exec(text);

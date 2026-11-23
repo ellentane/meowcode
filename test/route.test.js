@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, routeCall: routeWith, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, turnLevel, routeCall: routeWith, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 // a main-session request as the request builder reports one: the user's setting resolves to
@@ -74,18 +74,22 @@ suite("the turn's note: the level a new user turn runs at, where the model reads
     expect(turnNoteText({ level: undefined })).toBeNull();
     expect(turnNoteText({ level: "" })).toBeNull();
   });
-  // a new user turn on a model with per-message effort, at `level`
-  const at = (level, model = "claude-opus-5-5") => ({ model, level });
+  // a new user turn on a model with per-message effort, the session's effort at `level`; upstream's
+  // resolution needs the session's config, so it is stood in for (turn effort over the session's;
+  // test/route-wire.test.js runs it with upstream's own)
+  const at = (level, model = "claude-opus-5-5") => ({ model, sessionEffort: level });
+  const FNS = { resolve: (m, value, o = {}) => o.turnEffort ?? value, normalize: (l) => l, takesEffort: (m) => m !== "no-effort" };
+  const note = (turn, s) => routeTurnNote(turn, s, FNS);
   test("only while self-routing is on, and not under CLAUDE_CODE_EFFORT_LEVEL", () => {
     const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     try {
-      expect(routeTurnNote(at("high"), { selfRouting: true, maxEffort: null })).toBe(turnNoteText({ level: "high" }));
-      expect(routeTurnNote(at("medium"), { selfRouting: true, maxEffort: "high" })).toBe(turnNoteText({ level: "medium", cap: "high" }));
-      expect(routeTurnNote(at("high"), { selfRouting: false, maxEffort: null })).toBeNull();
-      expect(routeTurnNote(at(undefined), { selfRouting: true, maxEffort: null })).toBeNull();
+      expect(note(at("high"), { selfRouting: true, maxEffort: null })).toBe(turnNoteText({ level: "high" }));
+      expect(note(at("medium"), { selfRouting: true, maxEffort: "high" })).toBe(turnNoteText({ level: "medium", cap: "high" }));
+      expect(note(at("high"), { selfRouting: false, maxEffort: null })).toBeNull();
+      expect(note(at(undefined), { selfRouting: true, maxEffort: null })).toBeNull();
       process.env.CLAUDE_CODE_EFFORT_LEVEL = "low";
-      expect(routeTurnNote(at("high"), { selfRouting: true, maxEffort: null })).toBeNull();
+      expect(note(at("high"), { selfRouting: true, maxEffort: null })).toBeNull();
     } finally {
       if (before === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL; else process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
     }
@@ -95,21 +99,35 @@ suite("the turn's note: the level a new user turn runs at, where the model reads
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     const on = { selfRouting: true, maxEffort: null };
     try {
-      expect(routeTurnNote(at("high", "claude-opus-4-6"), on)).toBeNull();
-      expect(routeTurnNote(at("high", "claude-fable-5-2"), on)).toBe(turnNoteText({ level: "high" }));
+      expect(note(at("high", "claude-opus-4-6"), on)).toBeNull();
+      expect(note(at("high", "claude-fable-5-2"), on)).toBe(turnNoteText({ level: "high" }));
       // the last request on this model could not carry the marker (the beta was turned down)
       request("high", { perMessage: false });
-      expect(routeTurnNote(at("high"), on)).toBeNull();
+      expect(note(at("high"), on)).toBeNull();
       request("high");
-      expect(routeTurnNote(at("high"), on)).toBe(turnNoteText({ level: "high" }));
+      expect(note(at("high"), on)).toBe(turnNoteText({ level: "high" }));
     } finally {
       if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
     }
   });
+  test("the level stated is the one the turn's request will run at", () => {
+    // the turn's effort over the session's
+    expect(turnLevel({ model: "claude-opus-5-5", turnEffort: "low", sessionEffort: "high" }, FNS)).toBe("low");
+    expect(turnLevel({ model: "claude-opus-5-5", sessionEffort: "high" }, FNS)).toBe("high");
+    // the model's ceiling, as the last request on that model had it, caps the level
+    mainRouteRequest({ model: "claude-opus-5-5", baseline: "high", perMessage: true, levelFor: (l) => l, ceiling: "high" });
+    expect(turnLevel({ model: "claude-opus-5-5", sessionEffort: "xhigh" }, FNS)).toBe("high");
+    expect(turnLevel({ model: "claude-fable-5-2", sessionEffort: "xhigh" }, FNS)).toBe("xhigh");
+    mainRouteRequest({ model: "claude-opus-5-5", baseline: "high", perMessage: true, levelFor: (l) => l });
+    expect(turnLevel({ model: "claude-opus-5-5", sessionEffort: "xhigh" }, FNS)).toBe("xhigh");
+    // a model that takes no effort, or upstream's resolution throwing: no level, so no note
+    expect(turnLevel({ model: "no-effort", sessionEffort: "high" }, FNS)).toBeUndefined();
+    expect(turnLevel({ model: "claude-opus-5-5", sessionEffort: "high" }, { ...FNS, resolve: () => { throw Error("config"); } })).toBeUndefined();
+  });
   test("settings that can't be read give no note instead of throwing", () => {
     // in bun test the global config is not readable, as before a session allows it
     expect(() => routeTurnNote(at("high"))).not.toThrow();
-    expect(routeTurnNote(at("high"))).toBeNull();
+    expect(note(at("high"))).toBeNull();
   });
 });
 

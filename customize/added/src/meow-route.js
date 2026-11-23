@@ -22,7 +22,7 @@ import { Box2 as Box, Ansi as Text } from "./vendor/ink/screen-renderer.js";
 import { strictObject, string2, enumSchema } from "./vendor/zod/zod.js";
 import { wrapTool } from "./services/api/model-catalog/model-capabilities.js";
 import { isMainAgentContext, supportsPerMessageEffort, resolveModelIdentity } from "./services/api/cloud/cloud-provider-cache.js";
-import { getEffortLevelFromEnvironment } from "./agent/models/permission-effort-config.js";
+import { getEffortLevelFromEnvironment, resolveEffortLevel, normalizeEffortLevel, supportsEffort } from "./agent/models/permission-effort-config.js";
 import { currentSessionId } from "./vendor/lodash/is-equal.js";
 import { EFFORTS, ROUTE_GUIDE_TEXT, clampSubagentChoice } from "./meow-subagent-guide.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
@@ -169,14 +169,36 @@ Self-routing: This turn runs at ${level} effort, the user's setting. Judge the w
 </system-reminder>`;
 }
 
-// The note for a new user turn of the main session on `model` at `level` (what the user's setting
-// resolves to for the turn's model), or null: self-routing off, no effort for this model, effort
-// set by CLAUDE_CODE_EFFORT_LEVEL, or a model where routing isn't cheap (routeAvailable; Route
-// refuses in those cases).
-export function routeTurnNote({ model, level } = {}, s = settings()) {
+// The level a new turn's requests will run at on `model` before any route, the way the request
+// resolves it: upstream's resolveEffortLevel with the turn's effort over the session's (so
+// CLAUDE_CODE_EFFORT_LEVEL and an effort carried over from a refusal fallback rank as they do
+// there, and the level is fitted to the model), capped by the model's effort ceiling as the last
+// request on that model had it, then normalized. A hook's effort for the turn is only known once
+// its requests run; Route reports a level a hook holds then. `fns` stands in for upstream's
+// functions in tests, where the session's config can't be read. Undefined where the model takes
+// no effort or nothing resolves.
+export function turnLevel({ model, turnEffort, sessionEffort } = {}, fns = {}) {
+  const { resolve = resolveEffortLevel, normalize = normalizeEffortLevel, takesEffort = supportsEffort, identity = resolveModelIdentity } = fns;
+  try {
+    if (typeof model !== "string" || !model || !takesEffort(model)) return undefined;
+    let resolved = resolve(model, sessionEffort, { turnEffort });
+    if (resolved === undefined) return undefined;
+    const ceiling = last?.model && last.ceiling && identity(last.model) === identity(model) ? last.ceiling : null;
+    if (ceiling && typeof resolved === "string" && rank(resolved) > rank(ceiling)) resolved = ceiling;
+    return normalize(resolved);
+  } catch {
+    return undefined;
+  }
+}
+
+// The note for a new user turn of the main session on `model`, with the turn's effort and the
+// session's, at the level its requests will run at (turnLevel), or null: self-routing off, no
+// effort for this model, effort set by CLAUDE_CODE_EFFORT_LEVEL, or a model where routing isn't
+// cheap (routeAvailable; Route refuses in those cases).
+export function routeTurnNote({ model, turnEffort, sessionEffort } = {}, s = settings(), fns) {
   try {
     if (!s?.selfRouting || getEffortLevelFromEnvironment() !== undefined || !routeAvailable(model)) return null;
-    return turnNoteText({ level, cap: s.maxEffort });
+    return turnNoteText({ level: turnLevel({ model, turnEffort, sessionEffort }, fns), cap: s.maxEffort });
   } catch {
     return null;
   }
