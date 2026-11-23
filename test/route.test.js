@@ -9,7 +9,7 @@ import path from "node:path";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-route.js`);
 const suite = present ? describe : describe.skip;
-const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, routeEffectText, NO_EFFORT, NO_REQUEST, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
+const { routedEffortFor, summarizeRouteLog, logTurn, routeLogPath, readRouteLog, turnEntry, routedEffortLabel, routeResultText, routedEffortSuffix, RouteTool, routeRefusal, routedEffort, routeEvent, MAIN_ONLY, recordMainLoopUsage, mainLoopTotals, turnNoteText, routeTurnNote, mainRouteRequest, routeEffectText, NO_EFFORT, NO_REQUEST, NO_PER_MESSAGE, reasonText, REASON_MAX } = present ? await import(`${SRC}/meow-route.js`) : {};
 
 const run = (events, state = null) => events.reduce(routedEffortFor, state);
 // a main-session request as the request builder reports one: the user's setting resolves to
@@ -65,24 +65,42 @@ suite("the turn's note: the level a new user turn runs at, where the model reads
     expect(turnNoteText({ level: undefined })).toBeNull();
     expect(turnNoteText({ level: "" })).toBeNull();
   });
+  // a new user turn on a model with per-message effort, at `level`
+  const at = (level, model = "claude-opus-5-5") => ({ model, level });
   test("only while self-routing is on, and not under CLAUDE_CODE_EFFORT_LEVEL", () => {
     const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
     try {
-      expect(routeTurnNote("high", { selfRouting: true, maxEffort: null })).toBe(turnNoteText({ level: "high" }));
-      expect(routeTurnNote("high", { selfRouting: true, maxEffort: "medium" })).toBe(turnNoteText({ level: "high", cap: "medium" }));
-      expect(routeTurnNote("high", { selfRouting: false, maxEffort: null })).toBeNull();
-      expect(routeTurnNote(undefined, { selfRouting: true, maxEffort: null })).toBeNull();
+      expect(routeTurnNote(at("high"), { selfRouting: true, maxEffort: null })).toBe(turnNoteText({ level: "high" }));
+      expect(routeTurnNote(at("medium"), { selfRouting: true, maxEffort: "high" })).toBe(turnNoteText({ level: "medium", cap: "high" }));
+      expect(routeTurnNote(at("high"), { selfRouting: false, maxEffort: null })).toBeNull();
+      expect(routeTurnNote(at(undefined), { selfRouting: true, maxEffort: null })).toBeNull();
       process.env.CLAUDE_CODE_EFFORT_LEVEL = "low";
-      expect(routeTurnNote("high", { selfRouting: true, maxEffort: null })).toBeNull();
+      expect(routeTurnNote(at("high"), { selfRouting: true, maxEffort: null })).toBeNull();
     } finally {
       if (before === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL; else process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
     }
   });
+  test("only on a model that takes per-message effort, and not after the API turned it down", () => {
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    const on = { selfRouting: true, maxEffort: null };
+    try {
+      expect(routeTurnNote(at("high", "claude-opus-4-6"), on)).toBeNull();
+      expect(routeTurnNote(at("high", "claude-fable-5-2"), on)).toBe(turnNoteText({ level: "high" }));
+      // the last request on this model could not carry the marker (the beta was turned down)
+      request("high", { perMessage: false });
+      expect(routeTurnNote(at("high"), on)).toBeNull();
+      request("high");
+      expect(routeTurnNote(at("high"), on)).toBe(turnNoteText({ level: "high" }));
+    } finally {
+      if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
   test("settings that can't be read give no note instead of throwing", () => {
     // in bun test the global config is not readable, as before a session allows it
-    expect(() => routeTurnNote("high")).not.toThrow();
-    expect(routeTurnNote("high")).toBeNull();
+    expect(() => routeTurnNote(at("high"))).not.toThrow();
+    expect(routeTurnNote(at("high"))).toBeNull();
   });
 });
 
@@ -208,6 +226,29 @@ suite("the level a request actually runs at", () => {
       expect(await RouteTool.create({}).validateInput({ effort: "low", reason: "x" })).toMatchObject({ result: false, message: NO_EFFORT });
       await expect(RouteTool.create({}).call({ effort: "low", reason: "x" })).rejects.toThrow(NO_EFFORT);
       expect(routedEffort()).toBeNull();
+    } finally {
+      reset();
+      restore();
+    }
+  });
+  test("a request that can't carry the marker: Route is refused, and a route in force ends there", async () => {
+    const restore = env();
+    reset();
+    try {
+      request("high", { perMessage: false });
+      expect(routeRefusal({})).toBe(NO_PER_MESSAGE);
+      await expect(RouteTool.create({}).call({ effort: "low", reason: "x" })).rejects.toThrow(NO_PER_MESSAGE);
+      // routed on a model with per-message effort, then the session moves to one without it
+      request("high");
+      await RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+      request("high").ran("low");
+      expect(routedEffort()).toBe("low");
+      const moved = request("high", { perMessage: false, model: "claude-opus-4-6" });
+      expect(moved.effort).toBeUndefined();
+      moved.ran("high");
+      expect(routedEffort()).toBeNull();
+      // and it stays ended when the model comes back
+      expect(request("high").effort).toBeUndefined();
     } finally {
       reset();
       restore();

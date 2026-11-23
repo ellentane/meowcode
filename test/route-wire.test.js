@@ -85,6 +85,30 @@ suite("a routed request on the wire", () => {
       if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
     }
   });
+  test("a route in force when the session moves to a model without per-message effort: it ends, and the top-level effort stays the user's", async () => {
+    const { request, route } = await setup();
+    const before = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    route.routeEvent({ type: "user_turn" });
+    try {
+      request();
+      await route.RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+      expect(request().topLevel).toBe("low");
+      const moved = request({ model: OLD });
+      expect([moved.markers, moved.topLevel, moved.resolved]).toEqual([[], "high", "high"]);
+      expect(route.routedEffort()).toBeNull();
+      await expect(route.RouteTool.create({}).call({ effort: "low", reason: "a lookup" })).rejects.toThrow(route.NO_PER_MESSAGE);
+      // the same once the API turned the per-message beta down on a model that takes it
+      const back = request();
+      expect(back.topLevel).toBe("high");
+      await route.RouteTool.create({}).call({ effort: "low", reason: "a lookup" });
+      const rejected = request({ perMessageBeta: false });
+      expect([rejected.markers, rejected.topLevel]).toEqual([[], "high"]);
+    } finally {
+      route.routeEvent({ type: "user_turn" });
+      if (before !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = before;
+    }
+  });
   test("nothing routed: the marker and the top-level effort are the user's", async () => {
     const { request, route } = await setup();
     route.routeEvent({ type: "user_turn" });

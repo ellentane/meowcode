@@ -21,7 +21,7 @@ import { useSyncExternalStore } from "./vendor/react/react.js";
 import { Box2 as Box, Ansi as Text } from "./vendor/ink/screen-renderer.js";
 import { strictObject, string2, enumSchema } from "./vendor/zod/zod.js";
 import { wrapTool } from "./services/api/model-catalog/model-capabilities.js";
-import { isMainAgentContext } from "./services/api/cloud/cloud-provider-cache.js";
+import { isMainAgentContext, supportsPerMessageEffort, resolveModelIdentity } from "./services/api/cloud/cloud-provider-cache.js";
 import { getEffortLevelFromEnvironment } from "./agent/models/permission-effort-config.js";
 import { currentSessionId } from "./vendor/lodash/is-equal.js";
 import { EFFORTS, ROUTE_GUIDE_TEXT, clampSubagentChoice } from "./meow-subagent-guide.js";
@@ -129,6 +129,11 @@ export function mainRouteRequest({ model, baseline, perMessage, levelFor, ceilin
   };
   last = req;
   if (turn) turn.requests.push(req);
+  // A request that can't carry the marker (the session moved to a model without per-message
+  // effort, or the API turned the beta down) would send the routed level top-level, and on such
+  // a model every change of the top-level effort writes the cached prompt again: the route ends
+  // here, and the request runs at the user's level.
+  if (routed !== null && (!req.perMessage || req.baseline === null)) routeEvent({ type: "lapse" });
   const effort = routed ?? undefined;
   return {
     effort,
@@ -153,12 +158,13 @@ Self-routing: This turn runs at ${level} effort, the user's setting. Judge the w
 </system-reminder>`;
 }
 
-// The note for a new user turn of the main session at `level` (what the user's setting resolves
-// to for the turn's model), or null: self-routing off, no effort for this model, or effort set
-// by CLAUDE_CODE_EFFORT_LEVEL (Route refuses then).
-export function routeTurnNote(level, s = settings()) {
+// The note for a new user turn of the main session on `model` at `level` (what the user's setting
+// resolves to for the turn's model), or null: self-routing off, no effort for this model, effort
+// set by CLAUDE_CODE_EFFORT_LEVEL, or a model where routing isn't cheap (routeAvailable; Route
+// refuses in those cases).
+export function routeTurnNote({ model, level } = {}, s = settings()) {
   try {
-    if (!s?.selfRouting || getEffortLevelFromEnvironment() !== undefined) return null;
+    if (!s?.selfRouting || getEffortLevelFromEnvironment() !== undefined || !routeAvailable(model)) return null;
     return turnNoteText({ level, cap: s.maxEffort });
   } catch {
     return null;
@@ -170,21 +176,41 @@ export const MAIN_ONLY = "Route sets the main session's own effort; a subagent's
 
 export const NO_REQUEST = "Route sets the effort of the session's requests, and this session has not made one yet";
 export const NO_EFFORT = "this model's requests carry no effort setting here (the model takes none, or thinking is off), so there is nothing to route";
+export const NO_PER_MESSAGE = "Route needs per-message effort, which this model doesn't take or the API turned down for this conversation; without it a route would rewrite the prompt cache, so effort stays the user's setting";
 
 // Why `context` (a tool context, or the view wrapTool gives create()) can't route, or undefined.
 // Only the main session's own requests read the routed level. A fork's tool list is the parent's
 // (it shares the parent's cache), so it carries Route too and is turned away here. Under
 // CLAUDE_CODE_EFFORT_LEVEL every request's effort is the env's: nothing to change. The rest
 // comes from the main session's last request: a request whose model takes no effort, or that
-// runs with thinking off, has no level a route could change.
+// runs with thinking off, has no level a route could change; one that can't carry the per-message
+// marker would send the level top-level, and on such a model that rewrites the prompt cache.
+// The tool stays in the pool either way: the tool list is part of the cached prompt, so taking it
+// out when the model or the beta changes mid-session would itself rewrite the cache.
 export function routeRefusal(context) {
   if (context?.agentContext !== undefined && !isMainAgentContext(context.agentContext)) return MAIN_ONLY;
   if (getEffortLevelFromEnvironment() !== undefined) return EFFORT_SET_BY_ENV;
   if (!last) return NO_REQUEST;
   if (last.baseline === null) return NO_EFFORT;
+  if (!last.perMessage) return NO_PER_MESSAGE;
   return undefined;
 }
-const REFUSAL_CODES = [MAIN_ONLY, EFFORT_SET_BY_ENV, NO_REQUEST, NO_EFFORT];
+const REFUSAL_CODES = [MAIN_ONLY, EFFORT_SET_BY_ENV, NO_REQUEST, NO_EFFORT, NO_PER_MESSAGE];
+
+// Whether a turn on `model` can route cheaply: the model takes per-message effort and the API
+// hasn't turned the beta down for this conversation (upstream's supportsPerMessageEffort, on the
+// session's latched betas), and the main session's last request on that model could carry the
+// marker. Never throws.
+export function routeAvailable(model) {
+  try {
+    if (typeof model !== "string" || !model) return false;
+    const canonical = resolveModelIdentity(model);
+    if (!supportsPerMessageEffort({ model, canonical })) return false;
+    return !(last && last.model && resolveModelIdentity(last.model) === canonical && !last.perMessage);
+  } catch {
+    return false;
+  }
+}
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 

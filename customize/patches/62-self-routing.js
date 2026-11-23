@@ -5,7 +5,12 @@
 //     session's tools while subagentSelfRouting is on, read each time the pool is assembled (the
 //     pool cache keys on it), so turning the setting off removes the tool on the next turn.
 //     Subagents, workflow agents and teammates assemble their own pools and never get it; a
-//     fork's tool list is the parent's (its cache depends on it), and the tool turns a fork away;
+//     fork's tool list is the parent's (its cache depends on it), and the tool turns a fork away.
+//     The pool does not follow the model: the tool list is part of the cached prompt, so taking
+//     Route out when the session moves to a model without per-message effort, or when the API
+//     turns the beta down mid-conversation, would rewrite the cache itself. The tool refuses
+//     there instead (meow-route.js routeRefusal), and a route in force ends at the first request
+//     that can't carry the marker;
 //   - the request (engine, where patch 54 reads an agent's own turn effort): a foreground
 //     main-session request reports to meow-route.js (mainRouteRequest) the level the user's
 //     setting resolves to for it (the baseline), whether it can carry the per-message marker and
@@ -21,7 +26,8 @@
 //     results come back there too; neither passes through here, so neither clears it;
 //   - the turn's note (the same place): that turn also gets a meta message stating the level it
 //     runs at (upstream's getModelEffortLevel for the turn's model, from the turn's effort or the
-//     session's), from meow-route.js routeTurnNote. It joins the turn's new messages, so it is
+//     session's), from meow-route.js routeTurnNote, only where the turn's model takes
+//     per-message effort and the API hasn't turned it down. It joins the turn's new messages, so it is
 //     stored with the turn and the history stays append-only. Without it the model can't see its
 //     level and is never asked to choose one;
 //   - the footer (the prompt footer's effort notice, upstream's formatEffortLabel): while the
@@ -133,7 +139,7 @@ ${ri}// Queued input and tool results reach a running turn inside the query loop
 ${ri}if (${isMain} && ${newMessages}.some(isHumanUserMessage)) {
 ${ri}  routeEvent({ type: "user_turn" });
 ${ri}  ${NOTE_MARK}, as a meta message stored with the turn
-${ri}  let meowTurnNote = routeTurnNote(getModelEffortLevel(${model}, ${turnEffort} ?? resolveSessionEffort(${store}.getState(), ${model})));
+${ri}  let meowTurnNote = routeTurnNote({ model: ${model}, level: getModelEffortLevel(${model}, ${turnEffort} ?? resolveSessionEffort(${store}.getState(), ${model})) });
 ${ri}  if (meowTurnNote) {
 ${ri}    ${newMessages}.push(createUserMessage({ content: meowTurnNote, isMeta: true }));
 ${ri}  }
@@ -329,7 +335,7 @@ export default {
     // turn's new messages before anything reads them
     const block = run.slice(reset, run.search(OVERRIDE_RE));
     const ended = ENDED_RE(sig[3]).exec(run);
-    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(getModelEffortLevel\\(${escapeRe(sig[5])}, ${escapeRe(turnEffortOf(sig))} \\?\\? resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\)\\)\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
+    const note = ended && new RegExp(`let meowTurnNote = routeTurnNote\\(\\{ model: ${escapeRe(sig[5])}, level: getModelEffortLevel\\(${escapeRe(sig[5])}, ${escapeRe(turnEffortOf(sig))} \\?\\? resolveSessionEffort\\(${escapeRe(ended[1])}\\.getState\\(\\), ${escapeRe(sig[5])}\\)\\) \\}\\);\\n *if \\(meowTurnNote\\) \\{\\n *${escapeRe(sig[1])}\\.push\\(createUserMessage\\(\\{ content: meowTurnNote, isMeta: true \\}\\)\\);`).test(block);
     if (!note || !block.includes(NOTE_MARK)) throw new AnchorMissing(`${file}: a new user turn does not get the note stating its level`);
     if (!RUN_IMPL_RE(sig[1], sig[2], sig[3], sig[5], turnEffortOf(sig)).test(run)) throw new AnchorMissing(`${file}: the note's model and turnEffort are not the ones run hands to _runImpl`);
     const label = /^( *)let meowRoutedEffort = useSyncExternalStore\(subscribeRoutedEffort, routedEffort\);\n\1([\w$]+) = routedEffortLabel\(\2, [\w$]+, meowRoutedEffort, [\w$]+, [\w$]+\);\n\1([\w$]+) = routedEffortLabel\(\3, [\w$]+, meowRoutedEffort, [\w$]+, [\w$]+\);\n/m.exec(text);
