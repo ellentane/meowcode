@@ -67,6 +67,8 @@ const cell = (row) => row.split("|").slice(1, -1).map((c) => c.trim());
 //                model's page has a migration note there instead, and no description
 //   price        "input / output" per MTok, from the comparison table's row for this model
 //                ("From $0.10 / $0.50"), else from the pricing line under the id
+// Throws when the page contradicts itself or lacks what the guide needs: a row price whose
+// amounts aren't the pricing line's, or a "Latest" model's page without a one-line description.
 //   prompting    the page's link to this model's own prompting guide (prompting-<id>), if it
 //                has one; a link to another model's guide (a migration note) is not it
 export function parseModelPage(md) {
@@ -80,6 +82,8 @@ export function parseModelPage(md) {
     const between = lines.slice(status + 1, idAt).map((l) => l.trim()).filter(Boolean);
     if (between.length === 1 && !/\]\(|^</.test(between[0])) description = between[0].replace(/\.$/, "");
   }
+  if (description === null && status >= 0 && lines[status].startsWith("**Latest.**"))
+    throw new Error(`${name ?? id}: the page of a latest model has no one-line description under its status`);
   let price = null;
   const row = lines.find((l) => l.startsWith("|") && l.includes("(this model)"));
   if (row) {
@@ -87,10 +91,13 @@ export function parseModelPage(md) {
     const col = head ? cell(head).indexOf("Price / MTok") : -1;
     if (col >= 0) price = cell(row)[col] || null;
   }
-  if (!price) {
-    const m = /Input pricing: ([^·\n]+?) \/ MTok · Output pricing: ([^·\n]+?) \/ MTok/.exec(md);
-    if (m) price = `${m[1]} / ${m[2]}`;
+  const line = /Input pricing: ([^·\n]+?) \/ MTok · Output pricing: ([^·\n]+?) \/ MTok/.exec(md);
+  if (price && line) {
+    // the same amounts: "From $0.10 / $0.50" in the row, "From $0.10" and "From $0.50" in the line
+    const amounts = (s) => (s.match(/\$[\d.,]+/g) ?? []).join(" ");
+    if (amounts(price) !== amounts(`${line[1]} / ${line[2]}`)) throw new Error(`${name ?? id}: the comparison row says ${price}, the pricing line ${line[1]} / ${line[2]}`);
   }
+  if (!price && line) price = `${line[1]} / ${line[2]}`;
   const prompting = id ? new RegExp(`(https://platform\\.claude\\.com/docs/en/build-with-claude/prompt-engineering/prompting-${escape(id)})(?![\\w-])`).exec(md)?.[1] ?? null : null;
   return { name, id, description, price, prompting };
 }

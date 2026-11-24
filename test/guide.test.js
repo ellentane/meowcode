@@ -91,6 +91,27 @@ describe("a model's page", () => {
     expect(parseModelPage(md)).toMatchObject({ id: "claude-opus-9", description: "For things", price: "$3 / $9" });
   });
 
+  test("a row price that isn't the pricing line's is an error", () => {
+    const md = page("model-fable-5-2.md").replace("| **Claude Fable 5.2** (this model) | 1M | 128K | $8 / $40 |", "| **Claude Fable 5.2** (this model) | 1M | 128K | $10 / $50 |");
+    expect(() => parseModelPage(md)).toThrow(/row says \$10 \/ \$50, the pricing line \$8 \/ \$40/);
+  });
+
+  test("a latest model's page without its one-line description is an error; a legacy page's isn't", () => {
+    const md = page("model-fable-5-2.md").replace("For demanding reasoning and long-horizon agentic work\n", "For demanding reasoning and long-horizon agentic work\n\nAvailable on all platforms.\n");
+    expect(() => parseModelPage(md)).toThrow(/latest model has no one-line description/);
+    expect(parseModelPage(page("model-sonnet-4-6.md")).description).toBe(null);
+  });
+
+  test("a page naming another model, or no price, stops the docs read", async () => {
+    const base = docsFetch();
+    const swap = (from, to) => async (url, opts) => url.endsWith("/models/fable-5-2/overview.md") ? new Response(page("model-fable-5-2.md").replace(from, to)) : base(url, opts);
+    await expect(readDocs([FABLE], { fetchImpl: swap("Model ID: `claude-fable-5-2`", "Model ID: `claude-fable-5-3`") })).rejects.toThrow(/names claude-fable-5-3, not claude-fable-5-2/);
+    const noPrice = async (url, opts) => url.endsWith("/models/fable-5-2/overview.md")
+      ? new Response(page("model-fable-5-2.md").replace(/\| \*\*Claude Fable 5\.2\*\* \(this model\)[^\n]*\n/, "").replace(/Input pricing[^\n]*/, ""))
+      : base(url, opts);
+    await expect(readDocs([FABLE], { fetchImpl: noPrice })).rejects.toThrow(/no price found/);
+  });
+
   test("the overview's advice on where to start", () => {
     expect(lineupNote(page("models-overview.md"))).toStartWith("If you’re unsure which model to use, start with [Claude Opus 5.5]");
   });
