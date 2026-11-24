@@ -327,9 +327,10 @@ models and more effort, so the rows are not a controlled comparison.
    Every babel pass runs on all cores, largest modules first; a release carries in about a
    minute and a half.
    An update then regenerates the subagent guide's model entries for the release (see
-   [Subagent control](#subagent-control)) and commits the file when it changed. Fetching the
-   docs or asking the model may fail; the update then keeps the committed entries, logs why and
-   goes on.
+   [Subagent control](#subagent-control)). A changed file is committed once its build is
+   verified, and only on `main`; a build that fails puts the committed file back. Fetching the
+   docs, asking the model or the entries' own checks may fail; the update then keeps the
+   committed entries, logs why and goes on.
 3. **customize**: rebrand (code, then text and zstd assets), copy `added/`, run every patch and
    its assert. Gates: no brand terms left anywhere, every patch asserted, patched modules parse.
    When customize fails in an update, the update repairs it (`tools/fork/stages/repair.js`) the

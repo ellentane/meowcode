@@ -32,7 +32,7 @@ import { repair } from "./stages/repair.js";
 import { install, rollback, buildBin, prune } from "./stages/install.js";
 import { normalize, BUNFS } from "./stages/normalize.js";
 import { releaseNotes, formatNotes } from "./stages/notes.js";
-import { guideForUpdate, refreshGuide, releaseModelsIn, MODULE as GUIDE_MODULE } from "./stages/guide.js";
+import { guideForUpdate, settleGuide, refreshGuide, releaseModelsIn, MODULE as GUIDE_MODULE } from "./stages/guide.js";
 
 const BRANCH = "upstream";
 const SRC = path.join(REPO, "src");
@@ -142,14 +142,18 @@ async function namedTree(version) {
 // `repair`: a customize that fails is handed to stages/repair.js, which fixes customize/, has
 // this build, verify and drill the fix, and commits it (update only: `build` is for your edits)
 // `guide`: regenerate the subagent guide's model entries for the release first (update only:
-// `build` stays offline), so the build describes the models the release knows
+// `build` stays offline), so the build describes the models the release knows; the file is
+// committed once the build is verified, and put back if it fails (settleGuide)
 async function produce(version, { label, repair: mayRepair = false, guide = false }) {
   stage("names", label);
   const named = await namedTree(version);
-  if (guide) await guideForUpdate(named.dir, version);
+  const regenerated = guide ? await guideForUpdate(named.dir, version) : null;
   try {
-    return await make(version, named, label);
+    const r = await make(version, named, label);
+    settleGuide(regenerated, { ok: true, version });
+    return r;
   } catch (e) {
+    settleGuide(regenerated, { ok: false, version });
     if (!mayRepair || e.stage !== "customize") throw e;
     const { drill } = await import("./stages/drill.js");
     const gate = async () => {

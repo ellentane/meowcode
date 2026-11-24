@@ -298,22 +298,36 @@ export async function refreshGuide(models, { file = MODULE, force = false, fetch
   }
 }
 
-// What `bun fork update` does for a release (its named tree `dir`): regenerate, and commit the
-// file when it changed. Never throws; a fetch or model failure keeps the committed file and logs
-// why, and customize's stale-guide warning then points at `bun fork guide`.
-export async function guideForUpdate(dir, version, { file = MODULE, repo = REPO, commit = true, ...opts } = {}) {
+// What `bun fork update` does for a release (its named tree `dir`): regenerate the file, before
+// customize, so the build describes the release's models. Never throws; a fetch or model failure
+// keeps the committed file and logs why, and customize's stale-guide warning then points at
+// `bun fork guide`. The file is settled once the build is known: settleGuide.
+export async function guideForUpdate(dir, version, { file = MODULE, ...opts } = {}) {
   let r;
   try { r = await refreshGuide(releaseModelsIn(dir), { file, ...opts }); }
   catch (e) { r = { status: "failed", why: e.message, cost: 0 }; }
   if (r.status === "failed") log(`subagent guide: kept the committed model entries (${r.why})`);
   else if (r.status === "unchanged") log("subagent guide: model entries up to date");
-  else {
-    log(`subagent guide: regenerated the model entries from the docs ($${r.cost.toFixed(2)})`);
-    if (commit) {
-      const rel = path.relative(repo, file);
-      const c = sh("git", ["-C", repo, "commit", "-q", "-m", `chore(customize): regenerate the subagent guide's models for ${version}`, "--", rel], { allowFail: true });
-      log(c.status === 0 ? `subagent guide: committed ${rel}` : `subagent guide: left ${rel} uncommitted (${(c.stderr || c.stdout).trim().split("\n").pop()})`);
-    }
+  else log(`subagent guide: regenerated the model entries from the docs ($${r.cost.toFixed(2)})`);
+  return { ...r, file };
+}
+
+// After the update's build: a regenerated file is committed only once its build is verified, and
+// only on main (a worktree's branch is someone's work in progress); a build that failed puts the
+// committed file back, so nothing unverified stays behind and a repair starts from a clean
+// customize/. The next update regenerates it again.
+export function settleGuide(r, { ok, version, repo = REPO }) {
+  if (r?.status !== "written") return null;
+  const rel = path.relative(repo, r.file);
+  const git = (args) => sh("git", ["-C", repo, ...args], { allowFail: true });
+  if (!ok) {
+    const c = git(["checkout", "-q", "HEAD", "--", rel]);
+    log(c.status === 0 ? `subagent guide: put the committed ${rel} back (the build failed)` : `subagent guide: couldn't put ${rel} back: ${(c.stderr || c.stdout).trim()}`);
+    return "restored";
   }
-  return r;
+  const branch = git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim();
+  if (branch !== "main") { log(`subagent guide: left ${rel} uncommitted (on ${branch || "a detached HEAD"}, not main)`); return "uncommitted"; }
+  const c = git(["commit", "-q", "-m", `chore(customize): regenerate the subagent guide's models for ${version}`, "--", rel]);
+  log(c.status === 0 ? `subagent guide: committed ${rel}` : `subagent guide: left ${rel} uncommitted (${(c.stderr || c.stdout).trim().split("\n").pop()})`);
+  return c.status === 0 ? "committed" : "uncommitted";
 }

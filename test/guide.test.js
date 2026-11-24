@@ -7,7 +7,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import {
   LLMS_URL, OVERVIEW_URL, parseModelPage, lineupNote, readDocs, generate, refreshGuide, guideForUpdate,
-  renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft, entryProblems,
+  renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft, entryProblems, settleGuide,
 } from "../tools/fork/stages/guide.js";
 import { askClaude, cachedAsk, askHash, promptHash } from "../tools/fork/lib/ask.js";
 import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
@@ -346,7 +346,7 @@ describe("during an update", () => {
   test("never fails the update when the docs can't be fetched", async () => {
     const dir = tmp("guide-"), file = path.join(dir, "models.js");
     fs.writeFileSync(file, "// committed\n");
-    const r = await guideForUpdate(release(), "2.1.999", { file, commit: false, dir, fetchImpl: async () => new Response("down", { status: 503 }) });
+    const r = await guideForUpdate(release(), "2.1.999", { file, dir, fetchImpl: async () => new Response("down", { status: 503 }) });
     expect(r.status).toBe("failed");
     expect(r.why).toContain("HTTP 503");
     expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
@@ -354,8 +354,44 @@ describe("during an update", () => {
 
   test("nor when reading the release goes wrong", async () => {
     const dir = tmp("guide-"), file = path.join(dir, "models.js");
-    const r = await guideForUpdate(path.join(dir, "missing"), "2.1.999", { file, commit: false, dir, fetchImpl: docsFetch() });
+    const r = await guideForUpdate(path.join(dir, "missing"), "2.1.999", { file, dir, fetchImpl: docsFetch() });
     expect(r.status).toBe("failed");
     expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
+describe("after the update's build", () => {
+  // a scratch repository holding a committed models file, on `branch`
+  const repo = (branch) => {
+    const dir = tmp("guide-repo-");
+    const git = (...args) => { const r = Bun.spawnSync(["git", "-C", dir, ...args]); if (r.exitCode !== 0) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
+    git("init", "-q", "-b", branch);
+    git("config", "user.name", "test");
+    git("config", "user.email", "test@example.invalid");
+    const file = path.join(dir, "models.js");
+    fs.writeFileSync(file, "// committed\n");
+    git("add", "models.js");
+    git("commit", "-q", "-m", "init");
+    fs.writeFileSync(file, "// regenerated\n");
+    return { dir, file, git };
+  };
+
+  test("a verified build commits the regenerated file, on main only", () => {
+    const main = repo("main");
+    expect(settleGuide({ status: "written", file: main.file }, { ok: true, version: "2.1.999", repo: main.dir })).toBe("committed");
+    expect(main.git("log", "-1", "--format=%s")).toBe("chore(customize): regenerate the subagent guide's models for 2.1.999");
+    const other = repo("feat/x");
+    expect(settleGuide({ status: "written", file: other.file }, { ok: true, version: "2.1.999", repo: other.dir })).toBe("uncommitted");
+    expect(other.git("log", "-1", "--format=%s")).toBe("init");
+    expect(fs.readFileSync(other.file, "utf8")).toBe("// regenerated\n");
+  });
+
+  test("a failed build puts the committed file back; nothing to settle when nothing was written", () => {
+    const main = repo("main");
+    expect(settleGuide({ status: "written", file: main.file }, { ok: false, version: "2.1.999", repo: main.dir })).toBe("restored");
+    expect(fs.readFileSync(main.file, "utf8")).toBe("// committed\n");
+    expect(main.git("status", "--porcelain")).toBe("");
+    expect(settleGuide({ status: "failed", file: main.file }, { ok: true, version: "2.1.999", repo: main.dir })).toBe(null);
+    expect(settleGuide(null, { ok: true, version: "2.1.999", repo: main.dir })).toBe(null);
   });
 });
