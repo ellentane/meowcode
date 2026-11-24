@@ -25,6 +25,8 @@ import { at } from "../lib/store.js";
 import { cachedAsk } from "../lib/ask.js";
 import { releaseModels } from "./customize.js";
 import { brand } from "./notes.js";
+import { rewriteWords } from "../lib/rebrand.js";
+import { FORBIDDEN } from "../../../customize/rebrand.js";
 
 export const DOCS = "https://platform.claude.com";
 export const LLMS_URL = `${DOCS}/llms.txt`;
@@ -209,6 +211,17 @@ export const MODEL_DOCS = ${JSON.stringify(entries, null, 2)};
 `;
 }
 
+// What customize's brand gate would find in the generated module: a forbidden phrase, or a brand
+// word its word rules would still rewrite (in a description copied from the docs, say). Such a
+// module is never written: once committed it would fail every later update at customize.
+export function brandLeft(text) {
+  const found = FORBIDDEN.filter((f) => text.includes(f)).map((f) => JSON.stringify(f));
+  const { n, err } = rewriteWords(text, { dry: true, pass: "all" });
+  if (err) found.push(`unparseable (${err})`);
+  else if (n) found.push(`${n} brand word(s) the word rules would rewrite`);
+  return found;
+}
+
 // the inputs hash a generated file records
 export const recordedInputs = (text) => /^export const MODEL_DOCS_INPUTS = "([0-9a-f]+)";$/m.exec(text ?? "")?.[1] ?? null;
 
@@ -223,6 +236,8 @@ export async function refreshGuide(models, { file = MODULE, force = false, fetch
     if (!force && old && recordedInputs(old) === inputsHash(docs)) return { status: "unchanged", cost: 0 };
     const r = await generate(models, { ask, dir, docs });
     const text = renderModule(r);
+    const left = brandLeft(text);
+    if (left.length) throw new Error(`the entries would fail customize's brand gate: ${left.join(", ")}`);
     if (text === old) return { status: "unchanged", cost: r.cost, entries: r.entries, urls: r.urls };
     fs.writeFileSync(`${file}.tmp`, text);
     fs.renameSync(`${file}.tmp`, file);

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   LLMS_URL, OVERVIEW_URL, parseModelPage, lineupNote, readDocs, generate, refreshGuide, guideForUpdate,
-  renderModule, recordedInputs, releaseModelsIn, advicePrompt,
+  renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft,
 } from "../tools/fork/stages/guide.js";
 import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
 import { modelsSection } from "../customize/added/src/meow-subagent-guide.js";
@@ -215,6 +215,24 @@ describe("refreshing", () => {
     const r = await refreshGuide([FABLE], { file, fetchImpl: async () => { throw new Error("getaddrinfo ENOTFOUND"); }, ask: fakeAsk(), dir });
     expect(r).toMatchObject({ status: "failed", why: "getaddrinfo ENOTFOUND" });
     expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
+  });
+
+  test("a docs description with a brand word keeps the file: it would fail customize's brand gate", async () => {
+    for (const desc of ["Anthropic's most capable model for demanding reasoning", "Claude's model for demanding reasoning"]) {
+      const dir = tmp("guide-"), file = path.join(dir, "models.js");
+      fs.writeFileSync(file, "// committed\n");
+      const base = docsFetch();
+      const fetchImpl = async (url, opts) => url.endsWith("/models/fable-5-2/overview.md")
+        ? new Response(page("model-fable-5-2.md").replace("For demanding reasoning and long-horizon agentic work\n", `${desc}\n`))
+        : base(url, opts);
+      const r = await refreshGuide([FABLE], { file, fetchImpl, ask: fakeAsk(), dir });
+      expect(r.status).toBe("failed");
+      expect(r.why).toContain("brand gate");
+      expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
+    }
+    // the module as the fixtures give it passes
+    const r = await generate([HAIKU, FABLE], { fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("guide-") });
+    expect(brandLeft(renderModule(r))).toEqual([]);
   });
 
   test("a model step that fails keeps the file too", async () => {
