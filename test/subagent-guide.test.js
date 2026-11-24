@@ -164,6 +164,16 @@ suite("model entries", () => {
     expect(modelEntry(next, currentMeasured([next], replace))).toEndWith("*Effort:* high only where you've seen a gain.");
   });
 
+  test("the shipped haiku entry gives one direction on effort and agentic work", () => {
+    if (!GUIDE_TEXT.includes("**haiku: Claude Haiku 5.5")) return;
+    const haiku = GUIDE_TEXT.split("\n").find((l) => l.startsWith("- **haiku:"));
+    expect(haiku).toContain("raise Haiku's effort before switching to Sonnet");
+    expect(haiku).not.toMatch(/need xhigh, try sonnet/i);
+    expect(haiku).toContain("Its agentic score levels off near 36, below Sonnet at low.");
+    expect(haiku).not.toContain("can also take routine agentic coding");
+    expect(haiku).toContain("*Use for:* high-volume, latency-sensitive work such as classification, extraction, routing, short tool tasks and simple lookups. For reasoning");
+  });
+
   test("the shipped opus effort line replaces the docs' text while opus 5.5 is current", () => {
     if (!GUIDE_TEXT.includes("**opus: Claude Opus 5.5")) return;
     const opus = GUIDE_TEXT.split("\n").find((l) => l.startsWith("- **opus:"));

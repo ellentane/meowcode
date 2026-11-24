@@ -30,6 +30,11 @@ export const MEASURED = [
   // haiku
   { ids: [HAIKU], family: "haiku", slot: "param", text: "lookups, reading, extraction, small specified edits" },
   { ids: [HAIKU], family: "haiku", slot: "scores", text: "low 29 / 12.6 / 22.9 ($0.02), medium 34 / 15.2 / 28.6 ($0.05), high 38 / 21.7 / 33.7 ($0.08), xhigh 41 / 29.3 / 36.0 ($0.12)." },
+  // the docs' routing without what our scores contradict: "at medium it can also take routine
+  // agentic coding" (its agentic score stays below Sonnet at low) and "if a task seems to need
+  // xhigh, try sonnet" (raise Haiku's effort first)
+  { ids: [HAIKU], family: "haiku", slot: "useFor", mode: "replace", text: "high-volume, latency-sensitive work such as classification, extraction, routing, short tool tasks and simple lookups." },
+  { ids: [HAIKU], family: "haiku", slot: "notFor", mode: "replace", text: "demanding reasoning or long-horizon agentic work, which goes to fable; long-running agentic coding and knowledge work, which goes to opus." },
   { ids: [HAIKU, SONNET], family: "haiku", slot: "useFor", text: "For reasoning without many tool steps, Haiku at high or xhigh matches Sonnet at low or medium for about a quarter of the price: raise Haiku's effort before switching to Sonnet." },
   { ids: [HAIKU, SONNET], family: "haiku", slot: "notFor", text: "Its agentic score levels off near 36, below Sonnet at low." },
   { ids: [HAIKU], family: "haiku", slot: "failureModes", text: "Going from low to medium roughly halves early stopping and more than doubles output." },
