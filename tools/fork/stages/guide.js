@@ -67,7 +67,8 @@ const cell = (row) => row.split("|").slice(1, -1).map((c) => c.trim());
 //                model's page has a migration note there instead, and no description
 //   price        "input / output" per MTok, from the comparison table's row for this model
 //                ("From $0.10 / $0.50"), else from the pricing line under the id
-//   prompting    the page's link to the model's prompting guide, if it has one
+//   prompting    the page's link to this model's own prompting guide (prompting-<id>), if it
+//                has one; a link to another model's guide (a migration note) is not it
 export function parseModelPage(md) {
   const name = /^title:\s*"?(.+?)"?\s*$/m.exec(md)?.[1] ?? null;
   const id = /^Model ID: `([^`]+)`/m.exec(md)?.[1] ?? null;
@@ -90,7 +91,7 @@ export function parseModelPage(md) {
     const m = /Input pricing: ([^·\n]+?) \/ MTok · Output pricing: ([^·\n]+?) \/ MTok/.exec(md);
     if (m) price = `${m[1]} / ${m[2]}`;
   }
-  const prompting = /\(?(https:\/\/platform\.claude\.com\/docs\/en\/build-with-claude\/prompt-engineering\/prompting-claude-[\w-]+)/.exec(md)?.[1] ?? null;
+  const prompting = id ? new RegExp(`(https://platform\\.claude\\.com/docs/en/build-with-claude/prompt-engineering/prompting-${escape(id)})(?![\\w-])`).exec(md)?.[1] ?? null : null;
   return { name, id, description, price, prompting };
 }
 

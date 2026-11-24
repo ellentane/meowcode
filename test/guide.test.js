@@ -62,6 +62,30 @@ describe("a model's page", () => {
     expect(p).toMatchObject({ name: "Claude Sonnet 4.6", id: "claude-sonnet-4-6", description: null, price: "$3 / $15", prompting: null });
   });
 
+  test("only the model's own prompting guide counts, not another model's linked above it", () => {
+    const OPUS_GUIDE = "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5";
+    const note = `\n\nComing from Opus? See [Prompting Claude Opus 5.5](${OPUS_GUIDE}).\n`;
+    const md = page("model-fable-5-2.md").replace("\n## Overview\n", `${note}\n## Overview\n`);
+    expect(parseModelPage(md).prompting).toBe("https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2");
+    // a longer id that starts the same is not it either
+    const longer = page("model-fable-5-2.md").replaceAll("prompting-claude-fable-5-2", "prompting-claude-fable-5-2-1");
+    expect(parseModelPage(longer).prompting).toBe(null);
+  });
+
+  test("a page that links only to another model's guide gives a facts-only entry", async () => {
+    const OPUS_GUIDE = "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5";
+    const base = docsFetch();
+    const fetchImpl = async (url, opts) => {
+      if (url.endsWith("/models/fable-5-2/overview.md"))
+        return new Response(page("model-fable-5-2.md").replaceAll("https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2", OPUS_GUIDE));
+      return base(url, opts);
+    };
+    const ask = fakeAsk();
+    const r = await generate([FABLE], { fetchImpl, ask, dir: tmp("guide-") });
+    expect(r.entries[0]).toMatchObject({ id: "claude-fable-5-2", prompting: null, advice: null });
+    expect(ask.prompts).toEqual([]);
+  });
+
   test("without a comparison row the price comes from the line under the id", () => {
     const md = "---\ntitle: Claude Opus 9\n---\n\n**Latest.** Released.\n\nFor things\n\nModel ID: `claude-opus-9`\n\nContext window: 1M tokens · Input pricing: $3 / MTok · Output pricing: $9 / MTok\n";
     expect(parseModelPage(md)).toMatchObject({ id: "claude-opus-9", description: "For things", price: "$3 / $9" });
