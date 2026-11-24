@@ -1215,10 +1215,11 @@ function lineFor() {
   // a decision that couldn't apply here (stood down, held, paused) is dropped
   rt.ready = null;
   // a raise that landed inside the hold applies at the first line point after it, unless the
-  // decision above was newer and replaced it; it moves the level here, so this line carries it
+  // decision above was newer and replaced it, under this step's caps and ceiling; it moves the
+  // level here, so this line carries it
   if (active) {
     const held = rt.policy.pending;
-    const r = reduce(rt.policy, { type: "line" });
+    const r = reduce(rt.policy, { type: "line", caps: step.caps, ceiling: step.ceiling });
     rt.policy = r.state;
     if (r.change) {
       change = r.change;

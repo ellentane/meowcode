@@ -48,8 +48,8 @@ export function capLevel(level, { baseline = null, caps = [], ceiling = null } =
 // `kind` is the kind of work of the decision behind the level in force: null from a rebase until
 // a confident decision sets it, a confident keep included, so a step at the user's level can
 // carry one. It moves with the level and never decides anything. `pending` is a confident raise
-// that landed inside the hold, { level (capped), decision }, waiting for the hold to end; null
-// when none waits.
+// that landed inside the hold, { level (capped then), decision }, waiting for the hold to end;
+// null when none waits.
 export function initialState() {
   return { baseline: null, level: null, kind: null, holdLeft: 0, pending: null, recent: [], failures: 0, paused: false, step: 0 };
 }
@@ -74,12 +74,14 @@ function rebase(state, { baseline, ceiling }, why, extra) {
 // lost to the hold while points timing asks again only steps later; a lower inside the hold is
 // dropped, since too low is the costlier error. A newer confident decision replaces the waiting
 // raise (a raise waits in its place; a keep, a lower or a switch clears it), and a rebase, a
-// reset or a pause clears it.
+// reset or a pause clears it. Where it applies it is capped again by the caps and ceiling in
+// force there, which may have tightened since it was decided, and it is dropped when they leave
+// it no higher than the level in force.
 //
 // Events: `turn_start` and `baseline` rebase; `step` counts a line point and the hold down;
-// `decision` folds in a router answer; `line` closes a line point, after any decision back by
-// then, and applies a waiting raise once the hold is over; `failure` counts a failed router
-// call; `reset` starts over.
+// `decision` folds in a router answer; `line` ({ caps, ceiling }) closes a line point, after any
+// decision back by then, and applies a waiting raise once the hold is over; `failure` counts a
+// failed router call; `reset` starts over.
 export function reduce(state, event, t = THRESHOLDS) {
   switch (event?.type) {
     case "turn_start":
@@ -91,11 +93,12 @@ export function reduce(state, event, t = THRESHOLDS) {
     case "line": {
       const held = state.pending;
       if (!held || state.paused || state.holdLeft > 0) return { state, change: null };
-      if (rank(held.level) <= rank(state.level)) return { state: { ...state, pending: null }, change: null };
+      const to = capLevel(held.decision?.level ?? held.level, { baseline: state.baseline, caps: event.caps, ceiling: event.ceiling });
+      if (rank(to) <= rank(state.level)) return { state: { ...state, pending: null }, change: null };
       const kind = typeof held.decision?.kind === "string" ? held.decision.kind : null;
       return {
-        state: { ...state, level: held.level, kind, holdLeft: t.holdSteps, pending: null },
-        change: { from: state.level, to: held.level, why: "held-raise" },
+        state: { ...state, level: to, kind, holdLeft: t.holdSteps, pending: null },
+        change: { from: state.level, to, why: "held-raise" },
       };
     }
     case "failure": {
@@ -122,9 +125,10 @@ export function reduce(state, event, t = THRESHOLDS) {
       const raise = rank(to) > rank(state.level);
       const failureRaise = !!event.failedStep && raise;
       if (state.holdLeft > 0 && !failureRaise) return { state: raise ? { ...fresh, pending: { level: to, decision } } : fresh, change: null };
+      const why = state.holdLeft > 0 ? "failure-raise" : "decision";
       return {
         state: { ...fresh, level: to, kind, holdLeft: t.holdSteps },
-        change: { from: state.level, to, why: state.holdLeft > 0 ? "failure-raise" : "decision" },
+        change: { from: state.level, to, why },
       };
     }
     default:

@@ -145,7 +145,7 @@ describe("meow-router", () => {
     // a capped raise waits at the capped level (the model's ceiling, here)
     const capped = reduce(run(s0, step), { ...d("xhigh", "debug"), ceiling: "medium" });
     expect(capped.state.pending.level).toBe("medium");
-    expect(reduce(run(capped.state, step), line).change).toEqual({ from: "low", to: "medium", why: "held-raise" });
+    expect(reduce(run(capped.state, step), { ...line, ceiling: "medium" }).change).toEqual({ from: "low", to: "medium", why: "held-raise" });
   });
 
   test("a newer confident decision replaces a held raise; a lower inside the hold stays dropped", () => {
@@ -184,6 +184,22 @@ describe("meow-router", () => {
     const failed = reduce(raised, d("high", 0.9, true));
     expect(failed.change).toEqual({ from: "medium", to: "high", why: "failure-raise" });
     expect(failed.state.pending).toBe(null);
+  });
+
+  test("a held raise is capped again by the caps and ceiling in force when it applies", () => {
+    const step = { type: "step" };
+    // baseline medium, lowered to low; a confident xhigh waits with no caps
+    const waiting = run(start("medium"), decide("low"), step, decide("xhigh"), step);
+    expect(waiting).toMatchObject({ level: "low", holdLeft: 0, pending: { level: "xhigh" } });
+    // a cap set since then holds the raise to it, though never below the user's level
+    expect(reduce(waiting, { type: "line", caps: ["medium"] }).change).toEqual({ from: "low", to: "medium", why: "held-raise" });
+    expect(reduce(waiting, { type: "line", caps: ["high"], ceiling: null }).state.level).toBe("high");
+    // a ceiling lowered since then too
+    expect(reduce(waiting, { type: "line", ceiling: "high" }).state.level).toBe("high");
+    // a raise the caps leave no higher than the level in force is dropped
+    const dropped = reduce(waiting, { type: "line", ceiling: "low" });
+    expect(dropped.change).toBe(null);
+    expect(dropped.state).toMatchObject({ level: "low", pending: null, holdLeft: 0 });
   });
 
   test("a rebase, a reset or a pause clears a held raise", () => {

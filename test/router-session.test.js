@@ -670,6 +670,52 @@ describe("deciding and applying", () => {
     endTurn({});
   });
 
+  test("a held raise takes the caps and ceiling in force where it applies", async () => {
+    const debug = { kind: "debug", reason: "debugging a failure" };
+    // mode on, points timing: the turn starts low (a hold of two steps) and an xhigh raise waits
+    const heldRaise = async (h) => {
+      userTurn(h);
+      await answer(h.decisions()[0], reply("low"));
+      expect(send(h).effort).toBe("low");
+      const tu = dispatch(h);
+      await answer(h.decisions()[1], reply("xhigh", debug));
+      results(tu);
+      expect(stepLine()).toBeNull();
+    };
+
+    // the user's maximum is tightened while the hold runs: the raise stops at it
+    const h = harness({ settings: { routerTiming: "points" } });
+    await heldRaise(h);
+    h.settings.maxEffort = "high";
+    send(h);
+    results(dispatch(h));
+    expect(stepLine()).toBe(EFFORT_LINE("high"));
+    expect(send(h).effort).toBeUndefined(); // high is the user's own level: no override, not xhigh
+    endTurn({});
+    expect(h.steps().at(-1)).toMatchObject({ caps: ["high"], level: "high", switchWhy: "held-raise" });
+
+    // a model change lowers the ceiling while the hold runs: the raise stops under it
+    const g = harness({ settings: { routerTiming: "points" } });
+    await heldRaise(g);
+    send(g, { ceiling: "medium" });
+    results(dispatch(g));
+    expect(stepLine()).toBe(EFFORT_LINE("medium"));
+    expect(send(g, { ceiling: "medium" }).effort).toBe("medium");
+    endTurn({});
+
+    // and a raise the new ceiling leaves no higher than the level in force is dropped
+    const k = harness({ settings: { routerTiming: "points" } });
+    await heldRaise(k);
+    send(k, { ceiling: "low" });
+    results(dispatch(k));
+    expect(stepLine()).toBeNull();
+    send(k);
+    results(dispatch(k));
+    expect(stepLine()).toBeNull();
+    expect(send(k).effort).toBe("low");
+    endTurn({});
+  });
+
   test("drops a decision from an ended turn", async () => {
     const h = harness();
     // still in flight when the user interrupts
