@@ -4,10 +4,12 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import {
   LLMS_URL, OVERVIEW_URL, parseModelPage, lineupNote, readDocs, generate, refreshGuide, guideForUpdate,
   renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft, entryProblems,
 } from "../tools/fork/stages/guide.js";
+import { cachedAsk, askHash, promptHash } from "../tools/fork/lib/ask.js";
 import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
 import { modelsSection } from "../customize/added/src/meow-subagent-guide.js";
 
@@ -192,6 +194,35 @@ describe("the generated module", () => {
     expect(recordedInputs(fs.readFileSync(file, "utf8"))).toBe(r.inputs);
     const mod = await import(file);
     expect(mod.MODEL_DOCS).toEqual(r.entries);
+  });
+});
+
+describe("the answer cache", () => {
+  const counting = (answer) => { const ask = async () => { ask.n++; return { answer, cost: 1 }; }; ask.n = 0; return ask; };
+  const SCHEMA = { type: "object" };
+
+  test("the schema and the effort are part of the key; the notes' prompt hash is unchanged", async () => {
+    const dir = tmp("ask-"), ask = counting({ a: 1 });
+    await cachedAsk("p", { model: "m", dir, ask, schema: SCHEMA, effort: "low" });
+    await cachedAsk("p", { model: "m", dir, ask, schema: SCHEMA, effort: "low" });
+    expect(ask.n).toBe(1);
+    await cachedAsk("p", { model: "m", dir, ask, schema: SCHEMA, effort: "medium" });
+    await cachedAsk("p", { model: "m", dir, ask, schema: { type: "object", required: ["a"] }, effort: "low" });
+    expect(ask.n).toBe(3);
+    expect(promptHash("m", "p")).toBe(crypto.createHash("sha256").update("m\0p").digest("hex"));
+  });
+
+  test("an answer that fails its check is not kept, and a kept one that fails is asked again", async () => {
+    const dir = tmp("ask-"), check = (a) => a?.ok === true;
+    await expect(cachedAsk("p", { model: "m", dir, ask: counting({ ok: false }), check })).rejects.toThrow(/didn't pass its check/);
+    expect(fs.existsSync(path.join(dir, "answers"))).toBe(false);
+    const file = path.join(dir, "answers", `${askHash("m", "p", {}).slice(0, 16)}.json`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ answer: { ok: false }, cost: 0 }));
+    const ask = counting({ ok: true });
+    const r = await cachedAsk("p", { model: "m", dir, ask, check });
+    expect([r.cached, ask.n, r.answer]).toEqual([false, 1, { ok: true }]);
+    expect((await cachedAsk("p", { model: "m", dir, ask, check })).cached).toBe(true);
   });
 });
 

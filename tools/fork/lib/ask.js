@@ -32,11 +32,22 @@ export async function askClaude(prompt, { model, schema, dir, effort = "low", ti
 
 export const promptHash = (model, prompt) => crypto.createHash("sha256").update(model + "\0" + prompt).digest("hex");
 
-// `ask` stands in for askClaude (tests); the answer is kept in `dir`/answers/<hash>.json
-export async function cachedAsk(prompt, { model, dir, ask = askClaude, ...opts }) {
-  const file = path.join(dir, "answers", `${promptHash(model, prompt).slice(0, 16)}.json`);
-  try { const c = JSON.parse(fs.readFileSync(file, "utf8")); return { answer: c.answer, cost: c.cost ?? 0, cached: true }; } catch {}
-  const { answer, cost = 0 } = await ask(prompt, { model, dir, ...opts });
+// The cache key of a cachedAsk: the prompt and everything else that shapes the answer (the
+// schema, the effort), so changing either asks again. promptHash stays as the notes keep it.
+export const askHash = (model, prompt, { schema, effort = "low" } = {}) =>
+  crypto.createHash("sha256").update(model + "\0" + prompt + "\0" + JSON.stringify(schema ?? null) + "\0" + effort).digest("hex");
+
+// `ask` stands in for askClaude (tests); the answer is kept in `dir`/answers/<hash>.json. Only an
+// answer that passes `check` is kept, and a kept one that doesn't (hand-edited, from an older
+// check) is asked again.
+export async function cachedAsk(prompt, { model, dir, ask = askClaude, check = (a) => a != null, ...opts }) {
+  const file = path.join(dir, "answers", `${askHash(model, prompt, opts).slice(0, 16)}.json`);
+  try {
+    const c = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (check(c.answer)) return { answer: c.answer, cost: c.cost ?? 0, cached: true };
+  } catch {}
+  const { answer, cost = 0 } = await ask(prompt, { model, dir, check, ...opts });
+  if (!check(answer)) throw new Error("the answer didn't pass its check");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ answer, cost, model, at: new Date().toISOString() }) + "\n");
   return { answer, cost, cached: false };
