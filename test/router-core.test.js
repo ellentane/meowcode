@@ -210,6 +210,22 @@ describe("meow-router", () => {
     expect(reduce(run(state, { type: "step" }), { type: "line" }).change).toBe(null);
   });
 
+  test("the reason for the level in force moves with it", () => {
+    const step = { type: "step" };
+    const s0 = start("high");
+    expect(initialState().levelWhy).toBe(null);
+    expect(s0.levelWhy).toBe("turn");
+    const lowered = run(s0, decide("low"));
+    expect(lowered.levelWhy).toBe("decision");
+    // unsure, kept or held decisions leave it
+    expect(run(lowered, decide("medium", 0.5)).levelWhy).toBe("decision");
+    expect(run(lowered, step, decide("xhigh")).levelWhy).toBe("decision");
+    expect(run(lowered, step, decide("xhigh"), step, { type: "line" }).levelWhy).toBe("held-raise");
+    expect(run(lowered, decide("xhigh", 0.9, true)).levelWhy).toBe("failure-raise");
+    expect(run(lowered, { type: "baseline", baseline: "medium", caps: [], ceiling: null }).levelWhy).toBe("baseline");
+    expect(run(lowered, { type: "turn_start", baseline: "high", caps: [], ceiling: null }).levelWhy).toBe("turn");
+  });
+
   test("a rebase, a reset or a pause clears a held raise", () => {
     const raised = run(start("high"), decide("medium"), { type: "step" }, decide("xhigh"));
     expect(raised.pending.level).toBe("xhigh");

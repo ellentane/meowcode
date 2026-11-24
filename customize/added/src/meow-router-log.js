@@ -214,8 +214,8 @@ function usage(u) {
 // says the step follows a change of level, and `switchWhy` why the router changed it: `decision`
 // (a decision applied when it landed), `failure-raise` (a raise a failed step let through the
 // hold) or `held-raise` (a raise that landed inside the hold and applied once the hold ended);
-// null when the step follows no switch, or a switch that is the router stepping aside or a line
-// retried after one the request didn't carry.
+// a line retried after one the request didn't carry keeps the reason of the change it retries.
+// Null when the step follows no switch, or a switch that is the router stepping aside.
 export function stepRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {

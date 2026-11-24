@@ -47,11 +47,13 @@ export function capLevel(level, { baseline = null, caps = [], ceiling = null } =
 
 // `kind` is the kind of work of the decision behind the level in force: null from a rebase until
 // a confident decision sets it, a confident keep included, so a step at the user's level can
-// carry one. It moves with the level and never decides anything. `pending` is a confident raise
-// that landed inside the hold, { level (capped then), decision }, waiting for the hold to end;
-// null when none waits.
+// carry one. It moves with the level and never decides anything. `levelWhy` is the reason the
+// level in force was set (a change's `why`: turn, baseline, decision, failure-raise or
+// held-raise), so a line that retries the level after one that didn't take can still say why.
+// `pending` is a confident raise that landed inside the hold, { level (capped then), decision },
+// waiting for the hold to end; null when none waits.
 export function initialState() {
-  return { baseline: null, level: null, kind: null, holdLeft: 0, pending: null, recent: [], failures: 0, paused: false, step: 0 };
+  return { baseline: null, level: null, kind: null, levelWhy: null, holdLeft: 0, pending: null, recent: [], failures: 0, paused: false, step: 0 };
 }
 
 const changed = (from, to, why) => (from === to ? null : { from, to, why });
@@ -61,7 +63,7 @@ const changed = (from, to, why) => (from === to ? null : { from, to, why });
 function rebase(state, { baseline, ceiling }, why, extra) {
   const level = capLevel(baseline ?? null, { baseline, ceiling });
   return {
-    state: { ...state, ...extra, baseline: baseline ?? null, level, kind: null, holdLeft: 0, pending: null },
+    state: { ...state, ...extra, baseline: baseline ?? null, level, kind: null, levelWhy: why, holdLeft: 0, pending: null },
     change: changed(state.level, level, why),
   };
 }
@@ -98,7 +100,7 @@ export function reduce(state, event, t = THRESHOLDS) {
       if (rank(to) <= rank(state.level)) return { state: { ...state, pending: null }, change: null };
       const kind = typeof held.decision?.kind === "string" ? held.decision.kind : null;
       return {
-        state: { ...state, level: to, kind, holdLeft: t.holdSteps, pending: null },
+        state: { ...state, level: to, kind, levelWhy: "held-raise", holdLeft: t.holdSteps, pending: null },
         change: { from: state.level, to, why: "held-raise" },
       };
     }
@@ -130,7 +132,7 @@ export function reduce(state, event, t = THRESHOLDS) {
       if (state.holdLeft > 0 && !failureRaise) return { state: raise ? { ...fresh, pending: { level: to, decision } } : fresh, change: null };
       const why = state.holdLeft > 0 ? "failure-raise" : "decision";
       return {
-        state: { ...fresh, level: to, kind, holdLeft: t.holdSteps },
+        state: { ...fresh, level: to, kind, levelWhy: why, holdLeft: t.holdSteps },
         change: { from: state.level, to, why },
       };
     }

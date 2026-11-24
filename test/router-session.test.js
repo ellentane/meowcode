@@ -744,6 +744,37 @@ describe("deciding and applying", () => {
     endTurn({});
   });
 
+  test("a line that retries a held raise after one that didn't take keeps its reason", async () => {
+    const debug = { kind: "debug", reason: "debugging a failure" };
+    const heldRaise = async (h) => {
+      userTurn(h);
+      await answer(h.decisions()[0], reply("low"));
+      expect(send(h).effort).toBe("low");
+      const tu = dispatch(h);
+      await answer(h.decisions()[1], reply("xhigh", debug));
+      results(tu);
+      expect(stepLine()).toBeNull();
+    };
+    const g = harness({ settings: { routerTiming: "points" } });
+    await heldRaise(g);
+    send(g);
+    results(dispatch(g));
+    expect(stepLine()).toBe(EFFORT_LINE("xhigh"));
+    const r = request(g);
+    r.ran("low"); // upstream dropped the line's marker
+    recordUsage({ usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 0.01, requestId: "req_missed", ms: 10, ttftMs: 5 });
+    results(dispatch(g));
+    expect(stepLine()).toBe(EFFORT_LINE("xhigh"));
+    expect(send(g).effort).toBe("xhigh");
+    endTurn({});
+    expect(g.steps().map((s) => [s.level, s.switched, s.line, s.switchWhy])).toEqual([
+      ["low", true, false, "decision"],
+      ["low", false, false, null],
+      ["low", false, false, null],
+      ["xhigh", true, true, "held-raise"],
+    ]);
+  });
+
   test("drops a decision from an ended turn", async () => {
     const h = harness();
     // still in flight when the user interrupts

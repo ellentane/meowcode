@@ -56,6 +56,8 @@ export const EFFORT_LINE = (level) => `<system-reminder>Effort: ${level}.</syste
 
 // how long a turn's end waits for its last request's usage before writing the records without it
 const USAGE_WAIT_MS = 2000;
+// the reasons a router switch records (`switchWhy`); a rebase is the user's level, not a switch
+const SWITCH_WHYS = ["decision", "failure-raise", "held-raise"];
 // what one audit is taken to cost until the log holds a few to go by
 const AUDIT_COST_USD = 0.05;
 const AUDIT_COST_SAMPLES = 3;
@@ -1252,9 +1254,11 @@ function lineFor() {
       rt.changes.push(row);
     }
   }
-  // why the level changed, for the record: the reducer's reason, or none when the switch is the
-  // router stepping aside or a line that retries one that didn't take
-  const switchWhy = switched && change ? change.why : null;
+  // why the level changed, for the record: the reducer's reason for this change or, for a line
+  // that retries the router's level after one that didn't take, for the change that set it;
+  // none when the switch is the router stepping aside or a rebase
+  const why = change ? change.why : routing ? rt.policy.levelWhy : null;
+  const switchWhy = switched && SWITCH_WHYS.includes(why) ? why : null;
   // the next request's facts, and what to re-sync to if the line doesn't take (see ran())
   rt.next = { turn, switched, switchWhy, line: text !== null, level: text === null ? null : target, row, before };
   closeStep(step);
