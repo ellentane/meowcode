@@ -37,6 +37,9 @@ export const ADVICE_MODEL = "claude-opus-5-5";
 const HEADERS = { "user-agent": "Mozilla/5.0 (compatible; docs-reader)", accept: "text/markdown, text/plain" };
 // bump when the prompt or what the entries hold changes, so the next update regenerates
 const FORMAT = 1;
+// time: one model step at most ASK_TIMEOUT, the whole guide step at most BUDGET (a model step
+// isn't started with less than MIN_ASK left); each fetch has its own 20 s timeout
+const ASK_TIMEOUT = 300_000, BUDGET = 10 * 60_000, MIN_ASK = 30_000;
 
 // ---- the release's models ------------------------------------------------------------
 // releaseModels over a tree on disk, reading only the files that name a model
@@ -218,14 +221,17 @@ export function inputsHash(docs) {
 }
 
 // The entries for `models`: [{family, id, name, price, description, page, prompting, advice}].
-export async function generate(models, { fetchImpl = fetch, ask, dir = at("guide"), docs: given } = {}) {
+export async function generate(models, { fetchImpl = fetch, ask, dir = at("guide"), docs: given, deadline = Infinity } = {}) {
   const docs = given ?? await readDocs(models, { fetchImpl });
   let cost = 0;
   const entries = [];
   for (const m of docs.models) {
     let advice = null;
     if (m.guide) {
-      const r = await cachedAsk(advicePrompt(m, docs), { model: ADVICE_MODEL, dir, ask, schema: ADVICE_SCHEMA, effort: "medium", timeout: 300_000, check: isAdvice });
+      // each model step gets what is left of the step's time, at most ASK_TIMEOUT
+      const left = deadline - Date.now();
+      if (left < MIN_ASK) throw new Error(`the guide step ran out of time before the advice for ${m.id}`);
+      const r = await cachedAsk(advicePrompt(m, docs), { model: ADVICE_MODEL, dir, ask, schema: ADVICE_SCHEMA, effort: "medium", timeout: Math.min(ASK_TIMEOUT, left), check: isAdvice });
       if (!isAdvice(r.answer)) throw new Error(`the advice for ${m.id} came back incomplete`);
       if (!r.cached) cost += r.cost; // what this run spent
       // in the fork's words, as every text in the build is (customize's brand gate checks the
@@ -268,15 +274,18 @@ export function brandLeft(text) {
 export const recordedInputs = (text) => /^export const MODEL_DOCS_INPUTS = "([0-9a-f]+)";$/m.exec(text ?? "")?.[1] ?? null;
 
 // Regenerate `file` for `models`. `force`: regenerate even when the inputs are unchanged (the
-// advice still comes from the cache). Never throws: a failure leaves the file as it was.
+// advice still comes from the cache). `budget`: the most time the whole step may take, so an
+// update holding the run lock isn't held up for long by the docs or the model. Never throws: a
+// failure leaves the file as it was.
 //   -> {status: "written" | "unchanged" | "failed", why?, cost, entries?, urls?}
-export async function refreshGuide(models, { file = MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide") } = {}) {
+export async function refreshGuide(models, { file = MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide"), budget = BUDGET } = {}) {
   try {
+    const deadline = Date.now() + budget;
     if (!models.length) throw new Error("the release names no model of the guide's families");
     const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
     const docs = await readDocs(models, { fetchImpl });
     if (!force && old && recordedInputs(old) === inputsHash(docs)) return { status: "unchanged", cost: 0 };
-    const r = await generate(models, { ask, dir, docs });
+    const r = await generate(models, { ask, dir, docs, deadline });
     const text = renderModule(r);
     const left = brandLeft(text);
     if (left.length) throw new Error(`the entries would fail customize's brand gate: ${left.join(", ")}`);

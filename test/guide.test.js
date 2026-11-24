@@ -9,7 +9,7 @@ import {
   LLMS_URL, OVERVIEW_URL, parseModelPage, lineupNote, readDocs, generate, refreshGuide, guideForUpdate,
   renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft, entryProblems,
 } from "../tools/fork/stages/guide.js";
-import { cachedAsk, askHash, promptHash } from "../tools/fork/lib/ask.js";
+import { askClaude, cachedAsk, askHash, promptHash } from "../tools/fork/lib/ask.js";
 import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
 import { modelsSection } from "../customize/added/src/meow-subagent-guide.js";
 
@@ -223,6 +223,26 @@ describe("the answer cache", () => {
     const r = await cachedAsk("p", { model: "m", dir, ask, check });
     expect([r.cached, ask.n, r.answer]).toEqual([false, 1, { ok: true }]);
     expect((await cachedAsk("p", { model: "m", dir, ask, check })).cached).toBe(true);
+  });
+});
+
+describe("time limits", () => {
+  test("a claude -p that ignores SIGTERM is killed after the grace period", async () => {
+    const t0 = Date.now();
+    // stands in for claude: ignores SIGTERM and never answers
+    const command = ["sh", "-c", "trap '' TERM; sleep 30", "fake-claude"];
+    await expect(askClaude("p", { model: "m", schema: {}, dir: tmp("ask-"), timeout: 200, grace: 300, command })).rejects.toThrow(/no answer within/);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  test("the guide step stops asking once its time is spent, and keeps the file", async () => {
+    const dir = tmp("guide-"), file = path.join(dir, "models.js"), ask = fakeAsk();
+    fs.writeFileSync(file, "// committed\n");
+    const r = await refreshGuide([FABLE], { file, fetchImpl: docsFetch(), ask, dir, budget: 0 });
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r.why).toContain("ran out of time");
+    expect(ask.prompts).toEqual([]);
+    expect(fs.readFileSync(file, "utf8")).toBe("// committed\n");
   });
 });
 

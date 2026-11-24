@@ -9,20 +9,31 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 const TIMEOUT = 120_000;
+const GRACE = 5_000;
 
 // `check(answer)` says whether an answer is usable; a run that gives none throws with the
-// model's last line of output
-export async function askClaude(prompt, { model, schema, dir, effort = "low", timeout = TIMEOUT, check = (a) => a != null }) {
+// model's last line of output. At `timeout` the run gets SIGTERM, `grace` later SIGKILL, and a
+// moment after that the call gives up even if something still holds the pipes open.
+// `command` stands in for the claude command (tests).
+export async function askClaude(prompt, { model, schema, dir, effort = "low", timeout = TIMEOUT, grace = GRACE, check = (a) => a != null, command = ["claude"] }) {
   const jail = path.join(dir, "jail");
   fs.mkdirSync(jail, { recursive: true });
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE") delete env[k];
-  if (!Bun.which("claude")) throw new Error("the claude command isn't installed");
-  const proc = Bun.spawn(["claude", "-p", "--model", model, "--effort", effort, "--tools", "", "--output-format", "json",
+  if (!Bun.which(command[0])) throw new Error(`the ${command[0]} command isn't installed`);
+  const proc = Bun.spawn([...command, "-p", "--model", model, "--effort", effort, "--tools", "", "--output-format", "json",
     "--json-schema", JSON.stringify(schema)], { cwd: jail, env, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => proc.kill(), timeout);
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  clearTimeout(timer);
+  let timedOut = false, hard = null;
+  const timers = [setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGTERM");
+    timers.push(setTimeout(() => proc.kill("SIGKILL"), grace));
+  }, timeout)];
+  const late = new Promise((_, reject) => { hard = setTimeout(() => reject(new Error(`claude -p gave no answer within ${Math.round(timeout / 1000)}s`)), timeout + grace + 1_000); });
+  let out, err;
+  try { [out, err] = await Promise.race([Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]), late]); }
+  finally { for (const t of [...timers, hard]) clearTimeout(t); }
+  if (timedOut) throw new Error(`claude -p gave no answer within ${Math.round(timeout / 1000)}s`);
   let j = null;
   try { j = JSON.parse(out); } catch {}
   const answer = j && !j.is_error ? j.structured_output : null;
