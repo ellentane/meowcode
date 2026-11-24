@@ -202,6 +202,14 @@ describe("meow-router", () => {
     expect(dropped.state).toMatchObject({ level: "low", pending: null, holdLeft: 0 });
   });
 
+  test("a stand-down drops a held raise, as it drops a ready decision", () => {
+    const waiting = run(start("high"), decide("medium"), { type: "step" }, decide("xhigh"));
+    const { state, change } = reduce(waiting, { type: "stand_down" });
+    expect(change).toBe(null);
+    expect(state).toEqual({ ...waiting, pending: null });
+    expect(reduce(run(state, { type: "step" }), { type: "line" }).change).toBe(null);
+  });
+
   test("a rebase, a reset or a pause clears a held raise", () => {
     const raised = run(start("high"), decide("medium"), { type: "step" }, decide("xhigh"));
     expect(raised.pending.level).toBe("xhigh");

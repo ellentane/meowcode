@@ -74,14 +74,15 @@ function rebase(state, { baseline, ceiling }, why, extra) {
 // lost to the hold while points timing asks again only steps later; a lower inside the hold is
 // dropped, since too low is the costlier error. A newer confident decision replaces the waiting
 // raise (a raise waits in its place; a keep, a lower or a switch clears it), and a rebase, a
-// reset or a pause clears it. Where it applies it is capped again by the caps and ceiling in
-// force there, which may have tightened since it was decided, and it is dropped when they leave
-// it no higher than the level in force.
+// reset, a pause or a stand-down clears it. Where it applies it is capped again by the caps and
+// ceiling in force there, which may have tightened since it was decided, and it is dropped when
+// they leave it no higher than the level in force.
 //
 // Events: `turn_start` and `baseline` rebase; `step` counts a line point and the hold down;
 // `decision` folds in a router answer; `line` ({ caps, ceiling }) closes a line point, after any
-// decision back by then, and applies a waiting raise once the hold is over; `failure` counts a
-// failed router call; `reset` starts over.
+// decision back by then, and applies a waiting raise once the hold is over; `stand_down` is a
+// line point the router stood down at, which drops a waiting raise as it drops a ready decision;
+// `failure` counts a failed router call; `reset` starts over.
 export function reduce(state, event, t = THRESHOLDS) {
   switch (event?.type) {
     case "turn_start":
@@ -101,6 +102,8 @@ export function reduce(state, event, t = THRESHOLDS) {
         change: { from: state.level, to, why: "held-raise" },
       };
     }
+    case "stand_down":
+      return { state: state.pending ? { ...state, pending: null } : state, change: null };
     case "failure": {
       const failures = state.failures + 1;
       const paused = state.paused || failures >= t.pauseAfterFailures;

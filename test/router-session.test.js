@@ -716,6 +716,34 @@ describe("deciding and applying", () => {
     endTurn({});
   });
 
+  test("a stand-down drops a held raise", async () => {
+    const debug = { kind: "debug", reason: "debugging a failure" };
+    const heldRaise = async (h) => {
+      userTurn(h);
+      await answer(h.decisions()[0], reply("low"));
+      expect(send(h).effort).toBe("low");
+      const tu = dispatch(h);
+      await answer(h.decisions()[1], reply("xhigh", debug));
+      results(tu);
+      expect(stepLine()).toBeNull();
+    };
+
+    // the router is off for a step while the hold runs out, then on again in the same turn:
+    // the raise decided before it stood down never applies; the router resumes at its own level
+    const h = harness({ settings: { routerTiming: "points" } });
+    await heldRaise(h);
+    h.settings.routerMode = "off";
+    send(h);
+    results(dispatch(h));
+    expect(stepLine()).toBe(EFFORT_LINE("high")); // back to the user's level
+    h.settings.routerMode = "on";
+    send(h);
+    results(dispatch(h));
+    expect(stepLine()).toBe(EFFORT_LINE("low"));
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+  });
+
   test("drops a decision from an ended turn", async () => {
     const h = harness();
     // still in flight when the user interrupts

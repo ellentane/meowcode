@@ -1212,8 +1212,10 @@ function lineFor() {
     change = r.change;
     behind = applied.decision;
   }
-  // a decision that couldn't apply here (stood down, held, paused) is dropped
+  // a decision that couldn't apply here (stood down, held, paused) is dropped, and so is a raise
+  // waiting for the hold to end
   rt.ready = null;
+  if (!active) rt.policy = reduce(rt.policy, { type: "stand_down" }).state;
   // a raise that landed inside the hold applies at the first line point after it, unless the
   // decision above was newer and replaced it, under this step's caps and ceiling; it moves the
   // level here, so this line carries it
