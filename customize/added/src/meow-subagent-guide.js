@@ -221,7 +221,8 @@ export function modelsSection(docs = MODEL_DOCS, measured = MEASURED) {
 const lowerFirst = (s) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
 export function modelParamText(docs = MODEL_DOCS, measured = MEASURED) {
   const kept = currentMeasured(docs, measured);
-  const clause = (d) => kept.find((m) => m.family === d.family && m.slot === "param")?.text ?? lowerFirst(d.description ?? d.name);
+  // a description reads on from "fable: " in lower case; a name stays as it is written
+  const clause = (d) => kept.find((m) => m.family === d.family && m.slot === "param")?.text ?? (d.description ? lowerFirst(d.description) : d.name);
   const families = inOrder(docs).map((d) => `${d.family}: ${clause(d).replace(/\.$/, "")}.`);
   return ["Choose by task, within the user's caps.", ...families, "Omit to use the agent type's default, else your own model. See Choosing a subagent."].join(" ");
 }

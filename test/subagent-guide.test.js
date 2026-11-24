@@ -192,6 +192,9 @@ suite("model entries", () => {
     expect(modelParamText(at51, MEASURED)).toContain("opus: for opus work. fable: only when the user asks for it by name.");
     const at52 = [OPUS, doc("fable", "claude-fable-5-2", "Claude Fable 5.2")];
     expect(modelParamText(at52, MEASURED)).toContain("fable: for fable work.");
+    // no description either: the name, as written
+    const bare = [{ ...doc("fable", "claude-fable-5-2", "Claude Fable 5.2"), description: null }];
+    expect(modelParamText(bare, MEASURED)).toContain("fable: Claude Fable 5.2.");
   });
 });
 
