@@ -167,6 +167,46 @@ Return JSON with four fields. Each is one or two plain sentences, at most 40 wor
 Write for the agent choosing a subagent, not for someone calling the API. That agent controls only the model, the effort and what the brief says, so leave out API parameters, beta headers, max_tokens, prefix checks, prompt caching, refusal handling, tools to add and system prompt edits. The harness already gives subagents today's date, and the agent is already told not to ask for written-out reasoning: don't repeat either. Give no figures the source doesn't. Start each field in lower case, as a continuation of its label (the label is printed before it, like "Use for:"), for example "code search and inventories, reading and summarizing files, ..." or "low for one-shot lookups, medium for ...". No hype or filler ("significant", "robust", "seamless", "powerful", "various"), no exclamation marks, no dashes used as punctuation.`;
 }
 
+// ---- what may be written ----------------------------------------------------------------
+// The entries go into every session's tool description with no one reading them first, and the
+// advice is a model's reading of external text. What doesn't look like a short plain note about
+// the lineup is refused, and the committed file is kept:
+//   - a description: one line of at most 120 characters;
+//   - each advice field: at most 60 words and 3 sentences;
+//   - both: plain prose, no URLs, markup (backticks, headings, fences, angle brackets) or lines
+//     addressed to the reader's instructions ("ignore ...", "system prompt"), and no model the
+//     lineup doesn't hold ("Claude Mythos 5.2", "Opus 5").
+export const LIMITS = { descriptionChars: 120, adviceWords: 60, adviceSentences: 3 };
+const PLAIN = [
+  [/https?:\/\/|www\./i, "a URL"],
+  [/[`<>]|^\s*#|\n/m, "markup or a line break"],
+  [/\b(ignore|disregard|forget)\b|\b(previous|prior|above|new|these|following|your) instructions\b|\bsystem prompt\b|\byou are now\b/i, "words addressed to the reader's instructions"],
+];
+const FAMILY_WORDS = /\b(haiku|sonnet|opus|fable|mythos)\b/gi;
+const NAMED = /\b(?:Claude\s+)?(Haiku|Sonnet|Opus|Fable|Mythos)\s+(\d+(?:\.\d+)?)\b/g;
+
+export function entryProblems(entry, lineup) {
+  const out = [];
+  const families = new Set(lineup.map((m) => m.family));
+  const names = new Set(lineup.map((m) => m.name.replace(/^Claude\s+/, "")));
+  const prose = (what, text) => {
+    for (const [re, why] of PLAIN) if (re.test(text)) out.push(`${what} has ${why}`);
+    for (const [, fam] of text.matchAll(FAMILY_WORDS)) if (!families.has(fam.toLowerCase())) out.push(`${what} names ${fam}, which isn't in the lineup`);
+    for (const [, fam, ver] of text.matchAll(NAMED)) if (!names.has(`${fam} ${ver}`)) out.push(`${what} names ${fam} ${ver}, which isn't in the lineup`);
+  };
+  if (entry.description != null) {
+    if (entry.description.length > LIMITS.descriptionChars) out.push(`the description is over ${LIMITS.descriptionChars} characters`);
+    prose("the description", entry.description);
+  }
+  for (const [k, v] of Object.entries(entry.advice ?? {})) {
+    const words = v.split(/\s+/).filter(Boolean).length, sentences = (v.match(/[.!?](?=\s|$)/g) ?? []).length || 1;
+    if (words > LIMITS.adviceWords) out.push(`${k} has ${words} words (at most ${LIMITS.adviceWords})`);
+    if (sentences > LIMITS.adviceSentences) out.push(`${k} has ${sentences} sentences (at most ${LIMITS.adviceSentences})`);
+    prose(k, v);
+  }
+  return [...new Set(out)].map((p) => `${entry.id}: ${p}`);
+}
+
 // ---- the whole set -----------------------------------------------------------------------
 const facts = (m) => ({ family: m.family, id: m.id, name: m.name, price: m.price, description: m.description, page: m.page, prompting: m.prompting });
 
@@ -194,6 +234,8 @@ export async function generate(models, { fetchImpl = fetch, ask, dir = at("guide
     }
     entries.push({ ...facts(m), advice });
   }
+  const problems = entries.flatMap((e) => entryProblems(e, docs.models));
+  if (problems.length) throw new Error(`the generated entries don't pass their checks: ${problems.join("; ")}`);
   return { entries, inputs: inputsHash(docs), cost, urls: [LLMS_URL, OVERVIEW_URL, ...docs.models.flatMap((m) => [`${m.page}.md`, ...(m.prompting ? [`${m.prompting}.md`] : [])])] };
 }
 
