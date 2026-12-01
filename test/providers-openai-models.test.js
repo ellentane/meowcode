@@ -7,7 +7,7 @@ import {
   MODEL_LIST_MAX_AGE_S, fetchModelList, modelsFile, parseModelList, readModelCache, readOpenAIStart, writeModelCache,
 } from "../customize/added/src/meow-openai-models.js";
 import {
-  FOREIGN_ALIASES, addForeignEntries, aliasTarget, foreignAnswer, foreignProviderOf, isForeignAlias, registryEntry,
+  FOREIGN_ALIASES, addForeignEntries, aliasTarget, buildRegistry, foreignAnswer, foreignProviderOf, isForeignAlias, registryEntry,
   reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
 
@@ -154,4 +154,50 @@ test("addForeignEntries on a second index does not touch the first", () => {
   const a = mk(), b = mk(); addForeignEntries(a); addForeignEntries(b);
   writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
   expect(b.entriesById.has("gpt-6-luna")).toBe(false); expect(a.entriesById.has("gpt-6-luna")).toBe(true);   // only the newest index is kept current
+});
+test("a refresh that drops the frozen target never leaves gpt on an id the registry does not own", () => {
+  seedOpenAI(configDir);
+  setForeignSettingsReader(() => ({ gptDefault: null }));
+  expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");                                           // found and frozen
+  writeModelCache(CLIENT, [ROWS[1]], { nowS: 10 }); reloadForeignList();
+  expect(foreignProviderOf("gpt-6.2-sol")).toBeNull();                                       // the registry dropped it
+  const target = aliasTarget("gpt");
+  expect(target).toBe("gpt-6-luna");                                                        // re-resolved to what is listed now
+  expect(foreignProviderOf(target)).toBe("openai"); expect(registryEntry("gpt").id).toBe(target);
+  expect(aliasTarget("gpt")).toBe("gpt-6-luna");                                            // and frozen again
+  writeModelCache(CLIENT, ROWS, { nowS: 11 }); reloadForeignList();
+  expect(aliasTarget("gpt")).toBe("gpt-6-luna");                                            // a still-owned target is not re-picked
+  writeModelCache(CLIENT, [], { nowS: 12 }); reloadForeignList();                           // nothing listed: no target, never an unowned id
+  expect(aliasTarget("gpt")).toBeNull(); expect(registryEntry("gpt")).toMatchObject({ id: "gpt", listed: false, hasFacts: false });
+  expect(foreignProviderOf("gpt")).toBe("openai");
+});
+test("a refresh that drops the frozen target re-resolves to gptDefault when it is still listed", () => {
+  seedOpenAI(configDir);
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6.2-sol" })); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6-luna" }));
+  writeModelCache(CLIENT, [{ ...ROWS[1], id: "gpt-6.3-new" }, ROWS[1]], { nowS: 10 }); reloadForeignList();
+  expect(aliasTarget("gpt")).toBe("gpt-6-luna");
+});
+test("buildRegistry lowercases every source's keys itself, without a cleaned row", () => {
+  const r = buildRegistry({
+    handKept: { "GPT-F": { knowledgeCutoff: "May 2026" } },
+    facts: { "GPT-F": { provider: "openai", displayName: "F", maxOutput: 64000 } },
+    listed: { openai: [{ id: "GPT-X", displayName: "X" }, { id: "Gpt-F", displayName: "F listed" }] }, fakeEnabled: false });
+  expect([...r.keys()].sort()).toEqual(["gpt-f", "gpt-x"]);
+  expect(r.get("gpt-x")).toMatchObject({ id: "gpt-x", provider: "openai", listed: true });
+  expect(r.get("gpt-f")).toMatchObject({ id: "gpt-f", hasFacts: true, listed: true, maxOutput: 64000, knowledgeCutoff: "May 2026", displayName: "F listed" });
+});
+test("an id in capitals reaches the registry owned from every entry point", () => {
+  seedOpenAI(configDir);
+  // typed by the user: any case, with [1m], in a model-facts object
+  for (const typed of ["GPT-6.2-SOL", " Gpt-6.2-Sol ", "gpt-6.2-sol[1M]", { model: "GPT-6.2-Sol" }]) { expect(foreignProviderOf(typed)).toBe("openai"); expect(registryEntry(typed).id).toBe("gpt-6.2-sol"); }
+  // the setting, as the reader hands it over
+  setForeignSettingsReader(() => ({ gptDefault: "GPT-6-LUNA" })); expect(aliasTarget("gpt")).toBe("gpt-6-luna"); expect(foreignProviderOf(aliasTarget("gpt"))).toBe("openai");
+  // a cache file edited by hand with capitals, read from disk at start
+  fs.writeFileSync(modelsFile(), JSON.stringify({ version: 1, accounts: { [CLIENT]: { fetchedAt: 1, rows: [{ id: "GPT-Hand", displayName: "Hand", imageInput: true }] } } }));
+  _resetRegistry(); setForeignSettingsReader(null);
+  expect(readOpenAIStart().rows.map((r) => r.id)).toEqual(["gpt-hand"]);
+  expect(foreignProviderOf("GPT-Hand")).toBe("openai"); expect(aliasTarget("gpt")).toBe("gpt-hand");
+  // a list that arrives with capitals through the network parse
+  expect(parseModelList({ models: [{ slug: "GPT-Net", visibility: "list" }] }).map((r) => r.id)).toEqual(["gpt-net"]);
 });

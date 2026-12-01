@@ -131,16 +131,24 @@ function listedIds(provider) {
 }
 
 // The alias's target: the setting when it names a listed id of the alias's provider, else the first
-// listed one, else null. Frozen for the session once found, but only by a call that could read the
-// settings: no reader installed yet (patch 80's alias row can run first) or one that throws counts
+// listed one, else null. Frozen for the session once found (until a refresh drops it, below), but
+// only by a call that could read the settings: no reader installed yet (patch 80's alias row can run first) or one that throws counts
 // as "no setting" and is not remembered, and an empty list is not remembered either, so a list that
 // arrives later still gives the alias a target.
 const frozenTargets = new Map();
 export function aliasTarget(name) {
   const key = aliasKey(name);
   if (key === null) return null;
-  if (frozenTargets.has(key)) return frozenTargets.get(key);
   const provider = FOREIGN_ALIASES[key];
+  // A found target stays for the session (the Agent enum and the guide are built from it) for as
+  // long as the registry still owns it. A refresh that dropped it would leave an id nobody owns,
+  // which upstream would send to the Claude route, so the freeze is lifted and the alias resolves
+  // again from the current list: the setting if listed, else the first listed id, else null.
+  if (frozenTargets.has(key)) {
+    const frozen = frozenTargets.get(key);
+    if (registry().get(frozen)?.provider === provider) return frozen;
+    frozenTargets.delete(key);
+  }
   let setting = null, read = false;
   if (settingsReader) {
     try {
