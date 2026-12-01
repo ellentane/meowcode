@@ -90,10 +90,11 @@ const disabledProviders = new Map();
 const inFlight = new Map();
 
 // Ends every request of `provider` in flight with `failure` (marked), aborting its provider
-// connection; the other providers' requests go on. The number of requests ended.
+// connection; the other providers' requests go on, and so does one already ended (it is still
+// unwinding). The number of requests this call ended.
 export function abortProviderRequests(provider, failure) {
   checkFailure(failure);
-  const live = [...(inFlight.get(provider) ?? [])];
+  const live = [...(inFlight.get(provider) ?? [])].filter((request) => request.ended === null);
   for (const request of live) request.kill(failure);
   return live.length;
 }
@@ -110,6 +111,7 @@ export function _resetProviderState() {
   replayModes.clear();
   disabledProviders.clear();
   firstFailures.clear();
+  inFlight.clear();
 }
 
 const NO_REPLAY = Object.freeze({ dropReasoning: false, skipSignatures: false });
@@ -566,10 +568,13 @@ export function createProviderFetch(ctx, deps = {}) {
     inflight.untrack = track(provider, inflight);
     const deadline = body?.stream ? null : foldDeadlineMs(ctx.timeoutMs);
     let expired = false;
+    // deadline is in unscaled ms; the timer, `entered` and performance.now() are real ms, so the
+    // scaled deadline is converted to real ms before the real time already spent comes off it
+    const realDeadlineMs = deadline === null ? null : deadline * timeScale;
     const timer = deadline === null ? null : setTimeout(() => {
       expired = true;
       link.abort();
-    }, Math.max(0, deadline * timeScale - (performance.now() - entered)));
+    }, Math.max(0, realDeadlineMs - (performance.now() - entered)));
     try {
       return await serveOnce(registration, body, entry, ids, link, inflight);
     } catch (err) {

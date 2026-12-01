@@ -162,6 +162,7 @@ test("abortProviderRequests ends GPT requests only", async () => {
   await Bun.sleep(50);
   expect(abortProviderRequests("google", { kind: "terminal", message: "x" })).toBe(0);
   expect(abortProviderRequests("openai", { kind: "terminal", code: "signed_out", message: "Signed out of ChatGPT: run `/openai login`" })).toBe(1);
+  expect(abortProviderRequests("openai", { kind: "terminal", message: "again" })).toBe(0);   // already ended, still unwinding
   expect((await events).at(-1)).toEqual(markedErrorBody("openai", { kind: "terminal", code: "signed_out", message: "Signed out of ChatGPT: run `/openai login`" }));
   for (let i = 0; i < 50 && !fake.requests("responses").at(-1).closed; i++) await Bun.sleep(10);   // the fake hears the close a moment later
   expect(fake.requests("responses").at(-1).closed).toBe(true);
