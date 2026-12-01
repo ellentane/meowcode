@@ -136,7 +136,7 @@ suite("provider helpers (patch 77)", () => {
     } finally {
       delete process.env.ANTHROPIC_SMALL_FAST_MODEL;
     }
-  });
+  }, 60000); // it parses the 12 MB engine and cpc: 4.1 s measured, over 5 s in parallel workers
 
   test("the advisor is off for a foreign main or advisor model", async () => {
     const pick = await linked("return advisorModel !== undefined && isAdvisorToolAvailable() && supportsAdvisor(baseModel) ? advisorModel : undefined;");
