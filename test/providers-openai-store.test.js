@@ -1,5 +1,5 @@
 import "./support/openai-env.js";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { CLIENT, V1_STORE, cleanProviders, configDir, dirLock, seedOpenAI, v2Record } from "./support/openai-env.js";
@@ -90,6 +90,32 @@ test("writeStore creates the directory, replaces the file, and never writes mill
   expect(fs.readdirSync(providersDir())).toEqual(["openai.json"]);
   expect(() => writeStore({ version: 3 })).toThrow();
   expect(readStore().active_client_id).toBeNull();                         // the refused write left the file alone
+});
+test("writeStore makes a save durable: the file's fsync, the rename, then the directory's fsync (ruling 37)", () => {
+  // without the directory's fsync, a crash or power cut soon after a refresh can bring back the spent refresh token
+  const realFsync = fs.fsyncSync, realRename = fs.renameSync, events = [];
+  const fsync = spyOn(fs, "fsyncSync").mockImplementation((fd) => { events.push(fs.fstatSync(fd).isDirectory() ? `fsync dir ${fd}` : "fsync file"); return realFsync(fd); });
+  const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => { events.push(`rename to ${path.basename(to)}`); return realRename(from, to); });
+  const opened = spyOn(fs, "openSync");
+  try { writeStore(migrateStore(V1_STORE)); } finally { fsync.mockRestore(); rename.mockRestore(); }
+  const dirFd = opened.mock.calls.findIndex(([p]) => p === providersDir());
+  const fd = opened.mock.results[dirFd]?.value; opened.mockRestore();
+  expect(events).toEqual(["fsync file", "rename to openai.json", `fsync dir ${fd}`]);
+  expect(readStore().active_client_id).toBe(CLIENT);
+});
+test("writeStore ignores a directory fsync the platform refuses, and reports any other failure", () => {
+  const realFsync = fs.fsyncSync;
+  const failDir = (code) => spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error(`${code}: fsync`), { code });
+    return realFsync(fd);
+  });
+  for (const code of ["EINVAL", "EISDIR"]) {
+    cleanProviders(); const spy = failDir(code);
+    try { expect(() => writeStore(migrateStore(V1_STORE))).not.toThrow(); } finally { spy.mockRestore(); }
+    expect(readStore().active_client_id).toBe(CLIENT);
+  }
+  const spy = failDir("EIO");
+  try { expect(() => writeStore(migrateStore(V1_STORE))).toThrow("EIO"); } finally { spy.mockRestore(); }
 });
 test("upgradeStoreFile rewrites v1 once", async () => {
   fs.mkdirSync(providersDir(), { recursive: true }); fs.writeFileSync(tokenFile(), JSON.stringify(V1_STORE));

@@ -116,9 +116,9 @@ function ensureDir(file) {
   if (dir === providersDir()) fs.chmodSync(dir, 0o700);
 }
 
-// Atomic and owner-only: a temp file in the same directory, fsync, rename. Callers hold the lock and
-// pass a store they re-read under it. A store that is not v1 or v2 is refused, so nothing but a
-// clean v2 with seconds reaches the disk.
+// Atomic, durable and owner-only: a temp file in the same directory, fsync, rename, then an fsync of
+// the directory. Callers hold the lock and pass a store they re-read under it. A store that is not
+// v1 or v2 is refused, so nothing but a clean v2 with seconds reaches the disk.
 export function writeStore(store, file = tokenFile()) {
   const clean = migrateStore(store);
   if (!clean) throw new TypeError("writeStore: not a token store");
@@ -136,6 +136,24 @@ export function writeStore(store, file = tokenFile()) {
     if (fd !== undefined) try { fs.closeSync(fd); } catch {}
     try { fs.rmSync(tmp, { force: true }); } catch {}
     throw e;
+  }
+  fsyncDir(path.dirname(file));
+}
+
+// The rename is durable only once its directory is (controller ruling 37): until the filesystem's
+// next commit, a crash or power cut could bring back the file the rename replaced, with its spent
+// refresh token. A platform or filesystem that refuses a directory fsync is let be; any other
+// failure is reported, as the save may not last.
+const DIR_FSYNC_REFUSED = new Set(["EINVAL", "EISDIR", "ENOTSUP"]);
+function fsyncDir(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, "r");
+    fs.fsyncSync(fd);
+  } catch (e) {
+    if (!DIR_FSYNC_REFUSED.has(e?.code)) throw e;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
   }
 }
 
