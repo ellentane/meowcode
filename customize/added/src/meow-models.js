@@ -1,4 +1,4 @@
-// The registry of foreign models (not Claude): which ids belong to another provider, and
+// The registry of foreign models (no claude-* id): which ids belong to another provider, and
 // everything the rest of the seam asks about them. foreignProviderOf is the one switch.
 // Sources, in order of precedence per field: the account's model list, the docs facts
 // (meow-models-facts.js), the hand-kept table (meow-models-hand.js), conservative defaults.

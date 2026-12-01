@@ -1,7 +1,7 @@
 // The fetch handed to the foreign SDK client. It reads only the inbound method, path, body and
 // abort signal; applies the seam rules (meow-provider-seam.js); hands the allow-listed request
 // to the provider's translator; calls the provider; and streams the translator's events back as
-// Anthropic SSE, or folds them into one Message for a non-streaming request. It never forwards
+// Messages API SSE, or folds them into one Message for a non-streaming request. It never forwards
 // an inbound header and never connects to the inbound URL. ASCII only.
 //
 // Per-request state lives in the call's closure, so concurrent requests through one fetch keep
@@ -15,7 +15,7 @@
 // Failures (spec section 11). "Emitted" means a content block has started on the stream to
 // upstream (a tool_use block only once it is flushed whole). While nothing is emitted, a
 // retryable failure gets the first request plus up to 3 retries; after the 200 those retries
-// continue the same Anthropic stream with a fresh provider request. Once something is emitted,
+// continue the same upstream stream with a fresh provider request. Once something is emitted,
 // a transient failure is an unmarked error event and an open block stays open, so upstream
 // grades the cut itself. A fold (non-streaming) reply emits nothing until its end, so every
 // retry rule applies to it as if nothing were emitted.
@@ -245,7 +245,7 @@ function applyDelta(record, delta) {
   else if (delta?.type === "signature_delta" && record.type === "thinking") record.signature = delta.signature ?? "";
 }
 
-// The Anthropic side of one reply: one message id, block indices rebased onto the reply's
+// The upstream-facing side of one reply: one message id, block indices rebased onto the reply's
 // running index (a provider response's indices start at 0), and tool_use blocks held until
 // their stop, then written whole. `content` records every written block, open ones included;
 // a block counts as emitted once it is written.

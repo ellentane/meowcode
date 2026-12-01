@@ -1,4 +1,4 @@
-// The pure rules of the provider seam: what may cross from upstream's Anthropic request to a
+// The pure rules of the provider seam: what may cross from upstream's Messages API request to a
 // provider, what is answered locally, and the shapes handed back. No I/O, no clock, no network;
 // the provider fetch (meow-provider-fetch.js) is built on these. ASCII only.
 //
@@ -189,7 +189,7 @@ export function localAnswer({ method, url, body, provider, model }) {
   return null;
 }
 
-// Ids that fail Anthropic's own patterns, so nothing mistakes them for Anthropic ids.
+// Ids that fail the Messages API's own patterns, so nothing mistakes them for first-party ids.
 export function syntheticIds(provider) {
   const tag = providerInfo(provider).idTag;
   const hex = () => randomBytes(16).toString("hex");
