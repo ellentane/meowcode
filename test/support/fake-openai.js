@@ -1,6 +1,7 @@
 // A local fake of OpenAI for the sign-in, refresh and model-list tests: one node:http server at
 // 127.0.0.1 with two faces, so no test ever talks to the real auth.openai.com or api.openai.com.
-//   <authBase> = <url>/auth   OpenID discovery, JWKS, authorize, token and revoke (SIWC)
+//   <authBase> = <url>/auth   OpenID discovery, JWKS, authorize, token and revoke (SIWC); the
+//                             refresh accepts the current refresh token, rt-1 until it rotates
 //   <apiBase>  = <url>/v1     GET /models (MODELS_JSON unless setModels), POST /responses (recorded)
 // The discovery issuer is authBase and every endpoint sits under it. ID tokens are RS256, signed
 // with a key made at start and published in the JWKS.
@@ -37,16 +38,19 @@ export async function startFakeOpenAI() {
     nextClientId: "oaiapp_test0001",
     failExchange: null,
     failRefresh: null,
-    refreshDelay: 0,
+    refreshDelay: 0,         // before the refresh is handled (OpenAI has not rotated yet)
+    refreshHold: 0,          // after OpenAI rotated, before the reply goes out
+    failRevoke: null,
     overrides: {},
     models: MODELS_JSON,
     codes: new Map(),        // code -> what the authorize request asked for
-    access: null,
-    refresh: null,
+    access: "at-1",          // the pair seedOpenAI writes, so a seeded file refreshes
+    refresh: "rt-1",
     serial: 0,
     logs: Object.fromEntries(FACES.map((f) => [f, []])),
   });
   state = fresh();
+  const current = () => state;
 
   const sendJson = (res, status, json) => {
     res.writeHead(status, { "content-type": "application/json" });
@@ -54,7 +58,7 @@ export async function startFakeOpenAI() {
   };
 
   // A fresh pair of tokens for `client`, and the token response that carries them.
-  function issue({ client, sub, email, nonce }) {
+  function issue({ client, sub, email, nonce }, state = current()) {
     state.serial += 1;
     const nowS = Math.floor(Date.now() / 1000);
     state.access = `fake-at-${state.serial}-${random(6)}`;
@@ -84,6 +88,7 @@ export async function startFakeOpenAI() {
   }
 
   async function token(req, res, url, form) {
+    const state = current();                                               // a request finishing after reset() leaves the new state alone
     const record = { path: url.pathname, headers: { ...req.headers }, form };
     state.logs.token.push(record);
     if (form.grant_type === "authorization_code") {
@@ -96,18 +101,22 @@ export async function startFakeOpenAI() {
       const verifierOk = grant && crypto.createHash("sha256").update(String(form.code_verifier ?? "")).digest("base64url") === grant.challenge;
       if (!grant || !verifierOk || form.redirect_uri !== grant.redirect_uri || form.resource !== RESOURCE) return sendJson(res, 400, { error: "invalid_grant" });
       if (form.client_id !== grant.client) return sendJson(res, 401, { error: "invalid_client" });
-      return sendJson(res, 200, issue({ client: grant.client, sub: grant.sub, email: grant.email, nonce: grant.nonce }));
+      return sendJson(res, 200, issue({ client: grant.client, sub: grant.sub, email: grant.email, nonce: grant.nonce }, state));
     }
     if (form.grant_type === "refresh_token") {
       if (state.refreshDelay) await new Promise((r) => setTimeout(r, state.refreshDelay));
       if (state.failRefresh !== null) {
         const how = state.failRefresh; state.failRefresh = null;
         if (how === "network") { req.socket.destroy(); return; }
+        if (how === "not-json") { res.writeHead(200, { "content-type": "text/html" }); res.end("<html><body>fake: not json</body></html>"); return; }
         if (typeof how === "number") return sendJson(res, how, { error: { message: `fake: HTTP ${how}`, code: null } });
+        if (typeof how === "object") return sendJson(res, how.status, how.json);
         return sendJson(res, 400, { error: how, error_description: "fake: failed on request" });
       }
       if (!state.refresh || form.refresh_token !== state.refresh) return sendJson(res, 400, { error: "refresh_token_reused" });
-      return sendJson(res, 200, issue({ client: form.client_id, ...state.user }));
+      const reply = issue({ client: form.client_id, ...state.user }, state);   // rotated: the old refresh token is spent from here
+      if (state.refreshHold) await new Promise((r) => setTimeout(r, state.refreshHold));
+      return sendJson(res, 200, reply);
     }
     return sendJson(res, 400, { error: "unsupported_grant_type" });
   }
@@ -126,7 +135,13 @@ export async function startFakeOpenAI() {
     if (p === "/auth/api/accounts/authorize" && req.method === "GET") return authorize(req, res, url);
     if (p === "/auth/api/accounts/oauth/token" && req.method === "POST") return token(req, res, url, Object.fromEntries(new URLSearchParams(raw)));
     if (p === "/auth/api/accounts/oauth/revoke" && req.method === "POST") {
-      state.logs.revoke.push({ path: p, headers: { ...req.headers }, form: Object.fromEntries(new URLSearchParams(raw)) });
+      const form = Object.fromEntries(new URLSearchParams(raw));
+      state.logs.revoke.push({ path: p, headers: { ...req.headers }, form });
+      if (state.failRevoke !== null) {
+        const status = state.failRevoke; state.failRevoke = null;
+        return sendJson(res, status, { error: { message: `fake: HTTP ${status}`, code: null } });
+      }
+      if (form.token && form.token === state.refresh) state.refresh = null;   // a revoked refresh token refreshes no more
       return sendJson(res, 200, {});
     }
     if (p === "/v1/models" && req.method === "GET") {
@@ -166,8 +181,12 @@ export async function startFakeOpenAI() {
       grantScopes(list) { state.scopes = [...list]; },
       issueClientId(id) { state.nextClientId = id; },          // null: the callback carries no client_id
       failNextExchange(code) { state.failExchange = code; },
-      failNextRefresh(codeOrStatus) { state.failRefresh = codeOrStatus; }, // "network", an HTTP status, or an error code
+      // the next refresh only: "network" (the socket dropped), "not-json" (a 200 HTML page), an HTTP
+      // status, { status, json } (sent as given, nothing rotated), or an error code (a 400 with it)
+      failNextRefresh(how) { state.failRefresh = how; },
       refreshDelayMs(ms) { state.refreshDelay = ms; },
+      holdRefreshReplyMs(ms) { state.refreshHold = ms; },
+      failNextRevoke(status) { state.failRevoke = status; },          // the next revocation answers this status
       tokens: () => ({ access: state.access, refresh: state.refresh }),
       idTokenOverrides(claims) { state.overrides = { ...claims }; },        // { badSignature: true } signs with another key
     },

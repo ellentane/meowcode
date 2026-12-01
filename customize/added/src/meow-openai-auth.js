@@ -1,5 +1,5 @@
-// OpenAI sign-in with ChatGPT: the token file, the sign-in (SIWC), later the refresh and the
-// sign-out. Pure: it imports nothing from the build, so its tests run from customize/ directly.
+// OpenAI sign-in with ChatGPT: the token file, the sign-in (SIWC), the refresh and the sign-out.
+// Pure: it imports nothing from the build, so its tests run from customize/ directly.
 //
 // The token file, <config dir>/providers/openai.json (spec section 9), is version 2:
 //   { version: 2, ext_agent_host_id, host_id_created_at, active_client_id, pending,
@@ -28,9 +28,17 @@ const FILE_NAME = "openai.json";
 export const providersDir = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "providers");
 export const tokenFile = () => path.join(providersDir(), FILE_NAME);
 
-// proper-lockfile's options for every lock taken on the token file (spec section 10). It only
-// logs when a lock is compromised, as every upstream caller does: its default throws from a timer.
-export const LOCK_OPTIONS = { realpath: false, stale: 30000, retries: { retries: 20, factor: 1, minTimeout: 500, maxTimeout: 500 }, onCompromised: () => {} };
+// proper-lockfile's options for every lock taken on the token file (spec section 10): stale after
+// 30 s, about 10 s of retries. A compromised lock (its mtime changed under it, as after a laptop
+// slept through the stale time) is only logged, as every upstream caller does: proper-lockfile's
+// default throws from a timer and would end the process.
+export function lockOptions(log = () => {}) {
+  return {
+    realpath: false, stale: 30000, retries: { retries: 20, factor: 1, minTimeout: 500, maxTimeout: 500 },
+    onCompromised: (err) => { try { log(`openai token lock compromised: ${err?.message ?? err}`); } catch {} },
+  };
+}
+export const LOCK_OPTIONS = lockOptions();
 
 // ---- units ---------------------------------------------------------------------------------------
 
@@ -133,10 +141,16 @@ export function writeStore(store, file = tokenFile()) {
 
 // The one place a lock on the token file is taken: it creates the directory first, because
 // proper-lockfile makes <file>.lock with a plain mkdir and a first sign-in has no providers/ yet.
-export async function withFileLock(lock, file, fn) {
+// A release that fails is logged, never thrown: the work under the lock is done (a refresh has
+// saved its rotated tokens), and the lock directory goes stale on its own.
+export async function withFileLock(lock, file, fn, log = () => {}) {
   ensureDir(file);
-  const release = await lock(file, LOCK_OPTIONS);
-  try { return await fn(); } finally { await release(); }
+  const release = await lock(file, lockOptions(log));
+  try {
+    return await fn();
+  } finally {
+    try { await release(); } catch (e) { try { log(`openai token lock: the release failed (${shown(e?.code ?? e?.message ?? e, 80)})`); } catch {} }
+  }
 }
 
 // Rewrites a v1 file as v2, once. Under the lock only when the file is v1 on disk, and it re-reads
@@ -488,7 +502,7 @@ export async function beginLogin(deps, { fresh = false, port = DEFAULT_PORT, tim
     const next = ensureHostId(current, { now, uuid });
     if (next !== current) writeStore(next, file);
     return next;
-  });
+  }, log);
   const host = { ext_agent_host_id: store.ext_agent_host_id, host_id_created_at: store.host_id_created_at };
   const firstSignIn = Object.keys(store.accounts).length === 0;
   const active = fresh ? null : activeRecord(store);
@@ -518,7 +532,7 @@ export async function beginLogin(deps, { fresh = false, port = DEFAULT_PORT, tim
       await withFileLock(lock, file, () => {
         const s = storeOrEmpty(readForWrite(file, { now, log }), host);
         writeStore({ ...s, pending: { client_id: issued, saved_at: new Date(now()).toISOString() } }, file);
-      });
+      }, log);
     } else if (q.client_id !== null && q.client_id !== clientId) {
       return failure(REASON.otherClient);
     }
@@ -570,7 +584,7 @@ export async function beginLogin(deps, { fresh = false, port = DEFAULT_PORT, tim
       };
       writeStore({ ...s, active_client_id: issued, pending: null, accounts: { ...s.accounts, [issued]: record } }, file);
       committed = true;
-    });
+    }, log);
     if (otherAccount) return failure(REASON.otherAccount);
     if (!committed) return failure(REASON.cancelled);
     log(`openai sign-in: ${mode} saved for client ${issued}`);
@@ -625,4 +639,294 @@ export async function beginLogin(deps, { fresh = false, port = DEFAULT_PORT, tim
     end(failure(REASON.cancelled));
   };
   return { url, redirectUri, firstSignIn, done, cancel };
+}
+
+// ---- refresh (spec section 10, controller ruling 14) -----------------------------------------------
+//
+// Only on demand: token() refreshes when a GPT request asks for a token and the stored one is due,
+// and the fetch calls refresh(observed) once on a 401 or the expired-token 400. Nothing here runs
+// at start-up, on a timer, or when the auth is made. One refresh at a time in a process (callers
+// join it); across processes the token file's lock is held from the re-read through the POST to
+// the save, so a second process finds the rotated pair and sends nothing.
+// A refresh token is single-use: a rotation that is not saved signs the owner out. So the POST is
+// never aborted and has no time limit (Esc or a request's abort ends only a caller's wait); while
+// it is out the refresh is held in the process's exit cleanup; the rotated pair is the first thing
+// written once the reply is read; and a save that fails keeps the pair in memory and writes it,
+// under the lock, before this process could send the spent token again. Only the terminal codes
+// clear tokens, only on a 4xx, and only while the file still holds the refresh token that was
+// sent; invalid_client also drops the registration. Everything else rejects with a
+// ProviderAuthError and leaves the file alone. Nothing here logs a token.
+
+export const REFRESH_AHEAD_S = 300;
+export const EXPIRY_SKEW_S = 60;
+export const REFRESH_WAIT_MS = 30000;
+export const TERMINAL_REFRESH_CODES = Object.freeze(["invalid_grant", "refresh_token_reused", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated"]);
+const REVOKE_WAIT_MS = 15000;
+
+// What token() and refresh() reject with; `failure` is the ProviderFailure the fetch acts on.
+export class ProviderAuthError extends Error {
+  constructor(failure) {
+    super(failure.message);
+    this.name = "ProviderAuthError";
+    this.failure = failure;
+  }
+}
+const couldntRefresh = (kind, reason) => new ProviderAuthError({ kind, message: `couldn't refresh the ChatGPT sign-in (${reason})` });
+
+const secondsOf = (now) => Math.floor(now() / 1000);
+const hasExpiry = (r) => Number.isFinite(r?.expires_at);
+const fsReason = (e) => shown(e?.code ?? e?.message ?? e, 80);
+const netReason = (e) => shown(e?.message ?? e, 160);
+const lockBusy = (e) => e?.code === "ELOCKED" || e?.code === "EEXIST";
+
+// token()'s refresh window: 5 minutes before expiry, but not before earliest_refresh_at unless the
+// token has expired. A record without an access token or an expiry is due.
+function refreshDue(r, nowS) {
+  if (!text(r.access_token) || !hasExpiry(r)) return true;
+  if (nowS < r.expires_at - REFRESH_AHEAD_S) return false;
+  return r.earliest_refresh_at == null || nowS >= r.earliest_refresh_at || nowS >= r.expires_at;
+}
+
+// A token endpoint error's code: json.error when a string, else json.error.code, json.error_code
+// or json.code.
+function refreshErrorCode(json) {
+  if (!isObject(json)) return null;
+  if (typeof json.error === "string") return text(json.error);
+  return text(isObject(json.error) ? json.error.code : null) ?? text(json.error_code) ?? text(json.code);
+}
+
+// The record fields a refresh owns, from a reply that carries an access token. A reply without a
+// refresh token or an ID token keeps the stored one (the field is left out of the merge).
+function rotatedFields(json, nowS, at) {
+  const lifetime = Number(json.expires_in);
+  const expiresIn = Number.isFinite(lifetime) && lifetime > 0 ? Math.floor(lifetime) : DEFAULT_EXPIRES_IN_S;
+  const scopes = typeof json.scope === "string" ? json.scope.split(/\s+/).filter(Boolean) : Array.isArray(json.scope) ? json.scope.filter((s) => typeof s === "string") : null;
+  return {
+    access_token: json.access_token,
+    ...(text(json.refresh_token) ? { refresh_token: json.refresh_token } : {}),
+    ...(text(json.id_token) ? { id_token: json.id_token } : {}),
+    expires_in: expiresIn,
+    expires_at: nowS + expiresIn,
+    earliest_refresh_at: epochSeconds(json.earliest_refresh_at),
+    ...(scopes ? { scopes } : {}),
+    saved_at: at,
+  };
+}
+
+// Waits on `promise` for at most `ms`; the promise itself goes on.
+function waitAtMost(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(couldntRefresh("retryable", "timed out")), ms);
+    timer?.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// The process's OpenAI auth. deps = { fetchImpl, lock, now (ms), log?, file?, holdExit? }:
+// holdExit(promise) registers an in-flight refresh with the process's exit cleanup and returns its
+// unregister. The promise it is given settles once the refresh is over and never rejects.
+export function createOpenAIAuth(deps) {
+  const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, file = tokenFile(), holdExit = () => () => {} } = deps;
+  const say = (m) => { try { log(m); } catch {} };
+  const read = () => readStore(file);
+  let inflight = null; // this process's refresh; a refresh() call while it runs joins it
+  let unsaved = null;  // { clientId, spent, fields }: a rotated pair whose save failed
+
+  // Under the lock: `fields` merged into the record of `clientId`, on the store re-read here.
+  // `fallback` is the store read under the same lock before the POST, for a file gone meanwhile.
+  function saveRecord(clientId, fields, fallback) {
+    const base = read() ?? fallback;
+    const held = isObject(base.accounts[clientId]) ? base.accounts[clientId] : fallback.accounts[clientId];
+    writeStore({ ...base, accounts: { ...base.accounts, [clientId]: { ...held, ...fields } } }, file);
+  }
+
+  // Under the lock, after a terminal answer: clears the record's tokens (or, for invalid_client, the
+  // record and active_client_id), only while the file still holds the refresh token that was sent.
+  // A newer pair saved meanwhile (by a holder whose lock went stale) is left alone, and then the
+  // refresh resolves true when the file holds a sign-in to use.
+  function condemn(clientId, sent, registration) {
+    const s = read();
+    const r = isObject(s?.accounts?.[clientId]) ? s.accounts[clientId] : null;
+    if (!r || r.refresh_token !== sent) return { cleared: false, moved: isSignedIn(s) };
+    if (registration) {
+      const { [clientId]: _dropped, ...accounts } = s.accounts;
+      writeStore({ ...s, accounts, active_client_id: s.active_client_id === clientId ? null : s.active_client_id }, file);
+    } else {
+      writeStore({ ...s, accounts: { ...s.accounts, [clientId]: { ...r, access_token: null, refresh_token: null, id_token: null } } }, file);
+    }
+    return { cleared: true };
+  }
+
+  // The POST and what its reply does to the file; runs under the lock with the store read there.
+  async function exchange(disc, store, held) {
+    const clientId = store.active_client_id;
+    const sent = activeRecord(store).refresh_token;
+    const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: sent, resource: RESOURCE, client_id: clientId });
+    let unregister = () => {};
+    try { const u = holdExit(held); if (typeof u === "function") unregister = u; } catch {}
+    try {
+      let res, body;
+      try {
+        // No signal and no time limit: once this POST is out, OpenAI may rotate, and only the reply carries the new pair.
+        res = await fetchImpl(disc.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form.toString() });
+        body = await res.text();
+      } catch (e) {
+        throw couldntRefresh("retryable", `network: ${netReason(e)}`);
+      }
+      let json;
+      try { json = JSON.parse(body); } catch {}
+      if (res.ok && isObject(json) && text(json.access_token)) {
+        const fields = rotatedFields(json, secondsOf(now), new Date(now()).toISOString());
+        try {
+          saveRecord(clientId, fields, store); // the first thing done with the reply
+        } catch (e) {
+          if (text(json.refresh_token) && json.refresh_token !== sent) unsaved = { clientId, spent: sent, fields };
+          say(`openai refresh: the new tokens for client ${clientId} couldn't be saved (${fsReason(e)}); kept in memory to save before any new request`);
+          throw couldntRefresh("retryable", `couldn't save it: ${fsReason(e)}`);
+        }
+        say(`openai refresh: new tokens saved for client ${clientId}`);
+        return true;
+      }
+      const code = refreshErrorCode(json);
+      if (res.status >= 400 && res.status < 500 && code && (code === "invalid_client" || TERMINAL_REFRESH_CODES.includes(code))) {
+        const registration = code === "invalid_client";
+        const out = condemn(clientId, sent, registration);
+        say(!out.cleared ? `openai refresh: OpenAI answered ${code}, but the token file already holds newer tokens; kept them`
+          : registration ? `openai refresh: OpenAI answered invalid_client; the registration of client ${clientId} was cleared, so the next /openai login registers again`
+          : `openai refresh: OpenAI answered ${code}; the ChatGPT sign-in was cleared`);
+        return out.cleared ? false : out.moved;
+      }
+      if (json === undefined) throw couldntRefresh("retryable", `HTTP ${res.status}, not JSON`);
+      if (res.ok) throw couldntRefresh("retryable", `HTTP ${res.status} without an access token`);
+      const transient = res.status >= 500 || res.status === 408 || res.status === 429;
+      throw couldntRefresh(transient ? "retryable" : "terminal", `HTTP ${res.status}${code ? ` ${shown(code, 80)}` : ""}`);
+    } finally {
+      try { unregister(); } catch {}
+    }
+  }
+
+  async function run(observed, held) {
+    // Discovery starts before the lock (a cached success after the first), so the lock is not held through it.
+    const discovery = discover({ fetchImpl }).then((d) => ({ d }), (e) => ({ e }));
+    let entered = false;
+    try {
+      return await withFileLock(lock, file, async () => {
+        entered = true;
+        const store = read();
+        const rec = activeRecord(store);
+        if (unsaved) {
+          const kept = unsaved;
+          unsaved = null;
+          if (rec && store.active_client_id === kept.clientId && rec.refresh_token === kept.spent) {
+            try { saveRecord(kept.clientId, kept.fields, store); } catch (e) { unsaved = kept; throw couldntRefresh("retryable", `couldn't save it: ${fsReason(e)}`); }
+            say(`openai refresh: new tokens saved for client ${kept.clientId}, from memory after a failed save`);
+            return true;
+          }
+          say("openai refresh: dropped new tokens kept from a failed save; the token file has moved on");
+        }
+        if (!isSignedIn(store)) return false;
+        // Another process refreshed: its token is not the one this caller saw, and not itself due.
+        if (text(rec.access_token) && rec.access_token !== observed && hasExpiry(rec) && secondsOf(now) < rec.expires_at - REFRESH_AHEAD_S) return true;
+        const found = await discovery;
+        if (found.e) throw couldntRefresh("retryable", netReason(found.e));
+        return await exchange(found.d, store, held);
+      }, log);
+    } catch (e) {
+      const failure = e instanceof ProviderAuthError ? e
+        : !entered ? couldntRefresh("retryable", lockBusy(e) ? "another process holds the token file lock" : `token file lock: ${fsReason(e)}`)
+        : couldntRefresh("retryable", fsReason(e));
+      say(`openai refresh failed: ${failure.message}`);
+      throw failure;
+    }
+  }
+
+  // observed: the access token the caller saw (token()'s read, or the one a 401 or the bare 400
+  // answered); omitted, the active access token read now, before the lock.
+  function refresh(observed) {
+    if (inflight) return inflight;
+    const seen = observed !== undefined ? observed : text(activeRecord(read())?.access_token);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    inflight = run(seen, held).finally(() => { inflight = null; release(); });
+    return inflight;
+  }
+
+  async function token() {
+    const store = read();
+    if (!isSignedIn(store)) return null;
+    const rec = activeRecord(store);
+    const before = text(rec.access_token);
+    if (before && !refreshDue(rec, secondsOf(now))) return before;
+    let outcome = null, error = null;
+    try { outcome = await waitAtMost(refresh(before), REFRESH_WAIT_MS); } catch (e) { error = e; }
+    if (outcome === true) {
+      const r = activeRecord(read());
+      if (text(r?.access_token) && hasExpiry(r) && secondsOf(now) < r.expires_at) return r.access_token;
+    }
+    if (before && hasExpiry(rec) && secondsOf(now) < rec.expires_at) return before; // still valid: used
+    if (error) throw error;
+    if (outcome === false || !isSignedIn(read())) return null;
+    throw couldntRefresh("retryable", "no usable token after the refresh");
+  }
+
+  // True when `token` is not worth a retry as it is: not the active access token (another process
+  // rotated it), no access token at all, or within EXPIRY_SKEW_S of expiry.
+  function expired(token) {
+    const r = activeRecord(read());
+    if (!text(r?.access_token) || token !== r.access_token || !hasExpiry(r)) return true;
+    return secondsOf(now) >= r.expires_at - EXPIRY_SKEW_S;
+  }
+
+  async function settled() {
+    while (inflight) { try { await inflight; } catch {} }
+  }
+
+  return { token, refresh, expired, signedIn: () => isSignedIn(read()), settled };
+}
+
+// ---- sign-out (spec section 9) ---------------------------------------------------------------------
+
+// Revokes `token` through discovery's revocation_endpoint: null when OpenAI confirmed it, else why
+// not. A revocation rotates nothing, so it has a time limit.
+async function revokeRefreshToken(fetchImpl, token, clientId) {
+  let disc;
+  try { disc = await discover({ fetchImpl }); } catch (e) { return netReason(e); }
+  if (!disc.revocation_endpoint) return "OpenAI's discovery names no revocation endpoint";
+  try {
+    const form = new URLSearchParams({ token, token_type_hint: "refresh_token", client_id: clientId });
+    const res = await fetchImpl(disc.revocation_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form.toString(), signal: AbortSignal.timeout(REVOKE_WAIT_MS) });
+    try { await res.arrayBuffer(); } catch {}
+    return res.ok ? null : `HTTP ${res.status}`;
+  } catch (e) {
+    return e?.name === "TimeoutError" ? "timed out" : netReason(e);
+  }
+}
+
+// Signs out: abort() first (the caller stops this process's GPT requests), then, under the token
+// file's lock so no refresh can rotate the pair between the read and the clear, revokes the refresh
+// token and nulls the active record's three tokens whatever the revocation did. The registration
+// stays (the record's identity and client id, active_client_id, pending, the host id), so the next
+// sign-in reuses it. deps = { fetchImpl, lock, now (ms), log?, file? }.
+// Resolves { wasSignedIn, revoked, why? }; `why` says why a revocation was not confirmed.
+export async function logout(deps, { abort }) {
+  const { fetchImpl = fetch, lock, log = () => {}, file = tokenFile() } = deps;
+  const say = (m) => { try { log(m); } catch {} };
+  try { abort?.(); } catch (e) { say(`openai sign-out: stopping requests failed (${netReason(e)})`); }
+  return withFileLock(lock, file, async () => {
+    const store = readStore(file);
+    const clientId = store?.active_client_id ?? null;
+    const result = { wasSignedIn: isSignedIn(store), revoked: false };
+    if (result.wasSignedIn) {
+      const why = await revokeRefreshToken(fetchImpl, activeRecord(store).refresh_token, clientId);
+      if (why === null) result.revoked = true; else result.why = why;
+    }
+    const s = readStore(file);
+    const r = isObject(s?.accounts?.[clientId]) ? s.accounts[clientId] : null;
+    if (r && (r.access_token != null || r.refresh_token != null || r.id_token != null)) {
+      writeStore({ ...s, accounts: { ...s.accounts, [clientId]: { ...r, access_token: null, refresh_token: null, id_token: null } } }, file);
+    }
+    if (result.wasSignedIn) say(`openai sign-out: tokens cleared for client ${clientId}; ${result.revoked ? "revoked" : `not revoked (${result.why})`}`);
+    return result;
+  }, log);
 }
