@@ -261,6 +261,9 @@ const PARSE = { sourceType: "module", errorRecovery: true, allowAwaitOutsideFunc
 // multi-MB module, assert them, and the customize gate parses what they wrote; each would
 // otherwise parse it again.
 const parsed = [];
+// forget those parses (an engine AST is ~470 MB): a test process that is done with a tree drops
+// them, so they don't carry into the next test file
+export const dropParses = () => { parsed.length = 0; };
 // a module's AST; strict: throw its first syntax error instead of recovering
 export async function parseModule(tree, file, { strict = false } = {}) {
   babelParse ??= (await import(path.join(path.resolve(import.meta.dirname, "../../deminify/node_modules"), "@babel/parser/lib/index.js"))).parse;

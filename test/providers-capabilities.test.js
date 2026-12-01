@@ -7,11 +7,11 @@
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
 // MEOWCODE_WRITE_SNAPSHOT=1 writes the snapshot when it is missing (that run fails; rerun without).
 import "./support/provider-env.js";
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import patch, { CAPABILITY_KEYS, GUARDS } from "../customize/patches/76-provider-capabilities.js";
 import { foreignAnswer } from "../customize/added/src/meow-models.js";
-import { roundTrip, treeFrom } from "./support/patch-tree.js";
+import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { CATALOG, CPC, ENGINE, SRC, cpcLink, engineLink, freshCatalog, keyPaths, linked } from "./support/upstream.js";
 import { link } from "./upstream-link.js";
 
@@ -32,6 +32,7 @@ const FACTS = { model: "fake-sol", canonical: "fake-sol", acceptsStructuredOutpu
 
 suite("provider capabilities (patch 76)", () => {
   beforeAll(freshCatalog);
+  afterAll(removeTrees);
 
   // parsing the engine and cpc several times takes tens of seconds on a loaded machine
   test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: CAPABILITY_FILES, patchId: "provider-capabilities" }), 180000);

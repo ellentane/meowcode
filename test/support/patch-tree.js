@@ -4,16 +4,19 @@
 // to that copy must give the built text back (imports compared as a set: a later patch's
 // `ensureImport` puts its import above an earlier one's), and applying it twice changes nothing.
 //
-// Temp trees live under one directory per test process, removed by a watcher process once the
-// process ends (see provider-env.js for why no in-process hook can do it).
+// Temp trees live under one directory per test process. A round trip removes its own trees and
+// drops their parses; a test file that makes trees with treeFrom removes them with
+// `afterAll(removeTrees)`. A watcher process removes the directory once the process ends, for a
+// run that crashed or was stopped (see provider-env.js for why no in-process hook can do it).
 import { expect } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AnchorMissing, escapeRe, openTree } from "../../tools/fork/lib/patch.js";
+import { AnchorMissing, dropParses, escapeRe, openTree } from "../../tools/fork/lib/patch.js";
 
 let base = null;
+const roots = [];
 function tempRoot() {
   if (!base) {
     base = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-patch-tree-"));
@@ -24,7 +27,19 @@ function tempRoot() {
       child.unref();
     } catch {}
   }
-  return fs.mkdtempSync(path.join(base, "tree-"));
+  const root = fs.mkdtempSync(path.join(base, "tree-"));
+  roots.push(root);
+  return root;
+}
+
+// Remove `trees` (default: every tree made so far) and the parses of their files.
+export function removeTrees(trees = null) {
+  const gone = trees ? trees.map((t) => t.root) : roots.slice();
+  for (const root of gone) {
+    fs.rmSync(root, { recursive: true, force: true });
+    if (roots.includes(root)) roots.splice(roots.indexOf(root), 1);
+  }
+  dropParses();
 }
 
 // A tree holding copies of `files` (relative to `src`), or of the given texts when `files` maps
@@ -76,23 +91,30 @@ export function unpatch(tree, files, patchId) {
 export async function roundTrip(patch, { src, files, patchId }) {
   const built = Object.fromEntries(files.map((rel) => [rel, fs.readFileSync(path.join(src, rel), "utf8")]));
   const tree = treeFrom(src, files);
-  unpatch(tree, files, patchId);
-  const unpatched = Object.fromEntries(files.map((rel) => [rel, tree.read(rel)]));
-  expect(files.some((rel) => unpatched[rel] !== built[rel]), `${patchId}: no line of it was found in the built files`).toBe(true);
-
-  let err = null;
+  const trees = [tree];
   try {
-    await patch.assert(treeFrom(src, unpatched));
-  } catch (e) {
-    err = e;
+    unpatch(tree, files, patchId);
+    const unpatched = Object.fromEntries(files.map((rel) => [rel, tree.read(rel)]));
+    expect(files.some((rel) => unpatched[rel] !== built[rel]), `${patchId}: no line of it was found in the built files`).toBe(true);
+
+    let err = null;
+    try {
+      const without = treeFrom(src, unpatched);
+      trees.push(without);
+      await patch.assert(without);
+    } catch (e) {
+      err = e;
+    }
+    expect(err, `${patchId}: assert on the files without it`).toBeInstanceOf(AnchorMissing);
+
+    await patch.apply(tree);
+    for (const rel of files) expect(sameCode(tree.read(rel), built[rel]), `${patchId}: apply rebuilds ${rel}`).toBe(true);
+    await patch.assert(tree);
+
+    const once = Object.fromEntries(files.map((rel) => [rel, tree.read(rel)]));
+    await patch.apply(tree);
+    for (const rel of files) expect(tree.read(rel) === once[rel], `${patchId}: a second apply changes ${rel}`).toBe(true);
+  } finally {
+    removeTrees(trees);
   }
-  expect(err, `${patchId}: assert on the files without it`).toBeInstanceOf(AnchorMissing);
-
-  await patch.apply(tree);
-  for (const rel of files) expect(sameCode(tree.read(rel), built[rel]), `${patchId}: apply rebuilds ${rel}`).toBe(true);
-  await patch.assert(tree);
-
-  const once = Object.fromEntries(files.map((rel) => [rel, tree.read(rel)]));
-  await patch.apply(tree);
-  for (const rel of files) expect(tree.read(rel) === once[rel], `${patchId}: a second apply changes ${rel}`).toBe(true);
 }

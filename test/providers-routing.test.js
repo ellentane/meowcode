@@ -14,7 +14,7 @@ import path from "node:path";
 import { openTree } from "../tools/fork/lib/patch.js";
 import patch, { factoryOf } from "../customize/patches/75-provider-routing.js";
 import { MSG_URL, controlHeaderNames, finish, post, startFakeProvider, text, user } from "./support/fake-provider.js";
-import { roundTrip, treeFrom } from "./support/patch-tree.js";
+import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 import { link } from "./upstream-link.js";
 
@@ -96,6 +96,7 @@ beforeAll(async () => {
 });
 beforeEach(() => fake.reset());
 afterAll(async () => {
+  removeTrees();
   home?.cleanup();
   await fake.close();
   for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;

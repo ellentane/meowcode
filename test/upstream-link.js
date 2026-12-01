@@ -37,11 +37,26 @@ function definitionOf(text, name) {
   return v ? { kind: "value", text: v[1] } : null;
 }
 
+// A module's text, its imports and its definitions, read once per process for each version of
+// the file: a test links the 12 MB engine dozens of times, and each read and scan of it is garbage
+// right after. Definitions are pure lookups in the text, so links share them.
+const sources = new Map();
+function sourceOf(file) {
+  const st = fs.statSync(file);
+  const key = `${st.size}:${st.mtimeMs}`;
+  let s = sources.get(file);
+  if (s?.key !== key) {
+    const text = fs.readFileSync(file, "utf8");
+    s = { key, text, imports: importsOf(text), defs: new Map() };
+    sources.set(file, s);
+  }
+  return s;
+}
+
 // link(SRC, "meowcode-engine.js", stands) -> { get(name), scope }: `get` returns upstream's binding
 export async function link(src, rel, stands = {}) {
   const file = path.join(src, rel);
-  const text = fs.readFileSync(file, "utf8");
-  const imports = importsOf(text);
+  const { text, imports, defs } = sourceOf(file);
   const modules = new Map();
   await Promise.all([...new Set([...imports.values()].map(([spec]) => spec))].map(async (spec) => {
     try { modules.set(spec, await import(spec.startsWith(".") ? path.resolve(path.dirname(file), spec) : spec)); } catch {}
@@ -49,7 +64,6 @@ export async function link(src, rel, stands = {}) {
   const made = new Map();
   // each name's definition, looked up once: an imported name is read on every access, and each
   // lookup would otherwise scan the module's text again
-  const defs = new Map();
   const defOf = (name) => {
     if (!defs.has(name)) defs.set(name, definitionOf(text, name));
     return defs.get(name);

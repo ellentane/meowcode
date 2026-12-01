@@ -25,9 +25,15 @@ export async function freshCatalog() {
   (await import(path.join(SRC, CATALOG))).getModelCatalogState().bakedCatalog = undefined;
 }
 
-// The function holding `needle` in the built tree, linked from its own file.
+// The function holding `needle` in the built tree, linked from its own file. The tree doesn't
+// change during a run, so it is opened (every code file read, ~124 MB) once per process, and each
+// needle is looked up once.
+let srcTree = null;
+const found = new Map();
 export async function linked(needle, stands = {}) {
-  const { file, name } = await functionContaining(openTree(SRC), needle);
+  srcTree ??= openTree(SRC);
+  if (!found.has(needle)) found.set(needle, await functionContaining(srcTree, needle));
+  const { file, name } = found.get(needle);
   return (await link(SRC, file, withLeaf(stands))).get(name);
 }
 
