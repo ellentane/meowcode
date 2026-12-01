@@ -24,11 +24,20 @@ const suite = present ? describe : describe.skip;
 
 // Before any module of the tree loads: the fake on, and every Anthropic credential set to a marker.
 const fake = await startFakeProvider();
+// A profile the SDK's default-credential lookup would really load: owner-only modes (it refuses a
+// group- or world-readable credentials file) and a token that is still valid (an expired one
+// would fail its refresh and end the request, catching a leak by accident, not by assertion).
 const anthropicConfig = path.join(configDir, "anthropic-config");
-fs.mkdirSync(path.join(anthropicConfig, "configs"), { recursive: true });
-fs.mkdirSync(path.join(anthropicConfig, "credentials"), { recursive: true });
-fs.writeFileSync(path.join(anthropicConfig, "configs", "default.json"), JSON.stringify({ version: "1.0", authentication: { type: "user_oauth", client_id: "seam" } }));
-fs.writeFileSync(path.join(anthropicConfig, "credentials", "default.json"), JSON.stringify({ access_token: "SEAMPROFILE", refresh_token: "SEAMREFRESH", expires_at: Math.floor(Date.now() / 1000) - 3600 }));
+const ownerOnly = (dir, name, value) => {
+  fs.mkdirSync(path.join(anthropicConfig, dir), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.join(anthropicConfig, dir), 0o700);
+  fs.writeFileSync(path.join(anthropicConfig, dir, name), JSON.stringify(value), { mode: 0o600 });
+  fs.chmodSync(path.join(anthropicConfig, dir, name), 0o600);
+};
+fs.mkdirSync(anthropicConfig, { recursive: true, mode: 0o700 });
+fs.chmodSync(anthropicConfig, 0o700);
+ownerOnly("configs", "default.json", { version: "1.0", authentication: { type: "user_oauth", client_id: "seam" } });
+ownerOnly("credentials", "default.json", { access_token: "SEAMPROFILE", refresh_token: "SEAMREFRESH", expires_at: Math.floor(Date.now() / 1000) + 3600 });
 const MARKED = ["MEOWCODE_FAKE_PROVIDER", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_CONFIG_DIR"];
 const saved = Object.fromEntries(MARKED.map((key) => [key, process.env[key]]));
 Object.assign(process.env, {
@@ -123,13 +132,19 @@ suite("patch 75: provider routing", () => {
 
   test("seam isolation: upstream's own client reaches the fake with no Anthropic credentials", async () => {
     const client = await (await factory())({ model: "fake-sol", maxRetries: 0, source: "repl_main_thread", agentContext: { agentType: "main", agentId: "s-1" } });
-    expect(client._authState.tokenCache).toBeNull(); // the profile in ANTHROPIC_CONFIG_DIR was never loaded
     const { data } = await client.beta.messages.create({ model: "fake-sol", max_tokens: 100, stream: true, metadata: { user_id: "u" },
       system: [{ type: "text", text: "x-anthropic-billing-header: cc_version=2.1.330; cch=00000" }, { type: "text", text: "You are" }],
       messages: [{ role: "user", content: "hi" }] }).withResponse();
     let reply = "";
     for await (const e of data) if (e.type === "content_block_delta") reply += e.delta.text;
     expect(reply).toBe("ok");
+    // The client itself holds no credential, checked once the request has finished (the SDK's
+    // default-credential lookup is async): without __auth it would have loaded the profile above
+    // (provider and tokenCache set) or recorded why not (error); without apiKey or authToken
+    // null it would have read ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN.
+    const { PLACEHOLDER_BASE_URL } = await import(path.join(SRC, "meow-provider-client.js"));
+    expect({ ...client._authState }).toEqual({ provider: null, tokenCache: null, resolution: null, error: null, extraHeaders: {} });
+    expect([client.apiKey, client.authToken, client.baseURL]).toEqual([null, null, PLACEHOLDER_BASE_URL]);
     const got = fake.requests("fake")[0];
     expect(Object.keys(got.headers).sort()).toEqual(await controlHeaderNames(fake));
     expect(got.headers["session-id"]).toBe("s-1");
