@@ -9,8 +9,11 @@ import {
 } from "../customize/added/src/meow-models.js";
 
 const SRC = new URL("../customize/added/src", import.meta.url).pathname;
-const providerModules = () =>
-  fs.readdirSync(SRC).filter((f) => /^(meow-models.*|meow-provider-.*|meow-fake-wire)\.js$/.test(f)).map((f) => path.join(SRC, f));
+// The existing read is not recursive, so the commands directory gets its own.
+const providerModules = () => [
+  ...fs.readdirSync(SRC).filter((f) => /^(meow-models.*|meow-provider-.*|meow-fake-wire|meow-openai-.*|meow-cache-monitor)\.js$/.test(f)).map((f) => path.join(SRC, f)),
+  ...fs.readdirSync(path.join(SRC, "commands")).filter((f) => f === "openai-command.js").map((f) => path.join(SRC, "commands", f)),
+];
 
 beforeEach(() => _resetRegistry());
 
@@ -130,7 +133,7 @@ test("foreignForkOff", () => {
 test("added provider modules are ASCII and never name the upstream provider lookup", () => {
   const files = providerModules();
   expect(files.length).toBeGreaterThanOrEqual(3);
-  for (const f of files) {                                              // meow-models*.js, meow-provider-*.js, meow-fake-wire.js that exist
+  for (const f of files) {                                              // meow-models*.js, meow-provider-*.js, meow-fake-wire.js, meow-openai-*.js, meow-cache-monitor.js, commands/openai-command.js that exist
     const text = fs.readFileSync(f, "utf8");
     expect(/[^\x00-\x7f]/.test(text)).toBe(false);
     expect(text.includes("getModelProvider(")).toBe(false);
