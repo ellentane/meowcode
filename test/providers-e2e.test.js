@@ -216,8 +216,8 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     expect(r3.result?.is_error, r3.stderr).toBe(false);
     const back = fake.requests("anthropic").slice(before);
     expect(back.some((x) => /opus/.test(x.body.model ?? ""))).toBe(true); // the Claude turn reached the anthropic face
-    const billing = JSON.stringify(back.map((x) => x.body.system));
-    expect(billing).not.toMatch(/req-fk-|msg-fk-/);
+    // the billing header's foreign ids: providers-guards tests its builder (here the fake's base
+    // URL is not first party, so its id segments never go out at all)
   }, 120000);
 
   test.skipIf(!BIN)("a Claude parent's custom agent whose frontmatter names fake-sol runs on the fake", async () => {

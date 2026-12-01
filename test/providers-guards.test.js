@@ -11,10 +11,11 @@ import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/79-provider-guards.js";
 import { foreignProviderOf } from "../customize/added/src/meow-models.js";
+import { syntheticIds } from "../customize/added/src/meow-provider-seam.js";
 import { finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
 import { removeTrees, roundTrip } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
-import { ENGINE, SRC, freshCatalog, linked } from "./support/upstream.js";
+import { ENGINE, SRC, cpcLink, freshCatalog, linked } from "./support/upstream.js";
 import { link } from "./upstream-link.js";
 
 const LOOP = "agent/messaging/queued-prompt-host-hooks.js";
@@ -103,6 +104,17 @@ suite("provider guards (patch 79)", () => {
     expect(canUse(request("claude-opus-5-5"), "repl_main_thread")).toBe(plain(request("claude-opus-5-5"), "repl_main_thread"));
     expect(read(ENGINE)).toMatch(/function canUseApiResumption\(request, querySource\) \{\n\s+if \(foreignProviderOf\(request\.model\)\) return false; \/\/ meowcode: provider-guards api-resumption\n/);
   }, 120000);
+
+  // Ledger L149: after a switch back to Claude, upstream's billing header may name the previous
+  // request and message. Their segments are sent only on the first-party API, so the stand-ins
+  // make it first party: a Claude reply's ids go in (the control), a foreign reply's never do.
+  test("the billing header never names a foreign request or message id", async () => {
+    const build = (await cpcLink({ getConfiguredProvider: () => "firstParty", hasFirstPartyBaseUrl: () => true, isFalsy: () => false })).get("buildAttributionHeader");
+    const header = (requestId, messageId) => build("claude-opus-5-5", { isMainSession: true }, requestId, undefined, undefined, undefined, { responseBeforeCompaction: { messageId } });
+    expect(header("req_011CQabc", "msg_01ABC")).toContain(" cc_prev_req=req_011CQabc; cc_prev_msg=msg_01ABC;");
+    const { requestId, messageId } = syntheticIds("fake");
+    expect(header(requestId, messageId)).not.toMatch(/cc_prev_req|cc_prev_msg|req-fk-|msg-fk-/);
+  }, 60000);
 
   test("output-limit recovery nudges at once for a registry id", () => {
     const line = insertedLine(read(LOOP), "output-limit");
