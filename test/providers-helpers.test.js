@@ -159,10 +159,21 @@ suite("provider helpers (patch 77)", () => {
   });
 
   test("the local classifier stays on for a registry main model; a Claude main model's switch is unchanged", async () => {
-    const localOff = async (main, stands = {}) => (await linked(LOCAL_SWITCH_NEEDLE, { getMainLoopModel: () => main, ...stands }))();
-    expect(await localOff("fake-sol")).toBe(false);
-    // upstream's own answer, the line made inert, against the patched function for a Claude model
-    expect(await localOff("claude-opus-5-5")).toBe(await localOff("claude-opus-5-5", { foreignProviderOf: () => null }));
+    // a first-party session with telemetry off, as in the binary tests: upstream's switch is on
+    // (local classifier off) there, so an answer the line changed would show
+    const SESSION = {
+      isFirstPartyProvider: () => true, isTelemetryDisabled: () => true, isTelemetryManaged: () => false, isDiskless: () => false,
+      shouldCacheGrowthbookOnDisk: () => false, shouldKeepLocalClassifierFallback: () => false, isPolicyLimitsCachePending: () => false,
+      areExperimentalBetasDisabled: () => false,
+    };
+    const localOff = async (getMainLoopModel, stands = {}) => (await linked(LOCAL_SWITCH_NEEDLE, { ...SESSION, getMainLoopModel, ...stands }))();
+    // upstream's own answer: the line made inert
+    const upstream = await localOff(() => "claude-opus-5-5", { readsForeignModel: () => false });
+    expect(upstream).toBe(true);
+    expect(await localOff(() => "fake-sol")).toBe(false);
+    expect(await localOff(() => "claude-opus-5-5")).toBe(upstream);
+    // a getter that throws leaves upstream's answer, not its catch's
+    expect(await localOff(() => { throw new Error("no model yet"); })).toBe(upstream);
   });
 
   test("the permission check does not wait in the API-only queue for a registry model's call", () => {

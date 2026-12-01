@@ -209,6 +209,18 @@ export function foreignAnswer(key, model) {
   return ANSWERS[key](entry);
 }
 
+// Whether `read()` (an upstream model getter) gives a registry id. A getter that throws gives no:
+// the caller then keeps its own answer, as it would without the question.
+export function readsForeignModel(read) {
+  let model;
+  try {
+    model = read();
+  } catch {
+    return false;
+  }
+  return foreignProviderOf(model) !== null;
+}
+
 export function foreignForkOff(forkLabel, model) {
   return FOREIGN_FORKS_OFF.includes(forkLabel) && foreignProviderOf(model) !== null;
 }

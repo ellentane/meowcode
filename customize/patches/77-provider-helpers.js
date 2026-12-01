@@ -45,7 +45,7 @@ const IMPORTS = {
   classifier: [["foreignProviderOf", "meow-models.js"], ["readSubagentSettings", "meow-subagent-settings.js"], ["classifierModelId", "meow-subagent-settings.js"]],
   "server-role": [["foreignProviderOf", "meow-models.js"]],
   "server-queue": [["foreignProviderOf", "meow-models.js"]],
-  "local-check": [["foreignProviderOf", "meow-models.js"]],
+  "local-check": [["readsForeignModel", "meow-models.js"]],
   "classifier-setting": [["foreignProviderOf", "meow-models.js"]],
   "small-fast-model": [["foreignProviderOf", "meow-models.js"]],
   forks: [["foreignForkOff", "meow-models.js"]],
@@ -297,13 +297,14 @@ async function queueShape(tree, refiner) {
 }
 
 // The local-check switch: a function whose body holds one top-level try; the line is that try
-// block's first statement, so an error reading the model takes upstream's own catch.
+// block's first statement. readsForeignModel swallows a throw from the getter, so a failed read
+// leaves the switch to upstream's own logic below, never to its catch.
 async function localCheckShape(tree) {
   const fn = await declarationOf(tree, LOCAL_SWITCH_NEEDLE);
   const tries = fn.node.body.body.filter((n) => n.type === "TryStatement");
   if (tries.length !== 1) throw new AnchorMissing(`${fn.where}: ${tries.length} top-level try statements, not one`);
   const getter = fileWith(tree, MAIN_MODEL_NEEDLE, "services/api/cloud/cloud-provider-cache.js");
-  const shape = first("local-check", { ...fn, node: { ...tries[0].block, start: fn.node.start, end: fn.node.end, body: tries[0].block } }, "if (foreignProviderOf(getMainLoopModel())) return false;");
+  const shape = first("local-check", { ...fn, node: { ...tries[0].block, start: fn.node.start, end: fn.node.end, body: tries[0].block } }, "if (readsForeignModel(getMainLoopModel)) return false;");
   return { ...shape, extraImports: [`import { getMainLoopModel } from "${specifier(fn.file, getter)}";`] };
 }
 
