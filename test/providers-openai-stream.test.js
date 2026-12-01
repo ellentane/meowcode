@@ -55,6 +55,7 @@ test("summary parts without ciphertext: the thinking block stops at the item's e
 });
 test("context_length_exceeded in the stream is one overflow failure", () => {
   expect(run(loadFixture("22-context-overflow").response.stream)).toEqual([{ type: "failure", failure: { kind: "overflow", code: "context_length_exceeded",
+    type: "invalid_request_error", param: "input",   // ruling 32: kept for the first-overflow log
     message: "Your input exceeds the context window of this model. Please adjust your input and try again." } }]);
 });
 test("incomplete replies", () => {
@@ -151,7 +152,7 @@ test("an incomplete reason nobody named is retried once", () => {
 });
 test("in-stream failures are classed by code, once", () => {
   const one = (s) => { const f = run(s).filter((e) => e.type === "failure"); expect(f.length).toBe(1); return f[0].failure; };
-  expect(one(oaStream(oaFailed("server_error", "Oops.")))).toEqual({ kind: "retryable", code: "server_error", message: "Oops." });
+  expect(one(oaStream(oaFailed("server_error", "Oops.")))).toEqual({ kind: "retryable", code: "server_error", type: "invalid_request_error", message: "Oops." });
   expect(one(oaStream(oaFailed("rate_limit_exceeded", "Slow.")))).toMatchObject({ kind: "retryable" });
   expect(one(oaStream(oaFailed("invalid_encrypted_content", "No.")))).toMatchObject({ kind: "replay_rejected", code: "invalid_encrypted_content" });
   expect(one(oaStream(oaFailed("subscription_sharing_usage_limit_exceeded", "Limit.")))).toMatchObject({ kind: "terminal", message: "Limit.\nUsing ChatGPT plan. Manage usage: https://chatgpt.com/settings/usage" });
@@ -191,6 +192,15 @@ test("classifyError keeps the type and param a terminal or replay failure came w
   expect(r).toEqual({ kind: "replay_rejected", status: 400, code: "invalid_encrypted_content", type: "invalid_request_error", message: "m" });
   expect(classifyError({ status: 400, headers: new Headers(), text: '{"detail":"Unsupported parameter: foo"}' })).toEqual({ kind: "terminal", status: 400, message: "Unsupported parameter: foo" });
   expect(classifyError({ status: 404, headers: new Headers(), text: "  not here  " })).toEqual({ kind: "terminal", status: 404, message: "not here" });
+});
+test("every kind keeps the type and param OpenAI sent, and only those (ruling 32)", () => {
+  const c = (status, error) => classifyError({ status, headers: new Headers(), text: JSON.stringify({ error }) });
+  expect(c(400, { code: "context_length_exceeded", type: "invalid_request_error", param: "input", message: "Too long." }))
+    .toEqual({ kind: "overflow", status: 400, code: "context_length_exceeded", type: "invalid_request_error", param: "input", message: "Too long." });
+  expect(c(503, { code: "server_error", type: "server_error", param: null, message: "m" })).toEqual({ kind: "retryable", status: 503, code: "server_error", type: "server_error", message: "m" });
+  expect(c(401, { code: "invalid_api_key", type: "invalid_request_error", param: null, message: "m" })).toEqual({ kind: "auth", status: 401, code: "invalid_api_key", type: "invalid_request_error", message: "m" });
+  const overflow = c(400, { code: "context_length_exceeded", message: "Too long." });
+  expect("type" in overflow || "param" in overflow).toBe(false);
 });
 test("a 5xx naming encrypted_content is not a replay rejection; a 400 detail naming it is", () => {
   expect(classifyError({ status: 500, text: JSON.stringify({ error: { code: "server_error", message: "encrypted_content store down" } }) }).kind).toBe("retryable");

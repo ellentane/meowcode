@@ -291,17 +291,15 @@ function retryAfterMs(headers) {
 function failureOf(error, { status, headers, fallback }) {
   const code = error.code, param = isString(error.param) && error.param ? error.param : null;
   const text = isString(error.message) && error.message.trim() ? error.message.trim() : fallback;
+  // Every failure keeps the type and param OpenAI sent (strings only, never an undefined key): the
+  // fetch logs the first replay rejection, overflow and unnamed 400 verbatim (ruling 10, ruling 32).
   const base = (kind, message = text) => {
     const failure = { kind };
     if (status !== undefined) failure.status = status;
     if (code !== undefined) failure.code = code;
-    failure.message = message;
-    return failure;
-  };
-  // Terminal and replay failures keep type and param: the fetch logs them verbatim (ruling 10).
-  const withDetail = (failure) => {
     if (isString(error.type)) failure.type = error.type;
     if (param) failure.param = param;
+    failure.message = message;
     return failure;
   };
 
@@ -311,7 +309,7 @@ function failureOf(error, { status, headers, fallback }) {
     return base("terminal", `${text}\n${info.planLine}. Manage usage: ${info.manageUsageUrl}`);
   }
   // Ruling 10: one hook decides; a match on param or message counts only for a 400 or in a stream.
-  if (REPLAY_REJECTION_CODES.includes(code) || ((status === undefined || status === 400) && isReplayRejection(error))) return withDetail(base("replay_rejected"));
+  if (REPLAY_REJECTION_CODES.includes(code) || ((status === undefined || status === 400) && isReplayRejection(error))) return base("replay_rejected");
   if (code === OVERFLOW_CODE) return base("overflow");
   if (RETRYABLE_CODES.has(code) || (Number.isInteger(status) && status >= 500)) {
     const failure = base("retryable");
@@ -319,7 +317,7 @@ function failureOf(error, { status, headers, fallback }) {
     if (delay !== null) failure.retryAfterMs = delay;
     return failure;
   }
-  return withDetail(base("terminal", param ? `${text} (param: ${param})` : text));
+  return base("terminal", param ? `${text} (param: ${param})` : text);
 }
 
 // An error reply before the stream. The body is { error: { code, type, message, param } },
