@@ -2,8 +2,9 @@
 // meow-models.js merges these with the generated docs facts (meow-models-facts.js) and the
 // account lists; nothing here makes a model exist except the fake provider's rows.
 
-// One row per provider: names, sign-in command, the messages upstream shows, and the id tag
-// (`req-<tag>-...`, `msg-<tag>-...`).
+// One row per provider: names, sign-in command, the messages upstream shows, the id tag
+// (`req-<tag>-...`, `msg-<tag>-...`), and the plan line and usage link a plan-limit error ends
+// with (null where the provider has none).
 export const PROVIDERS = {
   openai: {
     name: "OpenAI",
@@ -12,6 +13,8 @@ export const PROVIDERS = {
     signedOut: "GPT models need `/openai login`",
     signedOutAfterRefresh: "Signed out of ChatGPT: run `/openai login`",
     idTag: "oa",
+    planLine: "Using ChatGPT plan",
+    manageUsageUrl: "https://chatgpt.com/settings/usage",
   },
   google: {
     name: "Google",
@@ -20,6 +23,8 @@ export const PROVIDERS = {
     signedOut: "Gemini models need `/gemini login`",
     signedOutAfterRefresh: "Signed out of Google: run `/gemini login`",
     idTag: "gg",
+    planLine: null,
+    manageUsageUrl: null,
   },
   fake: {
     name: "Fake provider",
@@ -28,6 +33,8 @@ export const PROVIDERS = {
     signedOut: "Fake models need MEOWCODE_FAKE_PROVIDER",
     signedOutAfterRefresh: "Signed out of the fake provider",
     idTag: "fk",
+    planLine: null,
+    manageUsageUrl: null,
   },
 };
 
