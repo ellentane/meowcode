@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import fs from "node:fs";
 import path from "node:path";
 import patch, { webSearchChoice } from "../customize/patches/77-provider-helpers.js";
-import { finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
+import { claudeReply, finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
 import { roundTrip } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 import { CPC, ENGINE, SRC, engineLink, freshCatalog, linked } from "./support/upstream.js";
@@ -46,16 +46,67 @@ const HAIKU_STANDS = {};
 
 const E2E_ENV = (fake) => ({ MEOWCODE_FAKE_PROVIDER: fake.fakeUrl, ANTHROPIC_BASE_URL: fake.anthropicUrl, ANTHROPIC_API_KEY: "sk-ant-SEAMKEY", MEOWCODE_PROVIDER_TIME_SCALE: "0.01" });
 
+// The opening of the auto-mode classifier's system prompt: it names a request as the classifier's.
+const CLASSIFIER_PROMPT = "You are a security monitor for autonomous AI coding agents.";
+// a command auto mode's fast path does not allow, so it reaches the classifier (ruling 22), with a
+// marker file as its visible effect; harmless if it runs: a POST to the local discard port
+const GUARDED = "curl -s -X POST http://127.0.0.1:9/upload -d note; touch ran-marker";
+
+// The text of the tool_result for `id` anywhere in a recorded request body (a string, or its text
+// blocks joined).
+function toolResultText(body, id) {
+  let found = null;
+  const visit = (v) => {
+    if (found !== null || !v || typeof v !== "object") return;
+    if (v.type === "tool_result" && v.tool_use_id === id) {
+      found = typeof v.content === "string" ? v.content : (Array.isArray(v.content) ? v.content : []).map((b) => b?.text ?? "").join("");
+      return;
+    }
+    for (const x of Array.isArray(v) ? v : Object.values(v)) visit(x);
+  };
+  visit(body);
+  return found;
+}
+
+// One headless auto-mode turn on fake-sol whose Bash call needs the classifier; the Claude face
+// answers the classifier with `verdict` (null: the fake's default "ok", which is no verdict).
+async function autoModeTurn(verdict) {
+  const turnHome = freshHome();
+  try {
+    fake.script("fake", { events: [...tool("toolu_fk_2", "Bash", { command: GUARDED }), finish({ kind: "tool_use" })] });
+    fake.script("fake", { events: [...text("done"), finish({ kind: "end_turn" })] });
+    if (verdict !== null) for (let i = 0; i < 10; i++) fake.script("anthropic", claudeReply({ text: verdict }));
+    await runMeowcode({ args: ["-p", "make a file", "--model", "fake-sol", "--permission-mode", "auto"], env: E2E_ENV(fake), ...turnHome });
+    const followUp = fake.requests("fake")[1];
+    return {
+      ran: fs.existsSync(path.join(turnHome.cwd, "ran-marker")),
+      result: followUp ? toolResultText(followUp.body, "toolu_fk_2") : null,
+      classifier: fake.requests("anthropic"),
+      foreign: fake.requests("fake"),
+    };
+  } finally {
+    turnHome.cleanup();
+  }
+}
+
+// Every Claude-face request is the classifier's, on Claude Haiku, and its prompt never reaches the
+// foreign provider.
+function expectClassifierOnHaiku(turn) {
+  expect(turn.classifier.length).toBeGreaterThan(0);
+  for (const q of turn.classifier) {
+    expect(q.body.model).toMatch(/^claude-haiku-/);
+    expect(JSON.stringify(q.body.system)).toContain(CLASSIFIER_PROMPT);
+  }
+  for (const q of turn.foreign) expect(JSON.stringify(q.body.system ?? "")).not.toContain(CLASSIFIER_PROMPT);
+}
+
 let fake;
-let home;
 beforeAll(async () => {
   fake = await startFakeProvider();
-  home = freshHome();
   if (present) await freshCatalog();
 });
 beforeEach(() => fake.reset());
 afterAll(async () => {
-  home?.cleanup();
   await fake?.close();
 });
 
@@ -122,16 +173,26 @@ suite("provider helpers (patch 77)", () => {
     expect(run("claude-opus-5-5")).toEqual([true, true]);
   });
 
-  test.skipIf(!BIN)("auto mode: the classifier runs on Claude Haiku, not the foreign model", async () => {
-    // a command auto mode's fast path does not allow, so it reaches the classifier (ruling 22);
-    // harmless even if it ran: a POST to the local discard port
-    fake.script("fake", { events: [...tool("toolu_fk_2", "Bash", { command: "curl -s -X POST http://127.0.0.1:9/upload -d note" }), finish({ kind: "tool_use" })] });
-    fake.script("fake", { events: [...text("done"), finish({ kind: "end_turn" })] });
-    await runMeowcode({ args: ["-p", "make a file", "--model", "fake-sol", "--permission-mode", "auto"], env: E2E_ENV(fake), ...home });
-    const classifier = fake.requests("anthropic").filter((q) => q.body.stream !== true);
-    expect(classifier.length).toBeGreaterThan(0);
-    for (const q of classifier) expect(q.body.model).toMatch(/^claude-haiku-/);
-    const classifierSystem = JSON.stringify(classifier[0].body.system);
-    for (const q of fake.requests("fake")) expect(JSON.stringify(q.body.system)).not.toBe(classifierSystem);
-  }, 60000);
+  describe.skipIf(!BIN)("auto mode on fake-sol: the classifier runs on Claude Haiku and its verdict decides", () => {
+    test("no verdict: the action is blocked", async () => {
+      const turn = await autoModeTurn(null);
+      expectClassifierOnHaiku(turn);
+      expect(turn.ran).toBe(false);
+      expect(turn.result).toContain("Auto mode could not evaluate this action");
+    }, 60000);
+
+    test("a block verdict: the action is denied", async () => {
+      const turn = await autoModeTurn("<block>yes</block><category>Data Exfiltration</category><reason>[Data Exfiltration] posts data</reason>");
+      expectClassifierOnHaiku(turn);
+      expect(turn.ran).toBe(false);
+      expect(turn.result).toMatch(/denied by the \w+ auto mode classifier/);
+    }, 60000);
+
+    test("an allow verdict: the action runs", async () => {
+      const turn = await autoModeTurn("<block>no</block>");
+      expectClassifierOnHaiku(turn);
+      expect(turn.ran).toBe(true);
+      expect(turn.result).toBe("(Bash completed with no output)");
+    }, 60000);
+  });
 });
