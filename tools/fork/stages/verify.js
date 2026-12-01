@@ -10,7 +10,7 @@
 //                 no "Claude Code"/"Clawd" anywhere on screen
 //   cat           the living cat is on the first screen, in the gradient (scripted to nap, so the
 //                 screen settles)
-//   tests         bun test, against the tree this binary was built from
+//   tests         bun test, against the tree this binary was built from (parallel, memory-capped)
 //
 // The TUI runs against a throwaway config (onboarding done, the first-run auto mode notice seen so
 // the screen settles, its directory trusted, nobody logged in): what it shows can't depend on your
@@ -101,6 +101,27 @@ const unsetMarkers = () => Object.keys(process.env).filter((k) => TERMINAL_MARKE
 // a bytecode build starts in ~50 ms and one parsed from source in ~900 ms; well clear of both
 const STARTUP_MS = 300;
 
+// The suite runs as TEST_WORKERS processes, each file in a fresh global (`--parallel` implies
+// `--isolate`), the slowest files first by the durations the last run recorded. Measured on a
+// 16-thread machine at load ~10, peak RSS of the whole tree of processes: one process 76 s at
+// 2.3 GB, three 31-36 s at 2.5-3.3 GB, four 24-27 s at 3.6-4.1 GB. Three keep most of the gain
+// and leave cores and memory to a busy machine; more workers only add peaks that coincide.
+// The run is held to TEST_MEMORY in a systemd scope with no swap, so a test that runs away fails
+// verify with an out-of-memory kill of its own instead of drawing the system's OOM handling onto
+// the build; without a systemd user session it runs uncapped. Temp files go to a directory of
+// their own, removed afterwards: a detached cleanup a test leaves running does not outlive the
+// scope. It stays under the system's temp directory, as the tests expect (they print a path
+// under $HOME as `~/...`, and the yolo gate guards a /var/tmp that holds the session's cwd).
+const TEST_WORKERS = 3;
+const TEST_MEMORY = "8G";
+function testCommand() {
+  const bun = ["bun", "test", `--parallel=${TEST_WORKERS}`, `--timings=${at("test-timings.json")}`, "--update-timings", "test/"];
+  const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", `MemoryMax=${TEST_MEMORY}`, "-p", "MemorySwapMax=0"];
+  if (sh(scope[0], [...scope.slice(1), "true"], { allowFail: true, timeout: 30_000 }).status === 0) return [scope[0], [...scope.slice(1), ...bun]];
+  log(`verify tests: no systemd user session, so the suite runs without its ${TEST_MEMORY} cap`);
+  return [bun[0], bun.slice(1)];
+}
+
 export function verify(bin, { version, buildId, tree }) {
   const results = [];
   const check = (name, fn) => {
@@ -147,8 +168,11 @@ export function verify(bin, { version, buildId, tree }) {
     });
     check("cat", () => (cells ? catOnScreen(cells) : [false, "no screen"]));
     check("tests", () => {
-      const r = sh("bun", ["test", "test/"], { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() } });
-      return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-verify-"));
+      try {
+        const r = sh(...testCommand(), { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { TMPDIR: tmp, MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() } });
+        return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
+      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     });
   } finally { fs.rmSync(empty, { recursive: true, force: true }); }
   return results;
