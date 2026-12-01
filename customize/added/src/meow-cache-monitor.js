@@ -121,19 +121,21 @@ export function createCacheMonitor() {
       seen.add(key);
       streams.delete(key); // re-inserted below as the most recently used
       if (streams.size >= MAX_STREAMS) streams.delete(streams.keys().next().value);
-      // Unmeasured (a finish without usage): the next request is compared with this one, but
-      // against the last measured input and streak.
+      const kind = classifyRequest(prev?.view ?? null, view);
+      const counted = kind === "extends" || kind === "rewrite";
+      // Unmeasured (a finish without usage): the next request is compared with this one. Within a
+      // stream that goes on (extends, rewrite) it is measured against the last measured input and
+      // streak; after a first or an exception the streak restarts with no input to miss against.
       if (input === 0) {
-        streams.set(key, { view, input: prev?.input ?? 0, streak: prev?.streak ?? 0 });
+        streams.set(key, counted ? { view, input: prev.input, streak: prev.streak } : { view, input: 0, streak: 0 });
         return;
       }
-      const kind = classifyRequest(prev?.view ?? null, view);
       if (prev) {
         inputTokens += input;
         cachedTokens += cached;
       }
       let streak = 0;
-      if (kind === "extends" || kind === "rewrite") streak = cached < prev.input / 2 ? prev.streak + 1 : 0;
+      if (counted) streak = cached < prev.input / 2 ? prev.streak + 1 : 0;
       streams.set(key, { view, input, streak });
       if (streak >= 2 && !warned) {
         warned = true;

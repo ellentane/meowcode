@@ -111,6 +111,17 @@ describe("the monitor", () => {
     expect(m.takeNotices().length).toBe(1);
     expect(m.summary()).toEqual({ requests: 6, keys: 1, inputTokens: 23000, cachedTokens: 0, hitRate: 0 });
   });
+  test("an unmeasured finish still honours an exception", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: u(11000, 0) });         // miss 1
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"], { model: "gpt-6-luna" }), usage: undefined }); // a model switch, unmeasured
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"], { model: "gpt-6-luna" }), usage: u(12000, 0) }); // no bar to miss against
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e"], { model: "gpt-6-luna" }), usage: u(13000, 0) }); // miss 1 on the new model
+    expect(m.takeNotices()).toEqual([]);
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e", "f"], { model: "gpt-6-luna" }), usage: u(14000, 0) }); // miss 2
+    expect(m.takeNotices().length).toBe(1);
+  });
   test("an unmeasured finish keeps the last measured input as the bar", () => {
     const m = createCacheMonitor();
     m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
