@@ -1,0 +1,104 @@
+// Hand-kept facts for foreign models: what no docs page or account list gives.
+// meow-models.js merges these with the generated docs facts (meow-models-facts.js) and the
+// account lists; nothing here makes a model exist except the fake provider's rows.
+
+// One row per provider: names, sign-in command, the messages upstream shows, and the id tag
+// (`req-<tag>-...`, `msg-<tag>-...`).
+export const PROVIDERS = {
+  openai: {
+    name: "OpenAI",
+    plan: "ChatGPT plan",
+    login: "/openai login",
+    signedOut: "GPT models need `/openai login`",
+    signedOutAfterRefresh: "Signed out of ChatGPT: run `/openai login`",
+    idTag: "oa",
+  },
+  google: {
+    name: "Google",
+    plan: "Antigravity plan",
+    login: "/gemini login",
+    signedOut: "Gemini models need `/gemini login`",
+    signedOutAfterRefresh: "Signed out of Google: run `/gemini login`",
+    idTag: "gg",
+  },
+  fake: {
+    name: "Fake provider",
+    plan: "test plan",
+    login: null,
+    signedOut: "Fake models need MEOWCODE_FAKE_PROVIDER",
+    signedOutAfterRefresh: "Signed out of the fake provider",
+    idTag: "fk",
+  },
+};
+
+// Used only for fields neither a model's account-list row nor its docs facts give.
+export const CONSERVATIVE = {
+  openai: {
+    contextWindow: 128000,
+    maxOutput: 32000,
+    imageInput: false,
+    pdfInput: false,
+    imageLimits: null,
+    effortPerRequest: false,
+    forcedToolChoice: true,
+    parallelToolCalls: true,
+    effortLevels: ["low", "medium", "high"],
+    defaultEffort: "medium",
+    effortForm: "reasoning.effort",
+  },
+  google: {
+    contextWindow: 128000,
+    maxOutput: 32000,
+    imageInput: false,
+    pdfInput: false,
+    imageLimits: null,
+    effortPerRequest: false,
+    forcedToolChoice: true,
+    parallelToolCalls: false,
+    effortLevels: ["low", "high"],
+    defaultEffort: "high",
+    effortForm: "thinkingLevel",
+  },
+};
+
+// Per-model extras, keyed by id: { contextCap?, knowledgeCutoff?, displayName? }.
+// contextCap is the plan-route window ceiling. A row here never makes a model exist.
+export const HAND_KEPT = {};
+
+// The fake provider's models (test only; owned while MEOWCODE_FAKE_PROVIDER is set).
+export const FAKE_MODELS = {
+  "fake-sol": {
+    provider: "fake",
+    displayName: "Fake Sol",
+    contextWindow: 200000,
+    maxOutput: 32000,
+    effortLevels: ["low", "medium", "high", "xhigh"],
+    defaultEffort: "medium",
+    effortForm: "fake",
+    effortPerRequest: true,
+    imageInput: true,
+    pdfInput: true,
+    imageLimits: { maxWidth: 2048, maxHeight: 2048 },
+    knowledgeCutoff: "January 2026",
+    forcedToolChoice: true,
+    parallelToolCalls: true,
+    hasFacts: true,
+  },
+  "fake-luna": {
+    provider: "fake",
+    displayName: "Fake Luna",
+    contextWindow: 100000,
+    maxOutput: 16000,
+    effortLevels: ["low", "medium", "high"],
+    defaultEffort: "high",
+    effortForm: "fake",
+    effortPerRequest: false,
+    imageInput: false,
+    pdfInput: false,
+    imageLimits: null,
+    knowledgeCutoff: null,
+    forcedToolChoice: true,
+    parallelToolCalls: true,
+    hasFacts: true,
+  },
+};
