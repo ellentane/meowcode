@@ -9,9 +9,10 @@
 //
 // OpenAI (Plan 1b) is registered here with the process's one auth, built from upstream's lock,
 // exit cleanup, shutdown flag, proxy options and debug log. Start-up never asks for a token and
-// never refreshes one (controller ruling 14): it only rewrites a v1 token file as v2 and, in an
-// interactive session whose stored token is still good, lists the account's models when the
-// cached list is stale.
+// never refreshes one (controller ruling 14): it only rewrites a v1 token file as v2 (on import)
+// and, once upstream has decided the session is interactive (patch 82 calls
+// startUpDecided), lists the account's models when the cached list is stale and the stored
+// token is still good.
 import { registryEntry, reloadForeignList, setForeignSettingsReader } from "./meow-models.js";
 import { REFRESH_AHEAD_S, activeRecord, createOpenAIAuth, isSignedIn, readStore, upgradeStoreFile } from "./meow-openai-auth.js";
 import { MODEL_LIST_MAX_AGE_S, fetchModelList, readModelCache, writeModelCache } from "./meow-openai-models.js";
@@ -23,16 +24,12 @@ import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { acquireFileLock } from "./settings/policy/managed-settings-policy.js";
 import { isCleanupDraining, logDebug, registerExitCleanup } from "./utils/filesystem/safe-path-io.js";
 import { getAxiosProxyOptions } from "./vendor/axios/axios.js";
-import { currentSessionId, isNonInteractive, setIsInteractive as isInteractivityDecided } from "./vendor/lodash/is-equal.js";
+import { currentSessionId } from "./vendor/lodash/is-equal.js";
 
 export const PLACEHOLDER_BASE_URL = "http://meowcode-provider.invalid";
 
 const DEFAULT_TIMEOUT_MS = 600000;
 const MODEL_LIST_WAIT_MS = 30000;
-// How long start-up waits for upstream to decide whether the session is interactive (it decides
-// once the command line is read, after this module has loaded), and how often it looks.
-const INTERACTIVITY_WAIT_MS = 60000;
-const INTERACTIVITY_POLL_MS = 100;
 
 const log = (line) => logDebug(line);
 const lock = (file, opts) => acquireFileLock(file, opts);
@@ -141,42 +138,28 @@ export async function refreshModelsIfStale({ now = Date.now, fetchImpl = tokenTr
   }
 }
 
-// Whether upstream decided the session is interactive; false when it has not decided within
-// INTERACTIVITY_WAIT_MS (a session that never reads a command line lists nothing). Until it
-// decides, isNonInteractive() answers true. (isInteractivityDecided is the tree's
-// setIsInteractive, which only reads launchOptions.isInteractivityDecided().)
-async function interactiveSession() {
-  const decided = () => {
-    try {
-      return isInteractivityDecided() === true;
-    } catch {
-      return false;
-    }
-  };
-  for (let waited = 0; !decided(); waited += INTERACTIVITY_POLL_MS) {
-    if (waited >= INTERACTIVITY_WAIT_MS) return false;
-    await new Promise((resolve) => setTimeout(resolve, INTERACTIVITY_POLL_MS).unref?.());
-  }
-  try {
-    return isNonInteractive() === false;
-  } catch {
-    return false;
-  }
+const failed = (what, e) => log(`[meow-provider] openai: ${what} (${String(e?.message ?? e).slice(0, 200)})`);
+
+// The v1 to v2 rewrite of the token file, once per process (it never refreshes).
+let upgrade = null;
+function upgradeOnce() {
+  upgrade ??= upgradeStoreFile({ lock }).catch((e) => failed("the token file was not upgraded", e));
+  return upgrade;
 }
 
-async function startUp() {
-  try {
-    await upgradeStoreFile({ lock });
-  } catch (e) {
-    log(`[meow-provider] openai: the token file was not upgraded (${String(e?.message ?? e).slice(0, 200)})`);
-  }
-  try {
-    if (await interactiveSession()) await refreshModelsIfStale();
-  } catch (e) {
-    log(`[meow-provider] openai: start-up upkeep failed (${String(e?.message ?? e).slice(0, 200)})`);
-  }
+// Called once upstream has decided whether the session is interactive (patch 82, right after
+// initializeClientState records it): an interactive session lists a stale model cache; -p and
+// other non-interactive runs list nothing. Resolves once that start-up work is over, never
+// rejects and never throws; a second call gets the first call's promise.
+let decided = null;
+export function startUpDecided(interactive) {
+  decided ??= (async () => {
+    await upgradeOnce();
+    if (interactive === true) await refreshModelsIfStale();
+  })().catch((e) => failed("start-up upkeep failed", e));
+  return decided;
 }
 
 setTimeout(() => {
-  startUp().catch(() => {});
+  upgradeOnce();
 }, 0).unref?.();

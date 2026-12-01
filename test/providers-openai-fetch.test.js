@@ -186,9 +186,14 @@ test("a skipped stop's follow-up keeps the session-id", async () => {
 
 // Seeds `dir` (a temp dir) with `store` written raw or seedOpenAI(dir, seed), plus a model cache
 // fetched at `modelsFetchedAt`, then imports the tree's composition root in a fresh process and
-// gives its start-up upkeep half a second. Upstream decides interactivity from the command line
-// (initializeClientState, which also counts a stdout that is not a terminal as non-interactive);
-// the child has no command-line run, so it makes the same decision from -p alone.
+// waits for its start-up work to finish. In the binary, patch 82 calls startUpDecided once
+// initializeClientState has decided interactivity (it also counts a stdout that is not a
+// terminal as non-interactive, and the child's is a pipe); the child has no command-line run, so
+// it calls it with the decision from -p alone, awaits it and prints a marker the test checks, so
+// a "nothing was sent" assertion is about a start-up that finished. A child still running at
+// CHILD_DEADLINE_MS is killed.
+const CHILD_DEADLINE_MS = 15000;
+const STARTED = "meowcode-startup-done";
 async function startChild(dir, { store, seed, modelsFetchedAt, argv }) {
   if (store) {
     fs.mkdirSync(path.join(dir, "providers"), { recursive: true, mode: 0o700 });
@@ -198,16 +203,21 @@ async function startChild(dir, { store, seed, modelsFetchedAt, argv }) {
     seedOpenAI(dir, { ...seed, fetchedAt: modelsFetchedAt });
   }
   const script = `process.argv.push(...${JSON.stringify(argv ?? [])});
-const { Ret: decideInteractive } = await import("${SRC}/vendor/lodash/is-equal.js");
-decideInteractive(!process.argv.includes("-p"));
-await import("${SRC}/meow-provider-client.js");
-await Bun.sleep(500);`;
+const { startUpDecided } = await import("${SRC}/meow-provider-client.js");
+await startUpDecided(!process.argv.includes("-p"));
+console.log("${STARTED}");
+process.exit(0);`;
   const child = Bun.spawn(["bun", "-e", script], {
     env: { ...process.env, CLAUDE_CONFIG_DIR: dir, MEOWCODE_OPENAI_API_BASE: fake.apiBase, MEOWCODE_OPENAI_AUTH_BASE: fake.authBase },
-    stdout: "pipe", stderr: "pipe",
+    stdout: "pipe", stderr: "pipe", timeout: CHILD_DEADLINE_MS, killSignal: "SIGKILL",
   });
-  const code = await child.exited;
-  expect(code, await new Response(child.stderr).text()).toBe(0);
+  try {
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(code, err).toBe(0);
+    expect(out.trim().split("\n").at(-1), err).toBe(STARTED);
+  } finally {
+    child.kill("SIGKILL");
+  }
 }
 
 // against the built tree (MEOWCODE_SRC), as 1a's routing test does
@@ -249,13 +259,13 @@ describe.skipIf(!SRC)("composition root", () => {
     await startChild(childConfig, { store: V1_STORE, modelsFetchedAt: s(Date.now()) - 7200 });   // V1_STORE's token expired in November
     expect(JSON.parse(fs.readFileSync(path.join(childConfig, "providers/openai.json"), "utf8")).version).toBe(2);
     expect(fake.requests("token")).toEqual([]); expect(fake.requests("models")).toEqual([]);
-  });
+  }, 20000);
   test("start-up lists a stale model cache once with a valid token, and never in -p", async () => {
     await startChild(childConfig, { seed: { expiresAt: s(Date.now()) + 3600 }, modelsFetchedAt: s(Date.now()) - 7200 });
     expect(fake.requests("models").length).toBe(1); expect(fake.requests("token")).toEqual([]);
     fake.reset(); await startChild(childConfig2, { seed: { expiresAt: s(Date.now()) + 3600 }, modelsFetchedAt: s(Date.now()) - 7200, argv: ["-p", "x"] });
     expect(fake.requests("models")).toEqual([]);
-  });
+  }, 20000);
   test("start-up leaves a token that is due alone, and a fresh cache unlisted", async () => {
     const { refreshModelsIfStale } = await import(`${SRC}/meow-provider-client.js`);
     seedOpenAI(configDir, { expiresAt: s(Date.now()) + 200, fetchedAt: s(Date.now()) - 7200 });
