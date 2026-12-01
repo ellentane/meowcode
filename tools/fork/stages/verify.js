@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { REPO, sh, log } from "../lib/run.js";
+import { REPO, NODE_PATH, sh, log } from "../lib/run.js";
 import { STORE, at } from "../lib/store.js";
 
 export function python() {
@@ -98,6 +98,19 @@ function cleanEnv() {
 const TERMINAL_MARKERS = /^(KITTY_|WEZTERM_|GHOSTTY_|ITERM_|WT_|VTE_|KONSOLE_|TERM_PROGRAM|TERM_SESSION_ID|LC_TERMINAL|TMUX|STY$)/;
 const unsetMarkers = () => Object.keys(process.env).filter((k) => TERMINAL_MARKERS.test(k) || /^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE").flatMap((k) => ["-u", k]);
 
+// The suite runs in an environment of its own (`env -i`): from this process only what finds its
+// tools, the home it prints paths under, the user session systemd-run --user talks to and the
+// store override, plus what verify sets. Nothing of a session the build was started from:
+// CLAUDECODE, CLAUDE_CODE_* (its messaging socket, session id, entrypoint), its real
+// CLAUDE_CONFIG_DIR, ANTHROPIC_* or a terminal's markers would change what the tests see, and a
+// test that falls back to the config dir would read and write the owner's.
+const SUITE_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z]+|TZ|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|MEOWCODE_FORK_STORE)$/;
+export function suiteEnv(base, set) {
+  const env = {};
+  for (const [k, v] of Object.entries(base)) if (SUITE_KEEP.test(k) && typeof v === "string") env[k] = v;
+  return { ...env, ...set };
+}
+
 // a bytecode build starts in ~50 ms and one parsed from source in ~900 ms; well clear of both
 const STARTUP_MS = 300;
 
@@ -170,7 +183,9 @@ export function verify(bin, { version, buildId, tree }) {
     check("tests", () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-verify-"));
       try {
-        const r = sh(...testCommand(), { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { TMPDIR: tmp, MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() } });
+        const [cmd, args] = testCommand();
+        const env = suiteEnv(process.env, { NODE_PATH, TMPDIR: tmp, MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() });
+        const r = sh("env", ["-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), cmd, ...args], { allowFail: true, cwd: REPO, timeout: 5 * 60_000 });
         return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
       } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     });

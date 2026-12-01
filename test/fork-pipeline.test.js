@@ -1,10 +1,11 @@
 // The build pipeline's own guards (final review of Plan 1a): a verified build is verified again
-// when only the tests changed (I2).
+// when only the tests changed (I2), and verify's suite runs in a clean environment (m2).
 import { afterAll, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SUITE_INPUTS, reuseDecision, suiteHash } from "../tools/fork/lib/suite.js";
+import { suiteEnv } from "../tools/fork/stages/verify.js";
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-fork-pipeline-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -46,5 +47,18 @@ test("the suite hash follows the test files and the suite's other inputs, nothin
   fs.renameSync(path.join(root, "test/a.test.js"), path.join(root, "test/b.test.js"));
   expect(suiteHash(root)).not.toBe(h3);
   expect(SUITE_INPUTS).toEqual(expect.arrayContaining(["test", "scripts"]));
+});
+
+test("the suite's environment keeps what it needs and none of the session it ran from", () => {
+  const session = {
+    PATH: "/usr/bin", HOME: "/home/u", USER: "u", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "s", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CONFIG_DIR: "/home/u/.claude", ANTHROPIC_API_KEY: "k",
+    MEOWCODE_FAKE_PROVIDER: "http://x", API_TIMEOUT_MS: "5", KITTY_WINDOW_ID: "3", TERM_PROGRAM: "kitty", MEOWCODE_FORK_STORE: "/s",
+  };
+  const env = suiteEnv(session, { TMPDIR: "/tmp/v", MEOWCODE_SRC: "/t", MEOWCODE_BIN: "/b" });
+  expect(env).toEqual({
+    PATH: "/usr/bin", HOME: "/home/u", USER: "u", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    MEOWCODE_FORK_STORE: "/s", TMPDIR: "/tmp/v", MEOWCODE_SRC: "/t", MEOWCODE_BIN: "/b",
+  });
 });
 
