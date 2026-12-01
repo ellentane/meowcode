@@ -11,7 +11,8 @@
 //
 // Memory stays bounded: a stream keeps SHA-256 digests of its last request's items, tools and
 // instructions (never the text), and at most MAX_STREAMS streams are kept, the least recently
-// used going first (it restarts as a first request). ASCII only.
+// used going first (it restarts as a first request). A finish without usage (input 0) is
+// unmeasured: it moves the stream's view on and nothing else. ASCII only.
 import { createHash, randomUUID } from "node:crypto";
 
 export const MISS_WARNING = "GPT prompt cache missed twice in a row; this session is using more of your ChatGPT plan than it should.";
@@ -120,6 +121,12 @@ export function createCacheMonitor() {
       seen.add(key);
       streams.delete(key); // re-inserted below as the most recently used
       if (streams.size >= MAX_STREAMS) streams.delete(streams.keys().next().value);
+      // Unmeasured (a finish without usage): the next request is compared with this one, but
+      // against the last measured input and streak.
+      if (input === 0) {
+        streams.set(key, { view, input: prev?.input ?? 0, streak: prev?.streak ?? 0 });
+        return;
+      }
       const kind = classifyRequest(prev?.view ?? null, view);
       if (prev) {
         inputTokens += input;

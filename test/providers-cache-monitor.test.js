@@ -89,6 +89,27 @@ describe("the monitor", () => {
     m.record({ cacheKey: "k", body: B(["s", "t"]), usage: u(3500, 0) });          // miss 1 only
     expect(m.takeNotices()).toEqual([]);
   });
+  test("a finish without usage is unmeasured: never a miss, never a reset", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: undefined });
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"]), usage: {} });
+    expect(m.takeNotices()).toEqual([]);                                          // two usage-less finishes in a row
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"]), usage: u(11000, 0) }); // miss 1, against the last measured input
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e"]), usage: { output_tokens: 3 } });
+    expect(m.takeNotices()).toEqual([]);
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e", "f"]), usage: u(12000, 0) }); // miss 2: the streak survived
+    expect(m.takeNotices().length).toBe(1);
+    expect(m.summary()).toEqual({ requests: 6, keys: 1, inputTokens: 23000, cachedTokens: 0, hitRate: 0 });
+  });
+  test("an unmeasured finish keeps the last measured input as the bar", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: u(11000, 0) });         // miss 1
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"]), usage: undefined });
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"]), usage: u(12000, 5400) }); // under 11000 / 2: miss 2
+    expect(m.takeNotices().length).toBe(1);
+  });
   test(`at most ${MAX_STREAMS} streams: the least recently used goes and restarts as first`, () => {
     expect(MAX_STREAMS).toBe(64);
     const m = createCacheMonitor();
