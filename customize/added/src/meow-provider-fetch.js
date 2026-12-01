@@ -591,11 +591,13 @@ export function createProviderFetch(ctx, deps = {}) {
         case "auth":
           return inResponse ? unmarked(failure.message) : reauth(failure);
         case "replay_rejected":
+          // Sticky either way: after a rejection mid-stream upstream sends the request again,
+          // and that one must go out in replay mode, or it draws a second rejection.
+          if (cacheKey !== null) replayModes.set(cacheKey, REPLAY);
           if (inResponse) return unmarked(failure.message);
           if (state.replayRetried) return marked(failure);
           state.replayRetried = true;
           state.replay = REPLAY;
-          if (cacheKey !== null) replayModes.set(cacheKey, REPLAY);
           return null;
         default:
           if (!fold && reply.emitted) return unmarked(failure.message);

@@ -470,3 +470,13 @@ test("an abort from upstream during a fold stays an AbortError, not the deadline
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
 });
 
+// Ledger L76 (Task 4 M2): a rejection after output is an unmarked error upstream re-sends; the
+// re-send must go out in replay mode.
+test("a replay rejection mid-stream makes the conversation's next request replay", async () => {
+  fake.script("fake", { events: [...text("a"), fail("replay", "bad ciphertext")] });
+  const last = (await sseEvents(await send({ stream: true }))).at(-1);
+  expect(last.type).toBe("error"); expect(last.error.meow_provider).toBeUndefined();
+  expect(fake.requests("fake").length).toBe(1);
+  await sseEvents(await send({ stream: true })); // upstream's re-send
+  expect(fake.requests("fake")[1].body.replay).toEqual({ dropReasoning: true, skipSignatures: true });
+});
