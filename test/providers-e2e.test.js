@@ -1,0 +1,233 @@
+// End to end through the built binary: upstream's real query loop runs foreign turns against the
+// fake provider across several turns (tools, resume, compaction, dropped streams, safety stops,
+// a provider switch, a custom subagent), with every Anthropic credential set to a marker. It
+// carries the conformance test (spec section 16: an unknown request key or block type fails here
+// after an upstream update) and the append-only check of the cache discipline (spec section 6
+// (b)): within a session and effort, every provider request keeps system, tools, effort and model
+// and only appends messages, under one session-id.
+// Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. The binary cases run one
+// at a time (each binary run costs memory) and are skipped where there is no binary.
+import "./support/provider-env.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { appendOnlyBreaks, fakeView } from "./support/append-only.js";
+import { claudeReply, controlHeaderNames, finish, open, startFakeProvider, text, thinking, tool } from "./support/fake-provider.js";
+import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
+
+// The message.id of every assistant line in a session's transcript.
+function transcriptAssistantIds(home, sessionId) {
+  const projects = path.join(home.configDir, "projects");
+  const file = fs.readdirSync(projects).map((dir) => path.join(projects, dir, `${sessionId}.jsonl`)).find((f) => fs.existsSync(f));
+  if (!file) throw new Error(`no transcript for ${sessionId} under ${projects}`);
+  return fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "assistant").map((entry) => entry.message?.id);
+}
+
+// A brief the Agent tool launches: this fork's subagent prompt check (meow-subagent-lint.js)
+// sends a prompt under 200 characters, or one with no deliverable, back to the parent. The call
+// passes run_in_background: false, since subagents run in the background by default and the
+// parent would end its turn on the launch receipt.
+const SUB_PROMPT = "This checks that a custom agent runs on the model its frontmatter names. Nothing needs reading " +
+  "or changing here: answer with the word SUB and nothing else, since the parent only reads that one word of your reply.";
+
+describe("appendOnlyBreaks", () => {
+  const q = (messages, head = {}, followUp = false) => ({ body: { model: "fake-sol", effort: "medium", system: [{ type: "text", text: "S" }], tools: [], ...head, followUp, messages } });
+  const u = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
+  const a = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });
+
+  test("a chain that only appends has no breaks, an equal re-send included", () => {
+    expect(appendOnlyBreaks([q([u("1")]), q([u("1")]), q([u("1"), a("2"), u("3")])])).toEqual([]);
+  });
+
+  test("a changed head or a rewritten, reordered or dropped item is a break", () => {
+    const base = q([u("1"), a("2")]);
+    expect(appendOnlyBreaks([base, q([u("1"), a("2"), u("3")], { effort: "high" })])).toEqual([1]);
+    expect(appendOnlyBreaks([base, q([u("1"), a("2"), u("3")], { system: [{ type: "text", text: "S2" }] })])).toEqual([1]);
+    expect(appendOnlyBreaks([base, q([u("1"), a("2"), u("3")], { tools: [{ name: "x" }] })])).toEqual([1]);
+    expect(appendOnlyBreaks([base, q([u("1"), a("2"), u("3")], { model: "fake-luna" })])).toEqual([1]);
+    expect(appendOnlyBreaks([base, q([u("1 at 10:02"), a("2"), u("3")])])).toEqual([1]);
+    expect(appendOnlyBreaks([base, q([a("2"), u("1")])])).toEqual([1]);
+    expect(appendOnlyBreaks([base, q([u("1")])])).toEqual([1]);
+  });
+
+  test("key order counts", () => {
+    const reordered = { role: "user", content: [{ text: "1", type: "text" }] };
+    expect(appendOnlyBreaks([q([u("1")]), q([reordered])])).toEqual([1]);
+  });
+
+  test("a wire-only follow-up is skipped, and the next request compares with the one before it", () => {
+    const chain = [q([u("1")]), q([u("1"), a("p"), u("continue")], {}, true), q([u("1"), a("2"), u("3")])];
+    expect(chain.map(fakeView)[1]).toBeNull();
+    expect(appendOnlyBreaks(chain)).toEqual([]);
+  });
+
+  test("a break restarts the chain: the request after it compares with the break", () => {
+    expect(appendOnlyBreaks([q([u("1"), a("2")]), q([u("summary")]), q([u("summary"), a("4")])])).toEqual([1]);
+  });
+
+  test("a view decides what a request is", () => {
+    const view = (r) => (r.skip ? null : { head: r.h, items: r.i });
+    expect(appendOnlyBreaks([{ h: 1, i: [1] }, { skip: true }, { h: 1, i: [1, 2] }, { h: 2, i: [1, 2] }], view)).toEqual([3]);
+  });
+});
+
+describe.skipIf(!BIN)("foreign turns through the binary", () => {
+  let fake, home, ENV;
+  const seen = []; // every fake request of every case, for the closing conformance check
+  beforeAll(async () => {
+    fake = await startFakeProvider();
+    ENV = {
+      MEOWCODE_FAKE_PROVIDER: fake.fakeUrl,
+      ANTHROPIC_BASE_URL: fake.anthropicUrl,
+      ANTHROPIC_API_KEY: "sk-ant-SEAMKEY",
+      ANTHROPIC_AUTH_TOKEN: "SEAMTOKEN",
+      ANTHROPIC_CUSTOM_HEADERS: "X-Seam-Custom: SEAMCUSTOM",
+      MEOWCODE_PROVIDER_TIME_SCALE: "0.01",
+    };
+  });
+  beforeEach(() => {
+    fake.reset();
+    home = freshHome();
+  });
+  afterEach(() => {
+    seen.push(...fake.requests("fake"));
+    home.cleanup();
+  });
+  afterAll(async () => {
+    await fake?.close();
+  });
+
+  test.skipIf(!BIN)("a tool turn: seam isolation, allow-list conformance, no billing header", async () => {
+    fs.writeFileSync(path.join(home.cwd, "note.txt"), "NOTE_42");
+    fake.script("fake", { events: [...tool("toolu_fk_1", "Read", { file_path: path.join(home.cwd, "note.txt") }), finish({ kind: "tool_use" })] });
+    fake.script("fake", { events: [...text("read it"), finish({ kind: "end_turn" })] });
+    const r = await runMeowcode({ args: ["-p", "read note.txt", "--model", "fake-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "read it" });
+    const [q1, q2] = fake.requests("fake");
+    expect(Object.keys(q1.headers).sort()).toEqual(await controlHeaderNames(fake));
+    expect(JSON.stringify(fake.requests("fake"))).not.toMatch(/SEAMKEY|SEAMTOKEN|SEAMCUSTOM|x-anthropic-billing-header/);
+    expect(Object.keys(q1.body).sort()).toEqual(["effort", "followUp", "inbound", "messages", "model", "replay", "shape", "stop_sequences", "system", "tool_choice", "tools"]);
+    for (const q of fake.requests("fake")) expect(q.body.inbound.unknown).toEqual([]); // conformance: an unknown key or block fails here
+    expect(JSON.stringify(q2.body.messages)).toContain("NOTE_42");
+    expect(q1.body.tools.some((t) => "defer_loading" in t)).toBe(false);
+  }, 60000);
+
+  test.skipIf(!BIN)("append-only: each request extends the previous one, under one session-id", async () => {
+    fs.writeFileSync(path.join(home.cwd, "a.txt"), "A_1");
+    fs.writeFileSync(path.join(home.cwd, "b.txt"), "B_2");
+    fake.script("fake", { events: [...tool("toolu_fk_a", "Read", { file_path: path.join(home.cwd, "a.txt") }), finish({ kind: "tool_use" })] });
+    fake.script("fake", { events: [...thinking("t", "meow1:fake:s1"), ...tool("toolu_fk_b", "Read", { file_path: path.join(home.cwd, "b.txt") }), finish({ kind: "tool_use" })] });
+    fake.script("fake", { events: [...text("both read"), finish({ kind: "end_turn" })] });
+    const r1 = await runMeowcode({ args: ["-p", "read a.txt then b.txt", "--model", "fake-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "both read" });
+    fake.script("fake", { events: [...text("second turn"), finish({ kind: "end_turn" })] });
+    await runMeowcode({ args: ["-p", "and now?", "--model", "fake-sol", "--resume", r1.result.session_id], env: ENV, ...home });
+    const qs = fake.requests("fake");
+    expect(qs.length).toBe(4);
+    expect(appendOnlyBreaks(qs)).toEqual([]); // no timestamp, reorder or rewrite ahead of the newest items
+    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(4).fill(r1.result.session_id)); // one stable id per session, resume included
+  }, 90000);
+
+  test.skipIf(!BIN)("several turns: a resumed session sends the first turn's history", async () => {
+    fake.script("fake", { events: [...text("first"), finish({ kind: "end_turn" })] });
+    const r1 = await runMeowcode({ args: ["-p", "turn one", "--model", "fake-sol"], env: ENV, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "first" });
+    fake.script("fake", { events: [...text("second"), finish({ kind: "end_turn" })] });
+    await runMeowcode({ args: ["-p", "turn two", "--model", "fake-sol", "--resume", r1.result.session_id], env: ENV, ...home });
+    const msgs = JSON.stringify(fake.requests("fake")[1].body.messages);
+    expect(msgs).toContain("turn one");
+    expect(msgs).toContain("first");
+    expect(msgs).toContain("turn two");
+    expect(transcriptAssistantIds(home, r1.result.session_id).every((id) => id.startsWith("msg-fk-"))).toBe(true);
+  }, 90000);
+
+  test.skipIf(!BIN)("prompt is too long triggers compaction and the turn continues", async () => {
+    // upstream never compacts a single exchange (isSingleTurn: fewer than two API rounds), so
+    // "go on" continues a session with one turn in it
+    fake.script("fake", { events: [...text("first"), finish({ kind: "end_turn" })] });
+    const r0 = await runMeowcode({ args: ["-p", "turn one", "--model", "fake-sol"], env: ENV, ...home });
+    expect(r0.result, r0.stderr).toMatchObject({ is_error: false, result: "first" });
+    fake.script("fake", { status: 400, json: { error: { kind: "overflow", message: "too long", tokens: 250000, limit: 150000 } } });
+    // a summary outside <summary> tags is asked for once more (hasSummaryBlock), which would take the next reply
+    fake.script("fake", { events: [...text("<summary>SUMMARY</summary>"), finish({ kind: "end_turn" })] }, { match: "summar" });
+    fake.script("fake", { events: [...text("after compaction"), finish({ kind: "end_turn" })] });
+    const r = await runMeowcode({ args: ["-p", "go on", "--model", "fake-sol", "--resume", r0.result.session_id], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("after compaction");
+    expect(fake.requests("fake").some((q) => /summar/i.test(JSON.stringify(q.body.messages)))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(home.configDir, "providers/windows.json"), "utf8"))).toEqual({ "fake-sol": 150000 });
+    const qs = fake.requests("fake"), isSummary = (q) => /summar/i.test(JSON.stringify(q.body.messages));
+    expect(appendOnlyBreaks(qs).every((i) => isSummary(qs[i]) || isSummary(qs[i - 1]))).toBe(true); // breaks only at compaction
+    expect(qs.at(-1).headers["session-id"]).toBe(r.result.session_id);
+    // the compaction fork's session-id is recorded by the fake, not asserted: spec section 6 (a) leaves forks with their own id to 1b
+  }, 90000);
+
+  test.skipIf(!BIN)("a drop inside the first open block: upstream re-sends without streaming, served folded", async () => {
+    fake.script("fake", { events: [...open("partial"), { drop: true }] });
+    fake.script("fake", { events: [...text("whole"), finish({ kind: "end_turn" })] });
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: ENV, ...home });
+    expect(fake.requests("fake").map((q) => q.body.shape)).toEqual(["stream", "fold"]);
+    expect(appendOnlyBreaks(fake.requests("fake"))).toEqual([]);
+    expect(r.result?.result, r.stderr).toBe("whole");
+  }, 60000);
+
+  test.skipIf(!BIN)("a drop after a finished block: upstream keeps the partial reply and nudges", async () => {
+    fake.script("fake", { events: [...text("partial"), { drop: true }] });
+    fake.script("fake", { events: [...text(" whole"), finish({ kind: "end_turn" })] });
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: ENV, ...home });
+    const [q1, q2] = fake.requests("fake");
+    expect([q1.body.shape, q2.body.shape]).toEqual(["stream", "stream"]);
+    const tail = q2.body.messages.slice(-2);
+    expect(tail[0].role).toBe("assistant");
+    expect(JSON.stringify(tail[0].content)).toContain("partial");
+    expect(tail[1].role).toBe("user");
+    expect(appendOnlyBreaks([q1, q2])).toEqual([]);
+    expect(r.result?.result, r.stderr).toContain("whole");
+  }, 60000);
+
+  test.skipIf(!BIN)("five safety stops in a row give up", async () => {
+    for (let i = 0; i < 5; i++) fake.script("fake", { events: [finish({ kind: "skip", reason: "safety" })] });
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("Fake provider stopped the reply: safety");
+    expect(fake.requests("fake").length).toBe(5);
+  }, 60000);
+
+  test.skipIf(!BIN)("switching provider: Claude with tool search, then fake, then Claude", async () => {
+    fake.script("anthropic", claudeReply({ thinking: "plan", tool: { id: "toolu_01A", name: "ToolSearch", input: { query: "notebook" } } }), { model: "opus" });
+    fake.script("anthropic", claudeReply({ text: "claude done" }), { model: "opus" });
+    const r1 = await runMeowcode({ args: ["-p", "find a tool", "--model", "claude-opus-5-5"], env: { ...ENV, ENABLE_TOOL_SEARCH: "true" }, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false });
+    if (!fake.requests("anthropic").some((q) => (q.body.tools ?? []).some((t) => t.defer_loading))) throw new Error("tool search did not engage in this env");
+    fake.script("fake", { events: [...text("fake done"), finish({ kind: "end_turn" })] });
+    await runMeowcode({ args: ["-p", "go on", "--model", "fake-sol", "--resume", r1.result.session_id], env: ENV, ...home });
+    const q = JSON.stringify(fake.requests("fake").at(-1).body);
+    expect(q).not.toContain("tool_reference");
+    expect(q).not.toContain("defer_loading");
+    expect(q).not.toContain('"plan"');
+    const before = fake.requests("anthropic").length;
+    const r3 = await runMeowcode({ args: ["-p", "back", "--model", "claude-opus-5-5", "--resume", r1.result.session_id], env: ENV, ...home });
+    expect(r3.result?.is_error, r3.stderr).toBe(false);
+    const billing = JSON.stringify(fake.requests("anthropic").slice(before).map((x) => x.body.system));
+    expect(billing).not.toMatch(/req-fk-|msg-fk-/);
+  }, 120000);
+
+  test.skipIf(!BIN)("a Claude parent's custom agent whose frontmatter names fake-sol runs on the fake", async () => {
+    fs.mkdirSync(path.join(home.cwd, ".claude/agents"), { recursive: true });
+    fs.writeFileSync(path.join(home.cwd, ".claude/agents/fake-helper.md"), "---\nname: fake-helper\ndescription: helps\nmodel: fake-sol\n---\nAnswer briefly.\n");
+    fake.script("anthropic", claudeReply({ tool: { id: "toolu_01B", name: "Agent", input: { subagent_type: "fake-helper", description: "ask", prompt: SUB_PROMPT, run_in_background: false } } }), { model: "opus" });
+    fake.script("fake", { events: [...text("SUB_OK"), finish({ kind: "end_turn" })] });
+    fake.script("anthropic", claudeReply({ text: "parent done" }), { model: "opus" });
+    const r = await runMeowcode({ args: ["-p", "delegate", "--model", "claude-opus-5-5"], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(fake.requests("fake").length).toBe(1);
+    expect(fake.requests("fake")[0].headers["session-id"]).not.toMatch(new RegExp(`^(none|${r.result.session_id})$`)); // a fresh subagent keys on its own id
+    expect(JSON.stringify(fake.requests("anthropic").at(-1).body.messages)).toContain("SUB_OK");
+  }, 60000);
+
+  // Runs last: the conformance rule over every canned session above (compaction, the folded
+  // re-send, the nudge, the subagent and the provider switch included), not only the tool turn.
+  test.skipIf(!BIN)("conformance: no case sent a request key or block type the seam does not know", () => {
+    expect(seen.length).toBeGreaterThan(0);
+    expect([...new Set(seen.flatMap((q) => q.body.inbound?.unknown ?? ["(no inbound report)"]))]).toEqual([]);
+  });
+});
