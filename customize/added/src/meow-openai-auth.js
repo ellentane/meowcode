@@ -377,14 +377,36 @@ function storeOrEmpty(store, host) {
 
 // ---- the loopback listener -------------------------------------------------------------------------
 
+// A plain answer that never echoes the request. Never throws.
+function answer(res, status, body) {
+  try {
+    if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain", "cache-control": "no-store", connection: "close" });
+    res.end(body);
+  } catch {
+    try { res.socket?.destroy(); } catch {}
+  }
+}
+const ignore = () => {};
+const BAD_REQUEST = "HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain\r\ncontent-length: 11\r\nconnection: close\r\n\r\nBad request";
+
+// Any local process can reach this listener, so nothing it sends may throw out of it: an uncaught
+// exception would end the whole session (review I-1). Errors on the server, the sockets, the
+// request and the reply are swallowed, a request the HTTP parser refuses gets a bare 400, and a
+// handler that throws is answered 400.
 // The socket answering a request is marked busy before the handler runs, so a close() the handler
 // starts lets its page go out (the reply says connection: close) and drops only idle sockets.
 function bindLoopback(handler, port) {
   const server = http.createServer();
   const sockets = new Set(), busy = new Set();
-  server.on("connection", (s) => { sockets.add(s); s.on("close", () => { sockets.delete(s); busy.delete(s); }); });
-  server.on("request", (req, res) => { busy.add(req.socket); res.on("finish", () => busy.delete(req.socket)); });
-  server.on("request", handler);
+  server.on("connection", (s) => { sockets.add(s); s.on("error", ignore); s.on("close", () => { sockets.delete(s); busy.delete(s); }); });
+  server.on("clientError", (_err, socket) => {
+    try { if (socket.writable) socket.end(BAD_REQUEST); else socket.destroy(); } catch {}
+  });
+  server.on("request", (req, res) => {
+    req.on("error", ignore); res.on("error", ignore);
+    busy.add(req.socket); res.on("finish", () => busy.delete(req.socket));
+    try { handler(req, res); } catch { answer(res, 400, "Bad request"); }
+  });
   let closing = null;
   const close = () => (closing ??= new Promise((resolve) => {
     server.close(() => resolve());
@@ -394,7 +416,7 @@ function bindLoopback(handler, port) {
   }));
   return new Promise((resolve, reject) => {
     const onError = (e) => { server.off("listening", onListening); reject(e); };
-    const onListening = () => { server.off("error", onError); resolve({ port: server.address().port, close }); };
+    const onListening = () => { server.off("error", onError); server.on("error", ignore); resolve({ port: server.address().port, close }); };
     server.once("error", onError).once("listening", onListening);
     server.listen(port, "127.0.0.1");
   });
@@ -564,21 +586,28 @@ export async function beginLogin(deps, { fresh = false, port = DEFAULT_PORT, tim
     listener.close().then(() => resolveDone(result));
   };
 
+  // Only an origin-form target ("/path?query") is parsed; an absolute or scheme-relative one, or one
+  // that does not parse, is a 400 and leaves the attempt waiting. A callback with the wrong state
+  // still ends the attempt (the brief's rule), with a 400 instead of the page.
   const handler = (req, res) => {
-    const u = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (req.method !== "GET" || u.pathname !== CALLBACK_PATH) {
-      res.writeHead(404, { "content-type": "text/plain", connection: "close" });
-      res.end("Not found");
-      return;
+    const target = typeof req.url === "string" ? req.url : "";
+    let u = null;
+    if (target.startsWith("/") && !target.startsWith("//")) { try { u = new URL(target, "http://127.0.0.1"); } catch {} }
+    if (!u) return answer(res, 400, "Bad request");
+    if (req.method !== "GET" || u.pathname !== CALLBACK_PATH) return answer(res, 404, "Not found");
+    if (!listener || settled || received) return answer(res, 400, "Bad request"); // nothing before the URL exists, one callback after
+    const q = (k) => u.searchParams.get(k);
+    const ours = sameSecret(q("state"), state);
+    if (ours) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
+      res.end(CALLBACK_PAGE);
+    } else {
+      answer(res, 400, "Bad request");
     }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
-    res.end(CALLBACK_PAGE);
-    if (!listener || settled || received) return; // nothing before the URL exists, one callback after
     received = true;
     clearTimeout(timer);
     listener.close();
-    const q = (k) => u.searchParams.get(k);
-    if (!sameSecret(q("state"), state)) return end(failure(REASON.state));
+    if (!ours) return end(failure(REASON.state));
     complete({ code: q("code"), error: q("error"), error_description: q("error_description"), client_id: q("client_id") })
       .then(end, (e) => end(failure(`The sign-in couldn't be saved (${shown(e?.code ?? e?.message ?? e, 80)}).`)));
   };

@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import crypto, { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { cleanProviders, dirLock } from "./support/openai-env.js";
 import { startFakeOpenAI } from "./support/fake-openai.js";
@@ -193,6 +194,36 @@ test("an ID token signed with a key the kept JWKS lacks fetches the JWKS again, 
   expect((await discover({ fetchImpl: stale, fresh: true })).jwks.keys).toEqual([]);   // as if OpenAI rotated keys since
   expect((await login()).r.ok).toBe(true);
   expect((await discover({ fetchImpl: fetch })).jwks.keys.length).toBe(1);
+});
+
+// Review I-1: any local process can reach the listener. Raw bytes over a socket, answer and all.
+const rawRequest = (port, bytes) => new Promise((resolve) => {
+  let out = "";
+  const s = net.connect(port, "127.0.0.1", () => s.write(bytes));
+  s.on("data", (d) => { out += d; });
+  s.on("close", () => resolve(out));
+  s.on("error", () => resolve(out));
+  setTimeout(() => s.destroy(), 1000);
+});
+test("malformed requests get a 400, never throw, and leave the sign-in waiting for the real callback", async () => {
+  const thrown = [];
+  const onThrow = (e) => thrown.push(String(e?.message ?? e));
+  process.on("uncaughtException", onThrow); process.on("unhandledRejection", onThrow);
+  try {
+    const a = await beginLogin(DEPS, { port: 0 }); const port = Number(new URL(a.redirectUri).port);
+    const bad = ["GET http://x:abc/ HTTP/1.1\r\nhost: x\r\n\r\n", "GET //x:abc/auth/callback?state=s HTTP/1.1\r\nhost: x\r\n\r\n",
+      "GET http://[::1/auth/callback HTTP/1.1\r\nhost: x\r\n\r\n", "\x00\x01\x02 junk\r\n\r\n", "GET /auth/callback HTTP/9.9.9\r\n\r\n"];
+    for (const b of bad) {
+      const answer = await rawRequest(port, b);
+      expect(answer).toMatch(/^HTTP\/1\.[01] 400/); expect(answer).not.toContain("x:abc"); expect(answer).not.toContain("junk");
+    }
+    await Promise.all(Array.from({ length: 30 }, () => rawRequest(port, bad[0])));             // a burst
+    await new Promise((r) => setTimeout(r, 50));
+    expect(thrown).toEqual([]);
+    await fake.browse(a.url);
+    expect(await a.done).toMatchObject({ ok: true, clientId: "oaiapp_test0001" });
+    expect(thrown).toEqual([]);
+  } finally { process.off("uncaughtException", onThrow); process.off("unhandledRejection", onThrow); }
 });
 
 // ---- the pieces on their own -------------------------------------------------------------------
