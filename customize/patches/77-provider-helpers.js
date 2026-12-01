@@ -4,6 +4,14 @@
 //   advisor             the advisor is off when the main model or the advisor model is a registry id
 //   classifier          the auto-mode classifier runs on the foreignClassifierModel setting,
 //                       resolved to a full id (classifierModelId in meow-subagent-settings.js)
+//   server-role         a tool call made by a registry model gets no API-side verdict: upstream's
+//                       per-call role refinement returns "off" for it, so its actions go to the
+//                       local classifier, main loop and subagents alike (the model is the one on
+//                       the assistant message that made the call)
+//   server-queue        and the permission check does not wait in the API-only queue for it
+//   local-check         upstream's switch that turns its own local classifier off (in favour of the
+//                       API-side one) stays off while the main loop model is a registry id; it is
+//                       session-wide and sees no call, so it reads the main loop model
 //   classifier-setting  CLAUDE_CODE_AUTO_MODE_MODEL (and the server-configured classifier model)
 //                       ignore a registry id
 //   small-fast-model    ANTHROPIC_SMALL_FAST_MODEL ignores a registry id
@@ -23,12 +31,21 @@ const PROBE = '.externalSonnet5Probe !== "demoted"';
 const SETTING_NEEDLE = "getSelectableConfiguredModel(model, configKey)";
 const SMALL_FAST_NEEDLE = "let smallFastModel = env.ANTHROPIC_SMALL_FAST_MODEL;";
 const FORKS_NEEDLE = "forkContextMessages,\n    advisorModel,";
+// the per-call role refinement: (role, assistant message, tool use id, context) -> role
+const ROLE_NEEDLE = '.resumedScriptCall === undefined) {\n    return "off";\n  }\n  return ';
+const PERMISSION_NEEDLE = "the server-side classifier does not run for this session (";
+const LOCAL_SWITCH_NEEDLE = 'others: ["direct", "all", "direct_and_handoffs", "all_and_handoffs"]';
+// the session's main loop model getter, an upstream module found by its declaration (it moves)
+const MAIN_MODEL_NEEDLE = "\nfunction getMainLoopModel() {\n";
 
 const importOf = (file, name, module) => `import { ${name} } from "${specifier(file, module)}";`;
 const IMPORTS = {
   "web-search": [["foreignProviderOf", "meow-models.js"]],
   advisor: [["foreignProviderOf", "meow-models.js"]],
   classifier: [["foreignProviderOf", "meow-models.js"], ["readSubagentSettings", "meow-subagent-settings.js"], ["classifierModelId", "meow-subagent-settings.js"]],
+  "server-role": [["foreignProviderOf", "meow-models.js"]],
+  "server-queue": [["foreignProviderOf", "meow-models.js"]],
+  "local-check": [["foreignProviderOf", "meow-models.js"]],
   "classifier-setting": [["foreignProviderOf", "meow-models.js"]],
   "small-fast-model": [["foreignProviderOf", "meow-models.js"]],
   forks: [["foreignForkOff", "meow-models.js"]],
@@ -227,13 +244,77 @@ async function forksShape(tree) {
   return shape;
 }
 
+async function roleShape(tree) {
+  const fn = await declarationOf(tree, ROLE_NEEDLE);
+  const params = fn.node.params.map(plainParam);
+  if (params.length !== 4 || params.some((p) => !p)) throw new AnchorMissing(`${fn.where} no longer takes (role, message, tool use id, context) as four plain parameters`);
+  return { ...first("server-role", fn, `if (foreignProviderOf(${params[1]}?.message?.model)) return "off";`), refiner: fn.name };
+}
+
+// In the permission check: `let <role> = getServerClassifierRole(<ctx>.mode);`, the call's own
+// role `let <mode> = <refiner>(..., <msg>, <id>, <ctx>);`, and the API-only queue switches
+// `let <mr> = <epe>(<ctx>.mode, <role>, ...) || ...;` and `let <co> = <a> ? <epe>(<ctx>.mode, <role>) : <mr>;`.
+// The line goes right after the last: those two would otherwise leave a call without an API
+// verdict waiting for one that never comes.
+async function queueShape(tree, refiner) {
+  // upstream holds the check in a top-level `var <name> = async (...) => { ... }`, not a function
+  // declaration: take the top-level statement holding the needle, then the innermost function
+  // holding the statements below (all four must share it)
+  const file = fileWith(tree, PERMISSION_NEEDLE, "meowcode-engine.js");
+  const text = tree.read(file);
+  const ast = await parseModule(tree, file);
+  const at = text.indexOf(PERMISSION_NEEDLE);
+  if (text.indexOf(PERMISSION_NEEDLE, at + 1) >= 0) throw new AnchorMissing(`${file}: ${JSON.stringify(PERMISSION_NEEDLE)} occurs more than once`);
+  const top = ast.program.body.find((n) => n.start <= at && at <= n.end);
+  const where = `${file}: the permission check (holding ${JSON.stringify(PERMISSION_NEEDLE)})`;
+  const all = nodesUnder(top);
+  const functions = all.filter((n) => FUNCTIONS.has(n.type));
+  const innermost = (n) => functions.filter((f) => f.start <= n.start && n.end <= f.end).reduce((a, b) => (b.start >= a.start ? b : a));
+  const declarators = all.filter((n) => n.type === "VariableDeclaration" && n.kind === "let" && n.declarations.length === 1 && n.declarations[0].id.type === "Identifier");
+  const init = (d) => d.declarations[0].init;
+  const one = (list, shape) => {
+    if (list.length !== 1) throw new AnchorMissing(`${where}: ${list.length} statements read \`${shape}\`, not one`);
+    return list[0];
+  };
+  const roleDecl = one(declarators.filter((d) => init(d)?.type === "CallExpression" && id(init(d).callee, "getServerClassifierRole") && init(d).arguments.length === 1 && init(d).arguments[0].type === "MemberExpression" && id(init(d).arguments[0].property, "mode")), "let <role> = getServerClassifierRole(<ctx>.mode);");
+  const role = roleDecl.declarations[0].id.name;
+  const modeDecl = one(declarators.filter((d) => init(d)?.type === "CallExpression" && id(init(d).callee, refiner) && init(d).arguments.length === 4 && init(d).arguments[1].type === "Identifier"), `let <mode> = ${refiner}(<role>, <msg>, <id>, <ctx>);`);
+  const msg = init(modeDecl).arguments[1].name;
+  const coDecl = one(declarators.filter((d) => {
+    const e = init(d);
+    return e?.type === "ConditionalExpression" && e.consequent.type === "CallExpression" && e.consequent.callee.type === "Identifier" && e.consequent.arguments.length === 2
+      && e.consequent.arguments[0].type === "MemberExpression" && id(e.consequent.arguments[0].property, "mode") && id(e.consequent.arguments[1], role) && e.alternate.type === "Identifier";
+  }), `let <co> = <a> ? <epe>(<ctx>.mode, ${role}) : <mr>;`);
+  const epe = init(coDecl).consequent.callee.name;
+  const mr = init(coDecl).alternate.name;
+  const mrDecl = one(declarators.filter((d) => d.declarations[0].id.name === mr), `let ${mr} = ...;`);
+  const head = init(mrDecl)?.type === "LogicalExpression" ? init(mrDecl).left : init(mrDecl);
+  if (head?.type !== "CallExpression" || !id(head.callee, epe) || !id(head.arguments[1], role)) throw new AnchorMissing(`${where}: \`let ${mr}\` no longer starts with ${epe}(<ctx>.mode, ${role}, ...)`);
+  if (!(roleDecl.end <= modeDecl.start && modeDecl.end <= mrDecl.start && mrDecl.end <= coDecl.start)) throw new AnchorMissing(`${where}: the role, call role and queue statements are out of order`);
+  const node = innermost(roleDecl);
+  if ([modeDecl, mrDecl, coDecl].some((d) => innermost(d) !== node)) throw new AnchorMissing(`${where}: the role, call role and queue statements are no longer in one function`);
+  return after("server-queue", { file, node, text, where }, coDecl, `if (foreignProviderOf(${msg}?.message?.model)) ${mr} = ${coDecl.declarations[0].id.name} = false;`);
+}
+
+// The local-check switch: a function whose body holds one top-level try; the line is that try
+// block's first statement, so an error reading the model takes upstream's own catch.
+async function localCheckShape(tree) {
+  const fn = await declarationOf(tree, LOCAL_SWITCH_NEEDLE);
+  const tries = fn.node.body.body.filter((n) => n.type === "TryStatement");
+  if (tries.length !== 1) throw new AnchorMissing(`${fn.where}: ${tries.length} top-level try statements, not one`);
+  const getter = fileWith(tree, MAIN_MODEL_NEEDLE, "services/api/cloud/cloud-provider-cache.js");
+  const shape = first("local-check", { ...fn, node: { ...tries[0].block, start: fn.node.start, end: fn.node.end, body: tries[0].block } }, "if (foreignProviderOf(getMainLoopModel())) return false;");
+  return { ...shape, extraImports: [`import { getMainLoopModel } from "${specifier(fn.file, getter)}";`] };
+}
+
 async function shapes(tree) {
   // grouped by file (patch.js keeps only the last few parses)
-  return [webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), await smallFastShape(tree)];
+  const role = await roleShape(tree);
+  return [webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(tree, role.refiner), await smallFastShape(tree), await localCheckShape(tree)];
 }
 
 const occurrences = (text, needle) => text.split(needle).length - 1;
-const importsFor = (s) => IMPORTS[s.key].map(([name, module]) => importOf(s.file, name, module));
+const importsFor = (s) => [...IMPORTS[s.key].map(([name, module]) => importOf(s.file, name, module)), ...(s.extraImports ?? [])];
 
 export default {
   id: ID,
