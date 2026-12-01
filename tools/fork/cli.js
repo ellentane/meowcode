@@ -21,6 +21,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { REPO, DEMINIFY, sh, git, log, readJSON, writeJSON } from "./lib/run.js";
 import { STORE, HOME, CURRENT, at } from "./lib/store.js";
+import { suiteHash, reuseDecision } from "./lib/suite.js";
 import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
 import { latest, fetchRelease } from "./stages/fetch.js";
@@ -168,13 +169,23 @@ async function produce(version, { label, repair: mayRepair = false, guide = fals
 
 // `touched`: the upstream files the fork depends on finding (customize's list), kept next to the
 // tree, so the drill moves them without customizing the unmoved tree again
+// A verified build is reused only with its tree (installing copies it to src/) and its list, and
+// verified again when the test suite changed since (lib/suite.js): the id doesn't cover test/.
 async function make(version, named, label) {
   const id = `${version}-${forkHash(named.commit)}`;
   const bin = buildBin(id);
   const tree = at("work", id, "src");
   const touchedFile = at("work", id, "touched.json");
-  // a verified build is reused only with its tree (installing copies it to src/) and its list
-  if (!(fs.existsSync(bin) && readState().verified?.[id] && fs.existsSync(tree) && fs.existsSync(touchedFile))) {
+  const tests = suiteHash();
+  const need = reuseDecision({ verified: readState().verified?.[id], artifacts: fs.existsSync(bin) && fs.existsSync(tree) && fs.existsSync(touchedFile), tests });
+  const verifyNow = () => {
+    stage("verify", label);
+    const checks = verify(bin, { version, buildId: id.split("-")[1], tree });
+    const failed = checks.filter((c) => !c.ok);
+    if (failed.length) throw Object.assign(new Error(`verify failed: ${failed.map((c) => `${c.name} (${c.detail})`).join("; ")}`), { checks });
+    updateState((s) => ({ verified: { ...Object.fromEntries(Object.entries(s.verified ?? {}).filter(([k]) => k !== id).slice(-5)), [id]: { at: new Date().toISOString(), tests } } }));
+  };
+  if (need === "build") {
     stage("customize", label);
     let touched;
     try { ({ touched } = await customizeApart(named.dir, tree)); }
@@ -182,11 +193,10 @@ async function make(version, named, label) {
     writeJSON(touchedFile, touched);
     stage("build", label);
     build(tree, bin, { buildId: id.split("-")[1] });
-    stage("verify", label);
-    const checks = verify(bin, { version, buildId: id.split("-")[1], tree });
-    const failed = checks.filter((c) => !c.ok);
-    if (failed.length) throw Object.assign(new Error(`verify failed: ${failed.map((c) => `${c.name} (${c.detail})`).join("; ")}`), { checks });
-    updateState((s) => ({ verified: { ...Object.fromEntries(Object.entries(s.verified ?? {}).slice(-5)), [id]: new Date().toISOString() } }));
+    verifyNow();
+  } else if (need === "tests") {
+    log(`build ${id} already verified, but the tests changed since: verifying it again`);
+    verifyNow();
   } else log(`build ${id} already verified`);
   return { id, bin, tree, touched: readJSON(touchedFile), carried: named.carried };
 }
