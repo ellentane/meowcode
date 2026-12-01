@@ -204,6 +204,25 @@ export async function customize(named, out) {
   return { results, touched };
 }
 
+// A child that ends when its parent does. The child is the parent's only to kill: a SIGTERM or
+// SIGKILL sent to the build's pid alone (`kill <pid>`, a pid-targeted cancel) would otherwise
+// leave a customize of several GB running, still writing the tree a rerun of the same id then
+// customizes again. `parent` is the pid it was started by: once this process's parent is another
+// (the dead parent's children go to init or a subreaper), it exits, checked at once and every
+// `everyMs` (the timer does not keep the process alive). Ctrl-C reaches the whole group anyway.
+export function exitWithParent(parent, { everyMs = 250, exit = () => process.exit(1) } = {}) {
+  const gone = () => process.ppid !== parent;
+  if (gone()) return exit();
+  const timer = setInterval(() => {
+    if (gone()) {
+      clearInterval(timer);
+      exit();
+    }
+  }, everyMs);
+  timer.unref?.();
+  return timer;
+}
+
 // customize() in a child process. Its rebrand workers, ASTs and in-memory tree peak at several
 // GB, and a process that ran it keeps 3-4 GB of RSS afterwards (the parse cache, and pages the
 // heap does not hand back), right through build and verify, where the test suite adds its own
@@ -215,7 +234,7 @@ export async function customizeApart(named, out) {
   const result = path.join(path.dirname(out), `.customize-${process.pid}.json`);
   fs.rmSync(result, { force: true });
   const child = Bun.spawn(["bun", import.meta.filename, named, out, "--result", result], {
-    cwd: REPO, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, MEOWCODE_FORK_LOG_T0: String(LOG_T0) },
+    cwd: REPO, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, MEOWCODE_FORK_LOG_T0: String(LOG_T0), MEOWCODE_FORK_PARENT: String(process.pid) },
   });
   const code = await child.exited;
   const r = readJSON(result);
@@ -231,6 +250,8 @@ if (import.meta.main) {
     console.log(g.ok ? "clean" : g.problems.join("\n"));
     process.exit(g.ok ? 0 : 1);
   }
+  // started by customizeApart: end with that process
+  if (process.env.MEOWCODE_FORK_PARENT) exitWithParent(Number(process.env.MEOWCODE_FORK_PARENT));
   const at = args.indexOf("--result");
   const result = at >= 0 ? path.resolve(args.splice(at, 2)[1]) : null;
   const [named, out] = args;

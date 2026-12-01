@@ -1,5 +1,6 @@
 // The build pipeline's own guards (final review of Plan 1a): a verified build is verified again
-// when only the tests changed (I2), and verify's suite runs in a clean environment (m2).
+// when only the tests changed (I2), verify's suite runs in a clean environment (m2), and the
+// customize child ends when its parent does (m4).
 import { afterAll, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,8 +8,18 @@ import path from "node:path";
 import { SUITE_INPUTS, reuseDecision, suiteHash } from "../tools/fork/lib/suite.js";
 import { suiteEnv } from "../tools/fork/stages/verify.js";
 
+const CUSTOMIZE = path.resolve(import.meta.dir, "../tools/fork/stages/customize.js");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-fork-pipeline-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 test("reuse: a build id is reused only while the suite it passed is the suite now", () => {
   const tests = "aaaa";
@@ -62,3 +73,35 @@ test("the suite's environment keeps what it needs and none of the session it ran
   });
 });
 
+test("a process watching its parent exits when the parent is killed alone", async () => {
+  const child = `const { exitWithParent } = await import(${JSON.stringify(CUSTOMIZE)}); exitWithParent(process.ppid, { everyMs: 50 }); setInterval(() => {}, 1000);`;
+  const parent = `const c = Bun.spawn(["bun", "-e", ${JSON.stringify(child)}], { stdio: ["ignore", "ignore", "inherit"] }); console.log(c.pid); setInterval(() => {}, 1000);`;
+  const p = Bun.spawn(["bun", "-e", parent], { stdout: "pipe", stderr: "inherit" });
+  const reader = p.stdout.getReader();
+  const { value } = await reader.read();
+  const pid = Number(new TextDecoder().decode(value).trim());
+  expect(pid).toBeGreaterThan(0);
+  await Bun.sleep(300);
+  expect(alive(pid)).toBe(true);
+  p.kill("SIGKILL");
+  await p.exited;
+  for (let i = 0; i < 40 && alive(pid); i++) await Bun.sleep(50);
+  const left = alive(pid);
+  if (left) process.kill(pid, "SIGKILL");
+  expect(left).toBe(false);
+}, 20000);
+
+test("a customize child whose parent is gone exits before it touches the tree", async () => {
+  const out = path.join(temp, "orphan", "work", "src"), result = path.join(temp, "orphan", "result.json");
+  const parent = Bun.spawn(["sleep", "30"]); // a pid that is not this child's parent, as after a kill
+  try {
+    const child = Bun.spawn(["bun", CUSTOMIZE, path.join(temp, "no-such-tree"), out, "--result", result], {
+      env: { ...process.env, MEOWCODE_FORK_PARENT: String(parent.pid) }, stdout: "ignore", stderr: "pipe",
+    });
+    expect(await child.exited).toBe(1);
+    expect(fs.existsSync(path.dirname(out))).toBe(false);
+    expect(fs.existsSync(result)).toBe(false);
+  } finally {
+    parent.kill();
+  }
+}, 20000);
