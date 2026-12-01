@@ -7,6 +7,7 @@ import "./support/openai-env.js";
 // or the real config directory.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { CLIENT, cleanProviders, configDir, dirLock, seedOpenAI } from "./support/openai-env.js";
 import { startFakeOpenAI } from "./support/fake-openai.js";
@@ -53,6 +54,25 @@ test("the constants", () => {
   const { onCompromised, ...rest } = lockOptions();
   expect(rest).toEqual({ realpath: false, stale: 30000, retries: { retries: 20, factor: 1, minTimeout: 500, maxTimeout: 500 } });
   expect(typeof onCompromised).toBe("function"); expect(LOCK_OPTIONS).toMatchObject(rest);
+});
+
+test("the token file is found where the config directory is now, not where it was at creation", async () => {
+  // the process's auth is made when the composition root is imported, possibly before a test
+  // file (or anything else) points CLAUDE_CONFIG_DIR somewhere else
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-openai-moved-"));
+  const was = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = other;
+  const a = auth();
+  process.env.CLAUDE_CONFIG_DIR = was;
+  try {
+    expect(await a.token()).toBe("at-1");                                 // configDir's file, seeded by beforeEach
+    seedOpenAI(configDir, { expiresAt: s(clock) + 10 });
+    expect(await a.token()).toBe(fake.auth.tokens().access);              // a refresh saved there too
+    expect(readStore(tokenFile()).accounts[CLIENT].access_token).toBe(fake.auth.tokens().access);
+    expect(fs.existsSync(path.join(other, "providers"))).toBe(false);
+  } finally {
+    fs.rmSync(other, { recursive: true, force: true });
+  }
 });
 
 test("token() keeps a fresh token and refreshes 5 minutes before expiry", async () => {

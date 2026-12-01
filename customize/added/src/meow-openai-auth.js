@@ -762,9 +762,12 @@ function waitAtMost(promise, ms) {
 // on no token request is sent, because the exit cleanup has already been drained and would not
 // wait for one (controller ruling 35). The stored refresh token is unspent, so nothing is lost.
 export function createOpenAIAuth(deps) {
-  const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, file = tokenFile(), holdExit = () => () => {}, exiting = () => false } = deps;
+  const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, holdExit = () => () => {}, exiting = () => false } = deps;
+  // The token file as of now, not as of creation: the process's auth is made when its module is
+  // imported, and the config directory it lives in is read on every use, as providersDir() does.
+  const fileOf = () => deps.file ?? tokenFile();
   const say = (m) => { try { log(m); } catch {} };
-  const read = () => readStore(file);
+  const read = () => readStore(fileOf());
   const postDeadlineMs = Math.max(1, Math.round(REFRESH_POST_DEADLINE_MS * timeScaleOf(deps)));
   let inflight = null; // this process's refresh; a refresh() call while it runs joins it
   let unsaved = null;  // { clientId, spent, fields }: a rotated pair whose save failed
@@ -774,7 +777,7 @@ export function createOpenAIAuth(deps) {
   function saveRecord(clientId, fields, fallback) {
     const base = read() ?? fallback;
     const held = isObject(base.accounts[clientId]) ? base.accounts[clientId] : fallback.accounts[clientId];
-    writeStore({ ...base, accounts: { ...base.accounts, [clientId]: { ...held, ...fields } } }, file);
+    writeStore({ ...base, accounts: { ...base.accounts, [clientId]: { ...held, ...fields } } }, fileOf());
   }
 
   // Under the lock, after a terminal answer: clears the record's tokens (or, for invalid_client, the
@@ -787,9 +790,9 @@ export function createOpenAIAuth(deps) {
     if (!r || r.refresh_token !== sent) return { cleared: false, moved: isSignedIn(s) };
     if (registration) {
       const { [clientId]: _dropped, ...accounts } = s.accounts;
-      writeStore({ ...s, accounts, active_client_id: s.active_client_id === clientId ? null : s.active_client_id }, file);
+      writeStore({ ...s, accounts, active_client_id: s.active_client_id === clientId ? null : s.active_client_id }, fileOf());
     } else {
-      writeStore({ ...s, accounts: { ...s.accounts, [clientId]: { ...r, access_token: null, refresh_token: null, id_token: null } } }, file);
+      writeStore({ ...s, accounts: { ...s.accounts, [clientId]: { ...r, access_token: null, refresh_token: null, id_token: null } } }, fileOf());
     }
     return { cleared: true };
   }
@@ -863,7 +866,7 @@ export function createOpenAIAuth(deps) {
     const discovery = discover({ fetchImpl }).then((d) => ({ d }), (e) => ({ e }));
     let entered = false;
     try {
-      return await withFileLock(lock, file, async () => {
+      return await withFileLock(lock, fileOf(), async () => {
         entered = true;
         const store = read();
         const rec = activeRecord(store);
