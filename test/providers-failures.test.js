@@ -373,3 +373,39 @@ test("a failure event of an unknown kind is a marked translator_error", async ()
   expect(last.error.meow_provider).toEqual({ provider: "fake", kind: "terminal", code: "translator_error" });
   expect(fake.requests("fake").length).toBe(1);
 });
+
+// Fix round 1 (review I1, I2, I3 with ruling 16).
+test("a second retry_once with nothing emitted is a marked terminal event in a stream", async () => {
+  for (let i = 0; i < 2; i++) fake.script("fake", { events: [finish({ kind: "retry_once", reason: "malformed" })] });
+  const res = await send({ stream: true });
+  expect(res.status).toBe(200);
+  expect((await sseEvents(res)).at(-1)).toEqual(markedErrorBody("fake", { kind: "terminal", message: "Fake provider ended the reply early: malformed" }));
+  expect(fake.requests("fake").length).toBe(2);
+});
+test("a skipped stop after a finished tool call ends the reply with tool_use, no follow-up", async () => {
+  fake.script("fake", { events: [...text("x"), ...tool("toolu_fk_6", "Read", { file_path: "/x" }), finish({ kind: "skip", reason: "safety" }, usage(4, 2))] });
+  const events = (await sseEvents(await send({ stream: true }))).filter(e => e.type !== "ping");
+  expect(fake.requests("fake").length).toBe(1);
+  expect(events.filter(e => e.type === "content_block_start").map(e => e.content_block.type)).toEqual(["text", "tool_use"]);
+  expect(events.at(-2)).toEqual({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: usage(4, 2) });
+  fake.script("fake", { events: [...tool("toolu_fk_7", "Read", { file_path: "/y" }), finish({ kind: "skip", reason: "safety" })] });
+  const folded = await (await send({ stream: false })).json();
+  expect(folded).toMatchObject({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "toolu_fk_7", input: { file_path: "/y" } }] });
+  expect(fake.requests("fake").length).toBe(2);
+});
+test("max_tokens with no block is not retried: an empty text block with max_tokens", async () => {
+  fake.script("fake", { events: [finish({ kind: "max_tokens" }, usage(9, 32000))] });
+  const events = await sseEvents(await send({ stream: true }));
+  expect(fake.requests("fake").length).toBe(1);
+  expect(events.filter(e => e.type === "content_block_start").map(e => e.content_block)).toEqual([{ type: "text", text: "" }]);
+  expect(events.find(e => e.type === "message_delta").delta.stop_reason).toBe("max_tokens");
+  fake.script("fake", { events: [finish({ kind: "max_tokens" })] });
+  expect((await (await send({ stream: false })).json())).toMatchObject({ stop_reason: "max_tokens", content: [{ type: "text", text: "" }] });
+  expect(fake.requests("fake").length).toBe(2);
+});
+test("a tool_use finish with no block gets the one empty-reply retry", async () => {
+  fake.script("fake", { events: [finish({ kind: "tool_use" })] }); fake.script("fake", { events: [finish({ kind: "tool_use" })] });
+  const events = await sseEvents(await send({ stream: true }));
+  expect(fake.requests("fake").length).toBe(2);
+  expect(events.find(e => e.type === "message_delta").delta.stop_reason).toBe("end_turn");
+});

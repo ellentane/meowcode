@@ -264,6 +264,7 @@ function createReply({ messageId, model, write }) {
   return {
     get emitted() { return content.length > 0; },
     get size() { return content.length; },
+    get hasTool() { return content.some((block) => block.type === "tool_use"); },
     start() {
       write({ type: "message_start", message: {
         id: messageId, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: zeroUsage(),
@@ -332,7 +333,7 @@ function createReply({ messageId, model, write }) {
     },
     // A reply whose tool call was dropped does not claim to stop for one.
     finish(stopReason) {
-      const reason = stopReason === "tool_use" && !content.some((block) => block.type === "tool_use") ? "end_turn" : stopReason;
+      const reason = stopReason === "tool_use" && !this.hasTool ? "end_turn" : stopReason;
       write({ type: "message_delta", delta: { stop_reason: reason, stop_sequence: null }, usage: { ...usage } });
       write({ type: "message_stop" });
     },
@@ -565,13 +566,20 @@ export function createProviderFetch(ctx, deps = {}) {
       if (stop.kind === "retry_once") {
         const message = `${info.name} ended the reply early: ${stop.reason ?? stop.kind}`;
         if (!fold && reply.emitted) return unmarked(message);
-        if (state.retryOnceUsed) return fold ? marked({ kind: "terminal", message }) : unmarked(message);
+        // A second one is likely deterministic: an unmarked error would make upstream re-send.
+        if (state.retryOnceUsed) return marked({ kind: "terminal", message });
         state.retryOnceUsed = true;
         if (fold) rollback(cp);
         return null;
       }
       reply.closeOpen();
       if (stop.kind === "skip") {
+        // A finished tool call ends the reply as tool_use: a follow-up would carry a tool_use
+        // with no tool_result, which providers reject, and upstream runs the tool anyway.
+        if (reply.hasTool) {
+          reply.finish("tool_use");
+          return DONE;
+        }
         state.counted = reply.size > cp.size ? 0 : state.counted + 1;
         if (state.counted >= MAX_COUNTED_STOPS || state.followUps >= MAX_FOLLOW_UPS) {
           return marked({ kind: "terminal", message: `${info.name} stopped the reply: ${stop.reason ?? stop.kind}` });
@@ -581,7 +589,15 @@ export function createProviderFetch(ctx, deps = {}) {
       }
       const reason = STOP_REASONS[stop.kind];
       if (!reason) return marked({ kind: "terminal", message: `${info.name} stopped the reply: ${stop.reason ?? stop.kind}` });
+      // An empty reply. max_tokens is never repeated (it is the costliest request there is): it
+      // ends as is, so upstream shows its output-limit message. An end_turn, or a tool_use with
+      // no tool block, is retried once.
       if (!reply.emitted) {
+        if (stop.kind === "max_tokens") {
+          reply.emptyText();
+          reply.finish("max_tokens");
+          return DONE;
+        }
         if (!state.emptyRetried) {
           state.emptyRetried = true;
           return null;
