@@ -5,8 +5,9 @@
 // an inbound header and never connects to the inbound URL. ASCII only.
 //
 // Per-request state lives in the call's closure, so concurrent requests through one fetch keep
-// their own ids, blocks, stream and retry state. Only sticky replay modes (by cacheKey) and
-// disabled providers are module-level.
+// their own ids, blocks, stream and retry state. Only sticky replay modes (by cacheKey),
+// disabled providers, the requests in flight (for abortProviderRequests) and the once-only logs
+// are module-level.
 //
 // Cache discipline: every request of one fetch instance, retries and follow-ups included, hands
 // the translator the same ctx.cacheKey, and nothing here adds bytes to the translated request.
@@ -25,7 +26,19 @@
 // cut as a dropped connection and sends it again, up to ten more times: each one a whole
 // provider reply thrown away. A fold therefore gives up FOLD_MARGIN before that cut, or before
 // the SDK client's own timeout when that is shorter, with a marked terminal error upstream
-// neither retries nor sends to a fallback model.
+// neither retries nor sends to a fallback model. The deadline runs from the fetch's entry, so a
+// wait for the sign-in (a token refresh) counts against it.
+//
+// The sign-in (Plan 1b). The fetch waits on auth.token() racing the request's abort, and leaves a
+// token (and any refresh behind it) to finish when the request is aborted: a refresh cut short
+// could lose a rotated token. token() or refresh() may reject with a ProviderAuthError, whose
+// `failure` is acted on as that failure (a retryable one with the retry budget above); any other
+// rejection is a fault. A 401, or OpenAI's bare 400 on a token that has expired (expiredOnly),
+// gets one refresh and one retry with the new token.
+//
+// abortProviderRequests ends every request of a provider in flight (a sign-out): its provider
+// connection is aborted, and upstream gets the marked failure, as a 422 before the 200 and as an
+// error event after it.
 import { contextWindowOf, learnContextWindow, providerInfo, registryEntry } from "./meow-models.js";
 import {
   estimateTokens, foldEvents, jsonResponse, localAnswer, markedErrorBody, overflowBody, resolveEffort, sanitizeInbound, sse,
@@ -57,11 +70,11 @@ export function foldDeadlineMs(clientTimeoutMs) {
   return known.length ? Math.floor(Math.min(...known) * (1 - FOLD_MARGIN)) : null;
 }
 
-// provider -> { translator, auth }
+// provider -> { translator, auth, monitor? }
 const registrations = new Map();
 
-export function registerProvider(provider, { translator, auth }) {
-  registrations.set(provider, { translator, auth });
+export function registerProvider(provider, { translator, auth, monitor }) {
+  registrations.set(provider, monitor ? { translator, auth, monitor } : { translator, auth });
 }
 
 export function providerFor(provider) {
@@ -73,10 +86,30 @@ export function providerFor(provider) {
 const replayModes = new Map();
 const disabledProviders = new Map();
 
+// provider -> the requests in flight, each { kill(failure) }.
+const inFlight = new Map();
+
+// Ends every request of `provider` in flight with `failure` (marked), aborting its provider
+// connection; the other providers' requests go on. The number of requests ended.
+export function abortProviderRequests(provider, failure) {
+  checkFailure(failure);
+  const live = [...(inFlight.get(provider) ?? [])];
+  for (const request of live) request.kill(failure);
+  return live.length;
+}
+
+// Adds a request to its provider's set; the function returned removes it.
+function track(provider, request) {
+  if (!inFlight.has(provider)) inFlight.set(provider, new Set());
+  inFlight.get(provider).add(request);
+  return () => inFlight.get(provider)?.delete(request);
+}
+
 // Tests only.
 export function _resetProviderState() {
   replayModes.clear();
   disabledProviders.clear();
+  firstFailures.clear();
 }
 
 const NO_REPLAY = Object.freeze({ dropReasoning: false, skipSignatures: false });
@@ -170,6 +203,42 @@ function logReport(log, provider, report) {
       } catch {}
     }
   }
+}
+
+// The first failure of a kind worth reading verbatim (controller ruling 10, spec section 14): a
+// replay rejection, an overflow, and a terminal answer to a 400 (a code the translator does not
+// name), each logged once per process with its status, code, type, param and message, before it
+// is acted on. Never the request's body or headers.
+const firstFailures = new Set();
+const FIRST_FAILURE_TEXT_MAX = 500;
+function logFirstFailure(log, provider, failure) {
+  if (!log) return;
+  const which = failure.kind === "replay_rejected" || failure.kind === "overflow" ? failure.kind
+    : failure.kind === "terminal" && failure.status === 400 ? "terminal 400" : null;
+  if (which === null || firstFailures.has(`${provider}:${which}`)) return;
+  firstFailures.add(`${provider}:${which}`);
+  const shown = (value) => (value === undefined || value === null ? "none" : String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, FIRST_FAILURE_TEXT_MAX));
+  try {
+    log(`[meow-provider] ${provider}: first ${which} failure: status ${shown(failure.status)}, code ${shown(failure.code)}, type ${shown(failure.type)}, param ${shown(failure.param)}, message ${shown(failure.message)}`);
+  } catch {}
+}
+
+// A rejection from an auth: a ProviderAuthError (an Error whose `failure` is a provider failure)
+// gives that failure; anything else gives null (a fault).
+const authFailureOf = (err) => (isObject(err?.failure) && FAILURE_KINDS.has(err.failure.kind) ? err.failure : null);
+
+// Waits on `run()`, or rejects with an AbortError as soon as `signal` aborts. What `run` started
+// goes on: a token wait ended by Esc never cancels the refresh behind it.
+function raceAbort(run, signal) {
+  if (signal?.aborted) return Promise.reject(abortError());
+  const work = Promise.resolve().then(run);
+  if (!signal) return work;
+  work.catch(() => {});
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 // The four things the fetch reads. The body may be a string, bytes or anything a Response
@@ -435,6 +504,9 @@ export function createProviderFetch(ctx, deps = {}) {
   const sleep = deps.sleep ?? abortableSleep;
   const transport = deps.transport ?? ((url, init) => fetch(url, { ...init, ...deps.fetchOptionsFor?.(url) }));
   const cacheKey = ctx.cacheKey ?? null;
+  // The agent whose requests extend each other (the cache monitor's key, Plan 1b Task 8): a fork
+  // that shares its parent's cacheKey keeps a stream of its own.
+  const streamKey = ctx.streamKey ?? cacheKey;
   const provider = ctx.provider;
 
   const refuse = (requestId, failure) => jsonResponse(422, markedErrorBody(provider, failure), requestId);
@@ -451,6 +523,7 @@ export function createProviderFetch(ctx, deps = {}) {
         estimate = estimateTokens(bodyText(out.body));
         return out;
       });
+      logReport(log, provider, tctx.report); // what the translator itself left out
       let response;
       try {
         response = await transport(built.url, { method: "POST", headers: built.headers, body: built.body, signal: link.signal });
@@ -476,42 +549,56 @@ export function createProviderFetch(ctx, deps = {}) {
     }
   }
 
-  // A fold past its deadline: the provider request is aborted, so every wait in serveOnce ends
-  // with an AbortError, which becomes the marked terminal 422 here. An abort from upstream
-  // stays an abort.
-  async function serve(registration, request, tctx, ids, link) {
-    const deadline = tctx.shape === "fold" ? foldDeadlineMs(ctx.timeoutMs) : null;
-    if (deadline === null) return serveOnce(registration, request, tctx, ids, link);
+  // One request in flight. A fold past its deadline (counted from `entered`, the fetch's entry)
+  // and a request ended by abortProviderRequests both abort the provider request, so every wait
+  // in serveOnce ends with an AbortError, which becomes the marked 422 here (a streamed reply
+  // writes its error event itself). An abort from upstream stays an abort.
+  async function serve(registration, body, entry, ids, link, entered) {
+    const inflight = {
+      ended: null, // the failure abortProviderRequests ended it with
+      streaming: false,
+      kill(failure) {
+        if (inflight.ended) return;
+        inflight.ended = failure;
+        link.abort();
+      },
+    };
+    inflight.untrack = track(provider, inflight);
+    const deadline = body?.stream ? null : foldDeadlineMs(ctx.timeoutMs);
     let expired = false;
-    const timer = setTimeout(() => {
+    const timer = deadline === null ? null : setTimeout(() => {
       expired = true;
       link.abort();
-    }, deadline * timeScale);
+    }, Math.max(0, deadline * timeScale - (performance.now() - entered)));
     try {
-      return await serveOnce(registration, request, tctx, ids, link);
+      return await serveOnce(registration, body, entry, ids, link, inflight);
     } catch (err) {
+      if (inflight.ended) return refuse(ids.requestId, inflight.ended);
       if (!expired) throw err;
       const seconds = Math.round(deadline / 1000);
       const message = `${providerInfo(provider).name} took too long: the reply did not finish within ${seconds} s without streaming, so it was stopped and not sent again`;
       return refuse(ids.requestId, { kind: "terminal", code: "fold_timeout", message });
     } finally {
       clearTimeout(timer);
+      if (!inflight.streaming) inflight.untrack();
     }
   }
 
   // One request to upstream, served by one or more provider requests: retries, re-auth,
   // replay recovery and follow-ups. Each step answers with an end ({ status, body }; body
   // null for a finished reply) or null to send the next provider request.
-  async function serveOnce(registration, request, tctx, ids, link) {
+  async function serveOnce(registration, body, entry, ids, link, inflight) {
     const info = providerInfo(provider);
-    const fold = tctx.shape === "fold";
+    const fold = !body?.stream;
     const events = [];
     let sink = (event) => events.push(event);
-    const reply = createReply({ messageId: ids.messageId, model: tctx.model, write: (event) => sink(event) });
+    const reply = createReply({ messageId: ids.messageId, model: entry?.id ?? ctx.model, write: (event) => sink(event) });
     const state = {
       retries: 0, authRetried: false, replayRetried: false, emptyRetried: false, retryOnceUsed: false,
-      counted: 0, followUps: 0, token: tctx.token, replay: tctx.replay, estimate: 0,
+      counted: 0, followUps: 0, token: null, replay: NO_REPLAY, estimate: 0,
     };
+    let request = null; // the allow-listed request, once there is a token
+    let tctx = null;
     const DONE = { status: 200, body: null };
     const marked = (failure) => ({ status: 422, body: markedErrorBody(provider, failure) });
     // Only after the 200, while something is emitted: upstream grades the cut and re-sends.
@@ -548,21 +635,51 @@ export function createProviderFetch(ctx, deps = {}) {
       return null;
     }
 
-    // One refresh and one retry per request, outside the retry budget.
-    async function reauth(failure) {
-      const signedOut = { kind: "auth", code: failure.code, message: info.signedOutAfterRefresh };
-      if (state.authRetried) return marked(signedOut);
-      state.authRetried = true;
-      let token;
-      try {
-        if (!(await registration.auth.refresh())) return marked(signedOut);
-        token = await registration.auth.token();
-      } catch (err) {
-        return faultEnd(new SeamFault("auth_error", "sign-in could not be refreshed", err));
-      }
+    // A token() or refresh() that rejected: an end, or null to ask again once the backoff is
+    // over. A ProviderAuthError's failure is acted on as itself (a retryable one draws on the
+    // retry budget); any other rejection is a marked auth_error.
+    async function authRejected(err, what) {
       if (link.aborted) throw abortError();
-      if (!token) return marked(signedOut);
-      state.token = token;
+      const failure = authFailureOf(err);
+      if (!failure) return faultEnd(new SeamFault("auth_error", what, err));
+      if (failure.kind === "retryable") return backoff(failure);
+      if (failure.kind === "disabled") disabledProviders.set(provider, failure);
+      return marked(failure);
+    }
+
+    // auth.token(), raced against the abort, until it gives a token or null (signed out) or the
+    // request ends: { token } or { end }.
+    async function signIn(ask, what) {
+      for (;;) {
+        try {
+          return { token: await raceAbort(ask, link.signal) };
+        } catch (err) {
+          const end = await authRejected(err, what);
+          if (end) return { end };
+        }
+      }
+    }
+
+    // One refresh and one retry per request, outside the retry budget, with the token the
+    // answered request carried. OpenAI's bare 400 (expiredOnly) is worth that only when the token
+    // has expired; otherwise, and when it comes again, it is terminal with its own message.
+    async function reauth(failure) {
+      const used = state.token;
+      const signedOut = { kind: "auth", code: failure.code, message: info.signedOutAfterRefresh };
+      if (failure.expiredOnly) {
+        let expired = false;
+        try {
+          expired = registration.auth.expired?.(used) === true;
+        } catch {}
+        if (state.authRetried || !expired) return marked({ kind: "terminal", code: failure.code, message: failure.message });
+      } else if (state.authRetried) {
+        return marked(signedOut);
+      }
+      state.authRetried = true;
+      const got = await signIn(async () => ((await registration.auth.refresh(used)) ? registration.auth.token() : null), "sign-in could not be refreshed");
+      if (got.end) return got.end;
+      if (!got.token) return marked(signedOut);
+      state.token = got.token;
       return null;
     }
 
@@ -580,6 +697,7 @@ export function createProviderFetch(ctx, deps = {}) {
     // inResponse: the current provider response wrote something to the stream, so resending
     // the same request could repeat it.
     async function onFailure(failure, inResponse) {
+      logFirstFailure(log, provider, failure);
       switch (failure.kind) {
         case "terminal":
           return marked(failure);
@@ -692,9 +810,22 @@ export function createProviderFetch(ctx, deps = {}) {
       }
     }
 
+    // The sign-in first: no token is no request. Then the request as the allow-list leaves it.
     let first;
     try {
-      first = await openNext();
+      const got = await signIn(() => registration.auth.token(), "sign-in could not be read");
+      if (got.end) first = got;
+      else if (!got.token) first = { end: marked({ kind: "auth", message: info.signedOut }) };
+      else if (!entry) first = { end: marked({ kind: "terminal", message: `${ctx.model} is not a ${info.name} model` }) };
+      else {
+        state.token = got.token;
+        const sanitized = sanitizeInbound(body);
+        request = sanitized.request;
+        tctx = translateContext(entry, body, state.token, sanitized.report);
+        state.replay = tctx.replay;
+        logReport(log, provider, sanitized.report);
+        first = await openNext();
+      }
     } catch (err) {
       link.detach();
       throw err;
@@ -727,22 +858,41 @@ export function createProviderFetch(ctx, deps = {}) {
 
     const out = openStream({ requestId: ids.requestId, pingMs, link });
     sink = out.write;
+    inflight.streaming = true;
     reply.start();
     void (async () => {
       try {
         const end = await readLoop(first.opened);
         if (end.body) out.write(end.body);
       } catch (err) {
-        if (!link.aborted) out.write(faultEnd(err).body);
+        if (inflight.ended) out.write(markedErrorBody(provider, inflight.ended));
+        else if (!link.aborted) out.write(faultEnd(err).body);
       } finally {
-        if (link.aborted) out.abort();
+        inflight.untrack();
+        if (link.aborted && !inflight.ended) out.abort();
         else out.end();
       }
     })();
     return out.response;
   }
 
+  // What the translator gets for one request (the TranslateContext).
+  function translateContext(entry, body, token, report) {
+    return {
+      model: entry.id,
+      entry,
+      effort: resolveEffort(body, entry),
+      cacheKey,
+      shape: body.stream ? "stream" : "fold",
+      token,
+      replay: (cacheKey !== null && replayModes.get(cacheKey)) || NO_REPLAY,
+      followUp: false,
+      report,
+    };
+  }
+
   return async function providerFetch(input, init) {
+    const entered = performance.now();
     const { url, method, signal, body } = await readInbound(input, init);
     if (signal?.aborted) throw abortError();
     const entry = registryEntry(ctx.model);
@@ -757,44 +907,43 @@ export function createProviderFetch(ctx, deps = {}) {
     if (!countTokens && disabledProviders.has(provider)) return refuse(ids.requestId, disabledProviders.get(provider));
 
     const registration = providerFor(provider);
-    let token = null;
-    try {
-      token = registration ? await registration.auth.token() : null;
-    } catch (err) {
-      return refuse(ids.requestId, faultFailure(new SeamFault("auth_error", "sign-in could not be read", err)));
-    }
-    if (!token) return refuse(ids.requestId, { kind: "auth", message: providerInfo(provider).signedOut });
-    if (!entry) return refuse(ids.requestId, { kind: "terminal", message: `${ctx.model} is not a ${providerInfo(provider).name} model` });
-
-    const { request, report } = sanitizeInbound(body);
-    logReport(log, provider, report);
-    const tctx = {
-      model: entry.id,
-      entry,
-      effort: resolveEffort(body, entry),
-      cacheKey,
-      shape: body.stream ? "stream" : "fold",
-      token,
-      replay: (cacheKey !== null && replayModes.get(cacheKey)) || NO_REPLAY,
-      followUp: false,
-      report,
-    };
-
-    if (countTokens) {
-      let built;
-      try {
-        built = guard("translator_error", "translator failed to build the request", () => checkBuilt(registration.translator.buildRequest(request, tctx)));
-      } catch (err) {
-        return refuse(ids.requestId, faultFailure(err));
-      }
-      return jsonResponse(200, { input_tokens: estimateTokens(bodyText(built.body)) }, ids.requestId);
-    }
+    if (!registration) return refuse(ids.requestId, { kind: "auth", message: providerInfo(provider).signedOut });
+    if (countTokens) return countTokensAnswer(registration, body, entry, ids, signal);
 
     const link = linkAbort(signal);
     if (link.aborted) {
       link.detach();
       throw abortError();
     }
-    return serve(registration, request, tctx, ids, link);
+    return serve(registration, body, entry, ids, link, entered);
   };
+
+  // count_tokens: a local estimate of the translated request, for a signed-in provider. The token
+  // is asked for once (a failure is the answer, never a retry).
+  async function countTokensAnswer(registration, body, entry, ids, signal) {
+    const info = providerInfo(provider);
+    let token;
+    try {
+      token = await raceAbort(() => registration.auth.token(), signal);
+    } catch (err) {
+      if (signal?.aborted) throw abortError();
+      const failure = authFailureOf(err);
+      if (!failure) return refuse(ids.requestId, faultFailure(new SeamFault("auth_error", "sign-in could not be read", err)));
+      if (failure.kind !== "retryable") return refuse(ids.requestId, failure);
+      return refuse(ids.requestId, { kind: "terminal", code: failure.code, message: `${info.name} is unavailable right now: ${failure.message}` });
+    }
+    if (!token) return refuse(ids.requestId, { kind: "auth", message: info.signedOut });
+    if (!entry) return refuse(ids.requestId, { kind: "terminal", message: `${ctx.model} is not a ${info.name} model` });
+    const { request, report } = sanitizeInbound(body);
+    logReport(log, provider, report);
+    const tctx = translateContext(entry, body, token, report);
+    let built;
+    try {
+      built = guard("translator_error", "translator failed to build the request", () => checkBuilt(registration.translator.buildRequest(request, tctx)));
+    } catch (err) {
+      return refuse(ids.requestId, faultFailure(err));
+    }
+    logReport(log, provider, report);
+    return jsonResponse(200, { input_tokens: estimateTokens(bodyText(built.body)) }, ids.requestId);
+  }
 }

@@ -2,7 +2,9 @@
 // 127.0.0.1 with two faces, so no test ever talks to the real auth.openai.com or api.openai.com.
 //   <authBase> = <url>/auth   OpenID discovery, JWKS, authorize, token and revoke (SIWC); the
 //                             refresh accepts the current refresh token, rt-1 until it rotates
-//   <apiBase>  = <url>/v1     GET /models (MODELS_JSON unless setModels), POST /responses (recorded)
+//   <apiBase>  = <url>/v1     GET /models (MODELS_JSON unless setModels); POST /responses answers
+//                             the scripted replies in order (script()), else an "ok" cache hit
+//   <url>/control             echoes the header names a POST arrived with (controlHeaderNames)
 // The discovery issuer is authBase and every endpoint sits under it. ID tokens are RS256, signed
 // with a key made at start and published in the JWKS.
 //
@@ -11,6 +13,7 @@
 import crypto from "node:crypto";
 import http from "node:http";
 import { MODELS_JSON, SCOPE_LIST } from "./openai-env.js";
+import { oaCompleted, oaStream, oaText } from "./openai-stream.js";
 
 const DYNAMIC_CLIENT = "dynamic_agent_client";
 const RESOURCE = "https://api.openai.com/v1";
@@ -23,6 +26,20 @@ function signJwt(payload, privateKey) {
   const input = `${b64url({ alg: "RS256", kid: KID, typ: "JWT" })}.${b64url(payload)}`;
   return `${input}.${crypto.sign("sha256", Buffer.from(input), privateKey).toString("base64url")}`;
 }
+
+// Unscripted requests get a cache hit, so a cache-miss warning only ever comes from a scripted miss.
+const DEFAULT_REPLY = Object.freeze({ events: oaStream(oaText("ok"), oaCompleted({ input: 1000, cached: 900, output: 5 })) });
+
+function lastUserText(body) {
+  const input = Array.isArray(body?.input) ? body.input : [];
+  const last = input.findLast((item) => item?.role === "user");
+  if (!last) return "";
+  if (typeof last.content === "string") return last.content;
+  return (Array.isArray(last.content) ? last.content : []).filter((part) => part?.type === "input_text").map((part) => part.text).join("\n");
+}
+const fits = (entry, body) =>
+  (entry.match === undefined || lastUserText(body).includes(entry.match)) &&
+  (entry.model === undefined || String(body?.model ?? "").includes(entry.model));
 
 export async function startFakeOpenAI() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -37,13 +54,14 @@ export async function startFakeOpenAI() {
     scopes: [...SCOPE_LIST],
     nextClientId: "oaiapp_test0001",
     failExchange: null,
-    failRefresh: null,
+    failRefresh: [],         // queued: each refresh takes the next one
     refreshDelay: 0,         // before the refresh is handled (OpenAI has not rotated yet)
     refreshHold: 0,          // after OpenAI rotated, before the reply goes out
     failRevoke: null,
     discoveryDelay: 0,       // before the OpenID discovery answers
     overrides: {},
     models: MODELS_JSON,
+    replies: [],             // scripted /responses replies: { reply, match, model }
     codes: new Map(),        // code -> what the authorize request asked for
     access: "at-1",          // the pair seedOpenAI writes, so a seeded file refreshes
     refresh: "rt-1",
@@ -106,8 +124,8 @@ export async function startFakeOpenAI() {
     }
     if (form.grant_type === "refresh_token") {
       if (state.refreshDelay) await new Promise((r) => setTimeout(r, state.refreshDelay));
-      if (state.failRefresh !== null) {
-        const how = state.failRefresh; state.failRefresh = null;
+      if (state.failRefresh.length) {
+        const how = state.failRefresh.shift();
         if (how === "network") { req.socket.destroy(); return; }
         if (how === "hang") { record.dropped = false; req.socket.once("close", () => { record.dropped = true; }); return; }   // never answers, never rotates
         if (how === "not-json") { res.writeHead(200, { "content-type": "text/html" }); res.end("<html><body>fake: not json</body></html>"); return; }
@@ -121,6 +139,44 @@ export async function startFakeOpenAI() {
       return sendJson(res, 200, reply);
     }
     return sendJson(res, 400, { error: "unsupported_grant_type" });
+  }
+
+  // A /responses reply: { events } (SSE text, no Content-Type, as SIWC sends it), { raw: steps }
+  // (a string verbatim, { sleep: ms }, { drop: true } destroys the socket), or { status, json, headers? }.
+  function respond(req, res, record, reply) {
+    if (reply.events !== undefined) return stream(req, res, record, [reply.events], reply.headers ?? {});
+    if (reply.raw !== undefined) return stream(req, res, record, reply.raw, reply.headers ?? {});
+    res.writeHead(reply.status ?? 200, { "content-type": "application/json", ...(reply.headers ?? {}) });
+    res.end(JSON.stringify(reply.json ?? {}));
+  }
+
+  async function stream(req, res, record, steps, headers) {
+    res.writeHead(200, headers);
+    res.flushHeaders();
+    let timer = null, wake = null, gone = false, dropped = false, flushed = Promise.resolve();
+    res.on("close", () => {
+      if (res.writableEnded || dropped) return;
+      gone = true;
+      record.closed = true;
+      clearTimeout(timer);
+      wake?.();
+    });
+    for (const step of steps) {
+      if (gone) return;
+      if (step && typeof step === "object" && step.sleep !== undefined) {
+        await new Promise((resolve) => { wake = resolve; timer = setTimeout(resolve, step.sleep); });
+      } else if (step && typeof step === "object" && step.drop) {
+        // Let what was written reach the client first; a destroy discards unflushed writes.
+        dropped = true;
+        await flushed;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        req.socket.destroy();
+        return;
+      } else {
+        flushed = new Promise((resolve) => res.write(String(step), () => resolve()));
+      }
+    }
+    if (!gone) res.end();
   }
 
   function handle(req, res, buffer) {
@@ -152,11 +208,17 @@ export async function startFakeOpenAI() {
       if (!state.access || req.headers.authorization !== `Bearer ${state.access}`) return sendJson(res, 401, { error: { message: "fake: bad token", code: "invalid_api_key" } });
       return sendJson(res, 200, state.models);
     }
+    if (p === "/control" && req.method === "POST") return sendJson(res, 200, { headers: Object.keys(req.headers).map((h) => h.toLowerCase()).sort() });
     if (p === "/v1/responses" && req.method === "POST") {
       let body = null;
       try { body = JSON.parse(raw); } catch {}
-      state.logs.responses.push({ path: p, headers: { ...req.headers }, body });
-      return sendJson(res, 501, { error: { message: "fake: the responses face is not scripted", code: null } });
+      const record = { path: p, headers: { ...req.headers }, body, closed: false };
+      state.logs.responses.push(record);
+      const at = state.replies.findIndex((entry) => fits(entry, body));
+      let reply = at < 0 ? DEFAULT_REPLY : state.replies.splice(at, 1)[0].reply;
+      if (typeof reply === "function") reply = reply(record);
+      reply.before?.();
+      return respond(req, res, record, reply);
     }
     return sendJson(res, 404, { error: `fake openai: no ${req.method} ${p}` });
   }
@@ -184,10 +246,11 @@ export async function startFakeOpenAI() {
       grantScopes(list) { state.scopes = [...list]; },
       issueClientId(id) { state.nextClientId = id; },          // null: the callback carries no client_id
       failNextExchange(code) { state.failExchange = code; },
-      // the next refresh only: "network" (the socket dropped), "hang" (no answer ever; its log entry's
-      // `dropped` turns true when the client gives up), "not-json" (a 200 HTML page), an HTTP status,
-      // { status, json } (sent as given, nothing rotated), or an error code (a 400 with it)
-      failNextRefresh(how) { state.failRefresh = how; },
+      // one refresh, queued (each call adds one; the refreshes take them in order): "network" (the
+      // socket dropped), "hang" (no answer ever; its log entry's `dropped` turns true when the client
+      // gives up), "not-json" (a 200 HTML page), an HTTP status, { status, json } (sent as given,
+      // nothing rotated), or an error code (a 400 with it)
+      failNextRefresh(how) { state.failRefresh.push(how); },
       refreshDelayMs(ms) { state.refreshDelay = ms; },
       holdRefreshReplyMs(ms) { state.refreshHold = ms; },
       failNextRevoke(status) { state.failRevoke = status; },          // the next revocation answers this status
@@ -196,6 +259,17 @@ export async function startFakeOpenAI() {
       idTokenOverrides(claims) { state.overrides = { ...claims }; },        // { badSignature: true } signs with another key
     },
     setModels(json) { state.models = json; },
+    // A /responses reply for the next request that fits: `match` is a substring of the text of the
+    // last input item with role "user" (its input_text parts joined), `model` one of body.model. A
+    // reply may be a function (request) => reply, called when its request arrives; `before`, when
+    // given, is called then too (tests move their clock there).
+    script(reply, { match, model } = {}) { state.replies.push({ reply, match, model }); },
+    // The lower-cased names of the headers a POST of `headers` with a body arrives with: the list
+    // plus what the transport adds. Not recorded as a request.
+    async controlHeaderNames(headers) {
+      const res = await fetch(`${url}/control`, { method: "POST", headers, body: "{}" });
+      return (await res.json()).headers;
+    },
     // What a browser does with the authorize URL: follow the redirects to the loopback callback.
     async browse(start) {
       let at = start;
