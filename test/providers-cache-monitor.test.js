@@ -89,6 +89,15 @@ describe("the monitor", () => {
     m.record({ cacheKey: "k", body: B(["s", "t"]), usage: u(3500, 0) });          // miss 1 only
     expect(m.takeNotices()).toEqual([]);
   });
+  test("the view moves on at an exception: two misses extending it warn once", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    const high = { reasoning: { effort: "high", summary: "auto" } };
+    m.record({ cacheKey: "k", body: B(["a", "b"], high), usage: u(11000, 0) });   // exception
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"], high), usage: u(12000, 0) }); // extends it: miss 1
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"], high), usage: u(13000, 0) }); // miss 2
+    expect(m.takeNotices().length).toBe(1);
+  });
   test("a finish without usage is unmeasured: never a miss, never a reset", () => {
     const m = createCacheMonitor();
     m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
@@ -191,14 +200,16 @@ describe("the fetch", () => {
   };
   const use = (monitor) => registerProvider("openai", { translator: openaiTranslator, auth, monitor });
 
+  const ENV = ["MEOWCODE_OPENAI_API_BASE", "MEOWCODE_OPENAI_AUTH_BASE"];
+  const saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
+
   beforeAll(async () => {
     fake = await startFakeOpenAI();
     process.env.MEOWCODE_OPENAI_API_BASE = fake.apiBase;
     process.env.MEOWCODE_OPENAI_AUTH_BASE = fake.authBase;
   });
   afterAll(async () => {
-    delete process.env.MEOWCODE_OPENAI_API_BASE;
-    delete process.env.MEOWCODE_OPENAI_AUTH_BASE;
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     cacheMonitor.reset();
     await fake.close();
   });
