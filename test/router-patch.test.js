@@ -237,6 +237,8 @@ suite("patch 74: the request builder", () => {
     expect(etext.split("recordUsage(").length).toBe(2);
   });
 
+  // about thirty asserts on copies of the 12 MB engine: 4.4 to 8.5 s on a loaded machine, past the
+  // 5 s default; its time limit guards against a hang, not against slowness
   test("its assert passes on the built tree and catches the wiring going wrong", async () => {
     await patch.assert(routerTree());
     const engineBroken = {
@@ -333,7 +335,7 @@ suite("patch 74: the request builder", () => {
       }
       expect(err, what).toBeInstanceOf(AnchorMissing);
     }
-  });
+  }, 60000);
 
   test("apply rebuilds the built tree from one without the router, and changes nothing the second time", async () => {
     const tree = routerTree({ engine: unpatchEngine(engine()), loop: unpatchLoop(loop()), session: unpatchSession(session()), spinner: unpatchSpinner(spinner()), renderer: unpatchRenderer(renderer()) });
