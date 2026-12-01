@@ -103,7 +103,9 @@ afterAll(async () => {
 });
 
 suite("patch 75: provider routing", () => {
-  test("provider routing round-trips on the built tree", () => roundTrip(patch, { src: SRC, files: ROUTING_FILES, patchId: "provider-routing" }));
+  // three parses of the 12 MB engine: past the 5 s default under the verify stage's parallel
+  // workers; its time limit guards against a hang, not against slowness
+  test("provider routing round-trips on the built tree", () => roundTrip(patch, { src: SRC, files: ROUTING_FILES, patchId: "provider-routing" }), 60000);
 
   test("the assert counts getModelProvider( call sites", async () => {
     const t = treeFrom(SRC, ROUTING_FILES);
