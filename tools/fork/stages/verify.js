@@ -102,13 +102,17 @@ const unsetMarkers = () => Object.keys(process.env).filter((k) => TERMINAL_MARKE
 // tools, the home it prints paths under, the user session systemd-run --user talks to and the
 // store override, plus what verify sets. Nothing of a session the build was started from:
 // CLAUDECODE, CLAUDE_CODE_* (its messaging socket, session id, entrypoint), its real
-// CLAUDE_CONFIG_DIR, ANTHROPIC_* or a terminal's markers would change what the tests see, and a
-// test that falls back to the config dir would read and write the owner's.
+// CLAUDE_CONFIG_DIR, ANTHROPIC_* or a terminal's markers would change what the tests see. HOME
+// stays real, so a config-dir fallback (`~/.claude`, the owner's real config) would be read and
+// written by a test that does not set its own: the suite gets a CLAUDE_CONFIG_DIR of its own, a
+// fresh directory under the system's temp directory that the caller removes afterwards (it is
+// env.CLAUDE_CONFIG_DIR), unless `set` names one.
 const SUITE_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z]+|TZ|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|MEOWCODE_FORK_STORE)$/;
 export function suiteEnv(base, set) {
   const env = {};
   for (const [k, v] of Object.entries(base)) if (SUITE_KEEP.test(k) && typeof v === "string") env[k] = v;
-  return { ...env, ...set };
+  const config = set?.CLAUDE_CONFIG_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-verify-config-"));
+  return { ...env, CLAUDE_CONFIG_DIR: config, ...set };
 }
 
 // a bytecode build starts in ~50 ms and one parsed from source in ~900 ms; well clear of both
@@ -182,12 +186,17 @@ export function verify(bin, { version, buildId, tree }) {
     check("cat", () => (cells ? catOnScreen(cells) : [false, "no screen"]));
     check("tests", () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-verify-"));
+      let config;
       try {
         const [cmd, args] = testCommand();
         const env = suiteEnv(process.env, { NODE_PATH, TMPDIR: tmp, MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() });
+        config = env.CLAUDE_CONFIG_DIR;
         const r = sh("env", ["-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), cmd, ...args], { allowFail: true, cwd: REPO, timeout: 5 * 60_000 });
         return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
-      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        if (config) fs.rmSync(config, { recursive: true, force: true });
+      }
     });
   } finally { fs.rmSync(empty, { recursive: true, force: true }); }
   return results;

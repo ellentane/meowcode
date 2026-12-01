@@ -67,10 +67,27 @@ test("the suite's environment keeps what it needs and none of the session it ran
     MEOWCODE_FAKE_PROVIDER: "http://x", API_TIMEOUT_MS: "5", KITTY_WINDOW_ID: "3", TERM_PROGRAM: "kitty", MEOWCODE_FORK_STORE: "/s",
   };
   const env = suiteEnv(session, { TMPDIR: "/tmp/v", MEOWCODE_SRC: "/t", MEOWCODE_BIN: "/b" });
-  expect(env).toEqual({
-    PATH: "/usr/bin", HOME: "/home/u", USER: "u", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
-    MEOWCODE_FORK_STORE: "/s", TMPDIR: "/tmp/v", MEOWCODE_SRC: "/t", MEOWCODE_BIN: "/b",
-  });
+  try {
+    // a config dir of its own, fresh under the OS temp dir and nowhere under HOME (the real one
+    // is ~/.claude, which every config-dir fallback in a test would otherwise resolve to)
+    const config = env.CLAUDE_CONFIG_DIR;
+    expect(config).not.toBe(session.CLAUDE_CONFIG_DIR);
+    expect(path.dirname(config)).toBe(os.tmpdir());
+    expect(path.relative(session.HOME, config).startsWith("..")).toBe(true);
+    expect(path.relative(os.homedir(), config).startsWith("..")).toBe(true);
+    expect(fs.readdirSync(config)).toEqual([]);
+    const another = suiteEnv(session, {}).CLAUDE_CONFIG_DIR; // a fresh one for each run
+    fs.rmSync(another, { recursive: true, force: true });
+    expect(another).not.toBe(config);
+    expect({ ...env, CLAUDE_CONFIG_DIR: undefined }).toEqual({
+      PATH: "/usr/bin", HOME: "/home/u", USER: "u", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      MEOWCODE_FORK_STORE: "/s", TMPDIR: "/tmp/v", MEOWCODE_SRC: "/t", MEOWCODE_BIN: "/b", CLAUDE_CONFIG_DIR: undefined,
+    });
+  } finally {
+    fs.rmSync(env.CLAUDE_CONFIG_DIR, { recursive: true, force: true });
+  }
+  // a config dir the caller names is used as given and nothing is made
+  expect(suiteEnv(session, { CLAUDE_CONFIG_DIR: "/c" }).CLAUDE_CONFIG_DIR).toBe("/c");
 });
 
 test("a process watching its parent exits when the parent is killed alone", async () => {
