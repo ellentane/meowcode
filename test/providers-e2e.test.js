@@ -139,7 +139,9 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     expect(msgs).toContain("turn one");
     expect(msgs).toContain("first");
     expect(msgs).toContain("turn two");
-    expect(transcriptAssistantIds(home, r1.result.session_id).every((id) => id.startsWith("msg-fk-"))).toBe(true);
+    const ids = transcriptAssistantIds(home, r1.result.session_id);
+    expect(ids.length).toBeGreaterThanOrEqual(2); // one assistant line per turn at least
+    expect(ids.every((id) => id.startsWith("msg-fk-"))).toBe(true);
   }, 90000);
 
   test.skipIf(!BIN)("prompt is too long triggers compaction and the turn continues", async () => {
@@ -154,12 +156,15 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     fake.script("fake", { events: [...text("after compaction"), finish({ kind: "end_turn" })] });
     const r = await runMeowcode({ args: ["-p", "go on", "--model", "fake-sol", "--resume", r0.result.session_id], env: ENV, ...home });
     expect(r.result?.result, r.stderr).toBe("after compaction");
-    expect(fake.requests("fake").some((q) => /summar/i.test(JSON.stringify(q.body.messages)))).toBe(true);
     expect(JSON.parse(fs.readFileSync(path.join(home.configDir, "providers/windows.json"), "utf8"))).toEqual({ "fake-sol": 150000 });
-    const qs = fake.requests("fake"), isSummary = (q) => /summar/i.test(JSON.stringify(q.body.messages));
-    expect(appendOnlyBreaks(qs).every((i) => isSummary(qs[i]) || isSummary(qs[i - 1]))).toBe(true); // breaks only at compaction
-    expect(qs.at(-1).headers["session-id"]).toBe(r.result.session_id);
-    // the compaction fork's session-id is recorded by the fake, not asserted: spec section 6 (a) leaves forks with their own id to 1b
+    // The exact chain. Not /summar/i over the history: every request's first message lists skills
+    // whose descriptions say "summarize", so such a predicate holds for a break anywhere.
+    const qs = fake.requests("fake");
+    expect(qs.length).toBe(4); // turn one, the overflow, the compaction request, the continued turn
+    expect(appendOnlyBreaks(qs)).toEqual([2, 3]); // only the compaction request and the turn after it
+    expect(JSON.stringify(qs[2].body.messages.at(-1))).toContain("<summary> block"); // index 2 is the compact prompt
+    expect(new Set(qs.map((q) => JSON.stringify(fakeView(q).head))).size).toBe(1); // system, tools, effort and model kept
+    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(4).fill(r.result.session_id)); // compaction keys on the session (spec 6 (a))
   }, 90000);
 
   test.skipIf(!BIN)("a drop inside the first open block: upstream re-sends without streaming, served folded", async () => {
@@ -175,6 +180,7 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     fake.script("fake", { events: [...text("partial"), { drop: true }] });
     fake.script("fake", { events: [...text(" whole"), finish({ kind: "end_turn" })] });
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: ENV, ...home });
+    expect(fake.requests("fake").length).toBe(2); // one nudge, no more
     const [q1, q2] = fake.requests("fake");
     expect([q1.body.shape, q2.body.shape]).toEqual(["stream", "stream"]);
     const tail = q2.body.messages.slice(-2);
@@ -199,7 +205,8 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     expect(r1.result, r1.stderr).toMatchObject({ is_error: false });
     if (!fake.requests("anthropic").some((q) => (q.body.tools ?? []).some((t) => t.defer_loading))) throw new Error("tool search did not engage in this env");
     fake.script("fake", { events: [...text("fake done"), finish({ kind: "end_turn" })] });
-    await runMeowcode({ args: ["-p", "go on", "--model", "fake-sol", "--resume", r1.result.session_id], env: ENV, ...home });
+    const r2 = await runMeowcode({ args: ["-p", "go on", "--model", "fake-sol", "--resume", r1.result.session_id], env: ENV, ...home });
+    expect(r2.result, r2.stderr).toMatchObject({ is_error: false, result: "fake done" });
     const q = JSON.stringify(fake.requests("fake").at(-1).body);
     expect(q).not.toContain("tool_reference");
     expect(q).not.toContain("defer_loading");
@@ -207,7 +214,9 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     const before = fake.requests("anthropic").length;
     const r3 = await runMeowcode({ args: ["-p", "back", "--model", "claude-opus-5-5", "--resume", r1.result.session_id], env: ENV, ...home });
     expect(r3.result?.is_error, r3.stderr).toBe(false);
-    const billing = JSON.stringify(fake.requests("anthropic").slice(before).map((x) => x.body.system));
+    const back = fake.requests("anthropic").slice(before);
+    expect(back.some((x) => /opus/.test(x.body.model ?? ""))).toBe(true); // the Claude turn reached the anthropic face
+    const billing = JSON.stringify(back.map((x) => x.body.system));
     expect(billing).not.toMatch(/req-fk-|msg-fk-/);
   }, 120000);
 
