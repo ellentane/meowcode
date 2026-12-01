@@ -1,0 +1,39 @@
+{
+  "model": "fake-sol",
+  "modelContextWindow": 200000,
+  "modelContextWindowWithoutContext1m": 200000,
+  "maxOutputTokens": 32000,
+  "canonical": "fake-sol",
+  "settingsKey": "fake-sol",
+  "longContextWindowWithoutOptIn": 0,
+  "optsInTo1m": false,
+  "apiContextWindowWithoutOptIn": 200000,
+  "recognized": true,
+  "bytesPerToken": 4,
+  "clientDataAutoCompactWindow": {
+    "window": null,
+    "replacesDefault": false
+  },
+  "clientData": null,
+  "thinking": {
+    "supported": true,
+    "alwaysOn": false,
+    "rejectsDisabled": false,
+    "capsEffortWhenDisabled": false
+  },
+  "acceptsTemperature": false,
+  "acceptsForcedToolChoice": true,
+  "acceptsStructuredOutputs": true,
+  "identity": {
+    "modelId": "fake-sol",
+    "marketingName": "Fake Sol",
+    "knowledgeCutoff": "January 2026"
+  },
+  "capabilities": {
+    "acceptsMidConversationSystemMessages": false,
+    "acceptsToolAdditions": false,
+    "getsToolLoadedText": false,
+    "acceptsPerTurnEffort": false,
+    "supportsEffort": true
+  }
+}
