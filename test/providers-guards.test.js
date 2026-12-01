@@ -89,9 +89,18 @@ suite("provider guards (patch 79)", () => {
   });
 
   test("API resumption is off for a registry id", async () => {
-    const canUse = await linked("request.messages.findLast(({");
-    expect(canUse({ model: "fake-sol", betas: ["x"], messages: [{ role: "user" }] }, "repl_main_thread")).toBe(false);
-    expect(canUse({ model: "fake-sol", betas: ["x"], messages: [{ role: "user" }] }, "repl_main_thread")).toBe(false);
+    // a request upstream would resume: its gate open, the resumption beta on, a user turn last
+    const fn = read(ENGINE).slice(read(ENGINE).indexOf("function canUseApiResumption("));
+    const [, gate, beta] = /return ([\w$]+)\(\) && request\.betas\?\.includes\(([\w$]+)\.header\) === true/.exec(fn);
+    const stands = { [gate]: () => true, [beta]: { header: "resumption-beta" } };
+    const canUse = await linked("request.messages.findLast(({", stands);
+    const plain = await linked("request.messages.findLast(({", { ...stands, foreignProviderOf: () => null }); // the guard made inert
+    const request = (model) => ({ model, betas: ["resumption-beta"], messages: [{ role: "user" }] });
+    expect(plain(request("fake-sol"), "repl_main_thread")).toBe(true); // without the guard it would resume
+    expect(canUse(request("fake-sol"), "repl_main_thread")).toBe(false);
+    // the Claude control: the guard leaves upstream's answer, here a yes
+    expect(canUse(request("claude-opus-5-5"), "repl_main_thread")).toBe(true);
+    expect(canUse(request("claude-opus-5-5"), "repl_main_thread")).toBe(plain(request("claude-opus-5-5"), "repl_main_thread"));
     expect(read(ENGINE)).toMatch(/function canUseApiResumption\(request, querySource\) \{\n\s+if \(foreignProviderOf\(request\.model\)\) return false; \/\/ meowcode: provider-guards api-resumption\n/);
   }, 120000);
 
