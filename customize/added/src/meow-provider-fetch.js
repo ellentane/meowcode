@@ -540,7 +540,8 @@ export function createProviderFetch(ctx, deps = {}) {
         return { failure: guard("translator_error", "translator failed to read an error reply", classify), estimate };
       }
       try {
-        return { response, decoder: guard("translator_error", "translator failed to start a decoder", () => translator.decoder(tctx)), estimate };
+        const decoder = guard("translator_error", "translator failed to start a decoder", () => translator.decoder(tctx));
+        return { response, decoder, estimate, body: built.body, followUp: tctx.followUp === true };
       } catch (err) {
         response.body?.cancel().catch(() => {});
         throw err;
@@ -549,6 +550,17 @@ export function createProviderFetch(ctx, deps = {}) {
       if (err instanceof SeamFault) return { failure: faultFailure(err), estimate };
       throw err;
     }
+  }
+
+  // The cache monitor's record of a finished provider request, made before onOutcome writes the
+  // reply's message_delta and message_stop, so a warning it queues is there by the time the query
+  // loop takes its rows. A follow-up is not recorded: its body ends in wire-only items. Nothing
+  // the monitor does can break the request.
+  function recordFinish(registration, opened, outcome) {
+    if (!registration.monitor || opened.followUp) return;
+    try {
+      registration.monitor.record({ cacheKey, streamKey, body: opened.body, usage: outcome.usage });
+    } catch {}
   }
 
   // One request in flight. A fold past its deadline (counted from `entered`, the fetch's entry)
@@ -807,6 +819,7 @@ export function createProviderFetch(ctx, deps = {}) {
           if (err instanceof SeamFault) return faultEnd(err);
           outcome = { type: "ended" };
         }
+        if (outcome.type === "finish") recordFinish(registration, opened, outcome);
         const end = await onOutcome(outcome, cp);
         if (end) return end;
         const next = await openNext();

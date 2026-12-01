@@ -1,0 +1,139 @@
+// The GPT prompt cache monitor (spec section 6 (b), (c)). The provider fetch records every
+// finished provider request (a skipped stop's wire-only follow-up excepted) with its translated
+// body and its usage. Requests are grouped into streams by the agent's own id (streamKey, else
+// cacheKey): within a stream each request should extend the one before, so most of its input
+// should be read from the cache. A counted request misses when it read less than half of the
+// previous request's input from the cache; two counted misses in a row on one stream queue one
+// warning row, once per process. Requests the cache cannot be expected to serve (a model or effort
+// change, a tool connecting or dropping, compaction, a rewind) are exceptions: they never count
+// and reset the streak. The rows are display-only: the query loop takes them through
+// takeRouterRows() (meow-router-rows.js) and never adds them to a step's results. ASCII only.
+import { randomUUID } from "node:crypto";
+
+export const MISS_WARNING = "GPT prompt cache missed twice in a row; this session is using more of your ChatGPT plan than it should.";
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const tokens = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+
+// Every tool's label, namespaces walked into: a function by its name, anything else (a namespace,
+// a built-in tool) by its type and name, so a namespace appearing or going away also changes the
+// set.
+function toolLabels(tools, out = []) {
+  if (!Array.isArray(tools)) return out;
+  for (const tool of tools) {
+    if (!isObject(tool)) continue;
+    const name = typeof tool.name === "string" ? tool.name : "";
+    out.push(tool.type === "function" ? name : `${String(tool.type ?? "")}:${name}`);
+    if (Array.isArray(tool.tools)) toolLabels(tool.tools, out);
+  }
+  return out;
+}
+
+// What the monitor compares of one translated request body, or null for a body it cannot read.
+export function requestView(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!isObject(parsed)) return null;
+  const input = Array.isArray(parsed.input) ? parsed.input : [];
+  return {
+    model: parsed.model ?? null,
+    effort: isObject(parsed.reasoning) ? parsed.reasoning.effort ?? null : null,
+    tools: JSON.stringify(parsed.tools ?? null),
+    toolNames: toolLabels(parsed.tools).sort(),
+    instructions: typeof parsed.instructions === "string" ? parsed.instructions : JSON.stringify(parsed.instructions ?? null),
+    items: input.map((item) => JSON.stringify(item)),
+  };
+}
+
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// How `cur` relates to the stream's previous request `prev`.
+export function classifyRequest(prev, cur) {
+  if (!prev) return "first";
+  if (prev.model !== cur.model || prev.effort !== cur.effort || !sameList(prev.toolNames, cur.toolNames)) return "exception";
+  // The same tools in other bytes (reordered, a changed description or schema) is a bug the
+  // cache pays for on every request, so it counts whatever the items do.
+  if (prev.tools !== cur.tools) return "rewrite";
+  const extendsPrev = cur.items.length >= prev.items.length && prev.items.every((item, i) => item === cur.items[i]);
+  if (extendsPrev) return prev.instructions === cur.instructions ? "extends" : "rewrite";
+  // Compaction, a rewind or the replay recovery dropping items: the history got no longer, or
+  // starts anew.
+  if (cur.items.length <= prev.items.length || cur.items[0] !== prev.items[0]) return "exception";
+  return "rewrite";
+}
+
+function noticeRow() {
+  return {
+    type: "system",
+    subtype: "informational",
+    level: "warning",
+    content: MISS_WARNING,
+    isMeta: false,
+    timestamp: new Date().toISOString(),
+    uuid: randomUUID(),
+  };
+}
+
+export function createCacheMonitor() {
+  let streams; // streamKey -> { view, input, streak }
+  let notices;
+  let warned;
+  let requests;
+  let inputTokens;
+  let cachedTokens;
+
+  function reset() {
+    streams = new Map();
+    notices = [];
+    warned = false;
+    requests = 0;
+    inputTokens = 0;
+    cachedTokens = 0;
+  }
+  reset();
+
+  return {
+    // One finished provider request. A body that cannot be read is skipped.
+    record({ cacheKey, streamKey, body, usage } = {}) {
+      const view = requestView(body);
+      if (!view) return;
+      const key = streamKey ?? cacheKey ?? null;
+      const prev = streams.get(key) ?? null;
+      const cached = tokens(usage?.cache_read_input_tokens);
+      const input = tokens(usage?.input_tokens) + cached;
+      const kind = classifyRequest(prev?.view ?? null, view);
+      requests += 1;
+      if (prev) {
+        inputTokens += input;
+        cachedTokens += cached;
+      }
+      let streak = 0;
+      if (kind === "extends" || kind === "rewrite") streak = cached < prev.input / 2 ? prev.streak + 1 : 0;
+      streams.set(key, { view, input, streak });
+      if (streak >= 2 && !warned) {
+        warned = true;
+        notices.push(noticeRow());
+      }
+    },
+    summary() {
+      return { requests, keys: streams.size, inputTokens, cachedTokens, hitRate: inputTokens > 0 ? cachedTokens / inputTokens : null };
+    },
+    // The queued warning rows, handed over once.
+    takeNotices() {
+      const out = notices;
+      notices = [];
+      return out;
+    },
+    reset,
+  };
+}
+
+// The process's monitor, registered with the openai provider (meow-provider-client.js).
+export const cacheMonitor = createCacheMonitor();
+
+export const takeProviderNotices = () => cacheMonitor.takeNotices();
+export const cacheSummary = () => cacheMonitor.summary();

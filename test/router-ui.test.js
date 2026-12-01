@@ -101,7 +101,11 @@ suite("meow-router-ui.js", () => {
   test("a change adds one display-only row unless rows are off", async () => {
     // the rows come from a module without React or ink (the query loop loads it in headless runs)
     const rowsText = fs.readFileSync(`${SRC}/meow-router-rows.js`, "utf8");
-    expect([...rowsText.matchAll(/^import [^\n]* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["node:crypto", "./meow-router-session.js"]);
+    // (providers-cache-monitor.test.js pins the exact list, with the module whose notices join the rows)
+    const rowsImports = [...rowsText.matchAll(/^import [^\n]* from "([^"]+)";$/gm)].map((m) => m[1]);
+    expect(rowsImports).toContain("./meow-router-session.js");
+    expect(rowsImports.filter((s) => s !== "node:crypto" && !/^\.\/meow-[a-z-]+\.js$/.test(s))).toEqual([]);
+    expect(rowsImports).not.toContain("./meow-router-ui.js");
     expect(/[^\x00-\x7f]/.test(rowsText)).toBe(false);
     expect(routerChangeRow).toBe((await import(`${SRC}/meow-router-rows.js`)).routerChangeRow);
     const row = routerChangeRow("medium", "read", "reading test output");

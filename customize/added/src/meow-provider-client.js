@@ -13,6 +13,7 @@
 // and, once upstream has decided the session is interactive (patch 82 calls
 // startUpDecided), lists the account's models when the cached list is stale and the stored
 // token is still good.
+import { cacheMonitor } from "./meow-cache-monitor.js";
 import { registryEntry, reloadForeignList, setForeignSettingsReader } from "./meow-models.js";
 import { REFRESH_AHEAD_S, activeRecord, createOpenAIAuth, isSignedIn, readStore, upgradeStoreFile } from "./meow-openai-auth.js";
 import { MODEL_LIST_MAX_AGE_S, fetchModelList, readModelCache, writeModelCache } from "./meow-openai-models.js";
@@ -53,7 +54,7 @@ export const openaiAuth = createOpenAIAuth({
 });
 
 if (fakeBaseUrl()) registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth });
-registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth });
+registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth, monitor: cacheMonitor });
 setForeignSettingsReader(() => readSubagentSettings());
 
 // As upstream reads it: API_TIMEOUT_MS when a positive integer, else ten minutes.

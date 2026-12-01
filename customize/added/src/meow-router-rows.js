@@ -5,6 +5,7 @@
 // or ink, so the query loop, which headless and SDK runs load too, doesn't pull in the renderer.
 // Non-ASCII text is written with \u escapes, as the patched modules need.
 import { randomUUID } from "node:crypto";
+import { takeProviderNotices } from "./meow-cache-monitor.js";
 import { takeRouterChanges } from "./meow-router-session.js";
 
 const ARROW = "\u2192";
@@ -29,11 +30,18 @@ export function routerChangeRow(level, kind, reason) {
 }
 
 // The rows for the changes the router applied since the last call (none unless the mode is on and
-// routerRows is on), for the query loop to yield. Never throws.
+// routerRows is on), then the provider notices queued since then (the GPT cache monitor's
+// warning, meow-cache-monitor.js), for the query loop to yield. Never throws.
 export function takeRouterRows() {
+  let rows;
   try {
-    return takeRouterChanges().map((c) => routerChangeRow(c.level, c.kind, c.reason));
+    rows = takeRouterChanges().map((c) => routerChangeRow(c.level, c.kind, c.reason));
   } catch {
-    return [];
+    rows = [];
+  }
+  try {
+    return [...rows, ...takeProviderNotices()];
+  } catch {
+    return rows;
   }
 }

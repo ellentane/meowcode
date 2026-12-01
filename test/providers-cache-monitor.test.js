@@ -1,0 +1,244 @@
+import "./support/openai-env.js";
+// The GPT prompt cache monitor (meow-cache-monitor.js, spec section 6 (b), (c)): how a request
+// relates to its stream's previous one, the two-misses-in-a-row warning (once per process), the
+// summary, the provider fetch's record of every finished request (a skipped stop's follow-up
+// excepted) and the loop's rows. The fetch cases run against the local fake OpenAI
+// (test/support/fake-openai.js) with Task 7's set-up; nothing reaches the real OpenAI or the real
+// config directory.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { cleanProviders, configDir, dirLock, seedOpenAI } from "./support/openai-env.js";
+import { startFakeOpenAI } from "./support/fake-openai.js";
+import { oaCompleted, oaIncomplete, oaStream, oaText } from "./support/openai-stream.js";
+import { MSG_URL, post, sseEvents, user } from "./support/fake-provider.js";
+import { _resetRegistry } from "../customize/added/src/meow-models.js";
+import { createOpenAIAuth } from "../customize/added/src/meow-openai-auth.js";
+import { openaiTranslator } from "../customize/added/src/meow-openai-wire.js";
+import { _resetProviderState, createProviderFetch, registerProvider } from "../customize/added/src/meow-provider-fetch.js";
+import {
+  MISS_WARNING, cacheMonitor, cacheSummary, classifyRequest, createCacheMonitor, requestView, takeProviderNotices,
+} from "../customize/added/src/meow-cache-monitor.js";
+
+const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : null;
+
+const B = (items, over = {}) => JSON.stringify({ model: "gpt-6.2-sol", instructions: "I", input: items, tools: [{ type: "namespace" }], reasoning: { effort: "medium", summary: "auto" }, ...over });
+const u = (input, cached) => ({ input_tokens: input - cached, cache_read_input_tokens: cached, output_tokens: 1, cache_creation_input_tokens: 0 });
+const v = (items, over) => requestView(B(items, over));
+
+describe("the monitor", () => {
+  test("requestView", () => {
+    const T = [{ type: "namespace", name: "meowcode", tools: [{ type: "function", name: "Read" }, { type: "function", name: "Bash" }] }, { type: "function", name: "Agent" }];
+    expect(requestView(B(["a", { role: "user" }], { tools: T }))).toEqual({
+      model: "gpt-6.2-sol", effort: "medium", tools: JSON.stringify(T), toolNames: ["Agent", "Bash", "Read", "namespace:meowcode"].sort(),
+      instructions: "I", items: [JSON.stringify("a"), JSON.stringify({ role: "user" })],
+    });
+    for (const bad of ["not json", "", "[1]", "null", undefined, null, 42]) expect(requestView(bad)).toBeNull();
+  });
+  test("classifyRequest", () => {
+    expect(classifyRequest(null, v(["a"]))).toBe("first");
+    expect(classifyRequest(v(["a"]), v(["a", "b"]))).toBe("extends");
+    expect(classifyRequest(v(["a"]), v(["a", "b"], { instructions: "J" }))).toBe("rewrite");
+    expect(classifyRequest(v(["a"]), v(["a", "b"], { reasoning: { effort: "high", summary: "auto" } }))).toBe("exception");
+    expect(classifyRequest(v(["a"]), v(["a"], { model: "gpt-6-luna" }))).toBe("exception");
+    expect(classifyRequest(v(["a"]), v(["a"], { tools: [] }))).toBe("exception");                       // a tool dropped
+    const T = (...names) => [{ type: "namespace", name: "meowcode", tools: names.map((name) => ({ type: "function", name })) }];
+    expect(classifyRequest(v(["a"], { tools: T("Read", "Bash") }), v(["a", "b"], { tools: T("Bash", "Read") }))).toBe("rewrite");   // reordered: counted
+    expect(classifyRequest(v(["a"], { tools: T("Read") }), v(["a", "b"], { tools: T("Read", "mcp__x__y") }))).toBe("exception");   // an MCP tool connected
+    expect(classifyRequest(v(["a", "b", "c"]), v(["s", "x"]))).toBe("exception");                // compaction
+    expect(classifyRequest(v(["a", "b", "c"]), v(["a", "x"]))).toBe("exception");                // /rewind
+    expect(classifyRequest(v(["a", "b"]), v(["a", "B", "c"]))).toBe("rewrite");                  // a rewritten earlier item
+  });
+  test("two misses in a row warn once per process; one miss never does", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: u(11000, 100) });       // miss 1
+    expect(m.takeNotices()).toEqual([]);
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"]), usage: u(12000, 10000) }); // hit: streak resets
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"]), usage: u(13000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e"]), usage: u(14000, 0) });
+    const [row, ...rest] = m.takeNotices();
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ type: "system", subtype: "informational", level: "warning", isMeta: false, content: "GPT prompt cache missed twice in a row; this session is using more of your ChatGPT plan than it should." });
+    expect(row.content).toBe(MISS_WARNING);
+    expect(Object.keys(row).sort()).toEqual(["content", "isMeta", "level", "subtype", "timestamp", "type", "uuid"]);
+    expect(new Date(row.timestamp).toISOString()).toBe(row.timestamp);
+    expect(row.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e", "f"]), usage: u(15000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e", "f", "g"]), usage: u(16000, 0) });
+    expect(m.takeNotices()).toEqual([]);
+  });
+  test("a miss is less than half the previous input read from the cache", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: u(11000, 5000) });      // exactly half: a hit
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"]), usage: u(12000, 5499) }); // under 11000 / 2: miss 1
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"]), usage: u(13000, 6000) }); // exactly 12000 / 2: a hit
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e"]), usage: u(14000, 6499) }); // under 13000 / 2: miss 1
+    expect(m.takeNotices()).toEqual([]);
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d", "e"], { instructions: "J" }), usage: u(14000, 0) }); // a rewrite counts: miss 2
+    expect(m.takeNotices().length).toBe(1);
+  });
+  test("an exception never counts, and the request after it neither", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"], { reasoning: { effort: "high", summary: "auto" } }), usage: u(11000, 0) });
+    m.record({ cacheKey: "k", body: B(["s"]), usage: u(3000, 0) });               // compaction
+    m.record({ cacheKey: "k", body: B(["s", "t"]), usage: u(3500, 0) });          // miss 1 only
+    expect(m.takeNotices()).toEqual([]);
+  });
+  test("an exception resets a streak of one", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: u(11000, 0) });         // miss 1
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"], { model: "gpt-6-luna" }), usage: u(12000, 0) });
+    m.record({ cacheKey: "k", body: B(["a", "b", "c", "d"], { model: "gpt-6-luna" }), usage: u(13000, 0) }); // miss 1 again
+    expect(m.takeNotices()).toEqual([]);
+  });
+  test("per stream, interleaved", () => {
+    const m = createCacheMonitor();
+    for (const k of ["main", "sub1", "sub2"]) m.record({ cacheKey: k, streamKey: k, body: B([k]), usage: u(10000, 0) });
+    m.record({ cacheKey: "sub1", streamKey: "sub1", body: B(["sub1", "x"]), usage: u(11000, 0) });
+    m.record({ cacheKey: "main", streamKey: "main", body: B(["main", "x"]), usage: u(11000, 10000) });
+    m.record({ cacheKey: "sub2", streamKey: "sub2", body: B(["sub2", "x"]), usage: u(11000, 0) });
+    expect(m.takeNotices()).toEqual([]);                                         // one miss on each of two streams
+    m.record({ cacheKey: "sub1", streamKey: "sub1", body: B(["sub1", "x", "y"]), usage: u(12000, 0) });
+    expect(m.takeNotices().length).toBe(1);
+  });
+  test("a fork sharing its parent's cache key is its own stream", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "s", streamKey: "s", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "s", streamKey: "fork", body: B(["a", "f"]), usage: u(10500, 10000) });          // the fork's first: not counted
+    m.record({ cacheKey: "s", streamKey: "s", body: B(["a", "b"]), usage: u(11000, 10000) });
+    m.record({ cacheKey: "s", streamKey: "fork", body: B(["a", "f", "g"]), usage: u(11000, 10400) });
+    expect(m.takeNotices()).toEqual([]); expect(m.summary().keys).toBe(2);
+  });
+  test("the hit rate leaves out each key's first request", () => {
+    const m = createCacheMonitor();
+    m.record({ cacheKey: "a", body: B(["a"]), usage: u(10000, 0) });
+    m.record({ cacheKey: "a", body: B(["a", "b"]), usage: u(11000, 10000) });
+    m.record({ cacheKey: "b", body: B(["z"]), usage: u(5000, 0) });
+    expect(m.summary()).toEqual({ requests: 3, keys: 2, inputTokens: 11000, cachedTokens: 10000, hitRate: 10000 / 11000 });
+    expect(createCacheMonitor().summary()).toEqual({ requests: 0, keys: 0, inputTokens: 0, cachedTokens: 0, hitRate: null });
+    m.reset();
+    expect(m.summary()).toEqual({ requests: 0, keys: 0, inputTokens: 0, cachedTokens: 0, hitRate: null });
+  });
+  test("an unreadable body is skipped; missing usage fields count as 0", () => {
+    const m = createCacheMonitor();
+    for (const body of ["not json", undefined, "[]"]) expect(() => m.record({ cacheKey: "k", body, usage: u(10000, 0) })).not.toThrow();
+    expect(() => m.record()).not.toThrow();
+    expect(m.summary().requests).toBe(0);
+    m.record({ cacheKey: "k", body: B(["a"]), usage: undefined });
+    m.record({ cacheKey: "k", body: B(["a", "b"]), usage: { input_tokens: 4000 } });
+    m.record({ cacheKey: "k", body: B(["a", "b", "c"]), usage: { cache_read_input_tokens: 3000, input_tokens: "x" } });
+    expect(m.summary()).toEqual({ requests: 3, keys: 1, inputTokens: 7000, cachedTokens: 3000, hitRate: 3000 / 7000 });
+  });
+  test("takeProviderNotices and cacheSummary are the process monitor's", () => {
+    cacheMonitor.reset();
+    for (const [items, c] of [[["a"], 0], [["a", "b"], 0], [["a", "b", "c"], 0]]) cacheMonitor.record({ cacheKey: "k", body: B(items), usage: u(10000, c) });
+    expect(cacheSummary()).toMatchObject({ requests: 3, keys: 1 });
+    expect(takeProviderNotices().map((r) => r.content)).toEqual([MISS_WARNING]); expect(takeProviderNotices()).toEqual([]);
+    cacheMonitor.reset();
+  });
+});
+
+describe("the fetch", () => {
+  let fake, auth, f;
+  const send = (body = {}, init = {}) => f(MSG_URL, { ...post({ model: "gpt-6.2-sol", stream: true, messages: [user("hi")], ...body }), ...init });
+  const turn = (n) => {
+    const messages = [user("hi")];
+    for (let i = 0; i < n; i++) messages.push({ role: "assistant", content: [{ type: "text", text: `a${i}` }] }, user(`more ${i}`));
+    return { messages };
+  };
+  const use = (monitor) => registerProvider("openai", { translator: openaiTranslator, auth, monitor });
+
+  beforeAll(async () => {
+    fake = await startFakeOpenAI();
+    process.env.MEOWCODE_OPENAI_API_BASE = fake.apiBase;
+    process.env.MEOWCODE_OPENAI_AUTH_BASE = fake.authBase;
+  });
+  afterAll(async () => {
+    delete process.env.MEOWCODE_OPENAI_API_BASE;
+    delete process.env.MEOWCODE_OPENAI_AUTH_BASE;
+    cacheMonitor.reset();
+    await fake.close();
+  });
+  beforeEach(() => {
+    cleanProviders();
+    seedOpenAI(configDir);
+    _resetRegistry();
+    _resetProviderState();
+    fake.reset();
+    cacheMonitor.reset();
+    auth = createOpenAIAuth({ fetchImpl: fetch, lock: dirLock, now: Date.now });
+    use(cacheMonitor);
+    f = createProviderFetch({ provider: "openai", model: "gpt-6.2-sol", cacheKey: "sess-1" }, { timeScale: 0.005, sleep: async () => {} });
+  });
+  afterEach(async () => {
+    await auth.settled();
+    cleanProviders();
+  });
+
+  test("the fetch records every finished GPT request", async () => {
+    fake.script({ events: oaStream(oaText("a"), oaCompleted({ input: 5000, cached: 0 })) });
+    fake.script({ events: oaStream(oaText("b"), oaCompleted({ input: 6000, cached: 4900 })) });
+    await sseEvents(await send()); await sseEvents(await send({ messages: [user("hi"), { role: "assistant", content: [{ type: "text", text: "a" }] }, user("more")] }));
+    expect(cacheSummary()).toMatchObject({ requests: 2, keys: 1, inputTokens: 6000, cachedTokens: 4900 });
+  });
+  test("a skipped stop's follow-up is not recorded", async () => {
+    fake.script({ events: oaStream(oaText("part"), oaIncomplete("content_filter")) });
+    await sseEvents(await send());
+    expect(fake.requests("responses").length).toBe(2); expect(cacheSummary().requests).toBe(1);
+  });
+  test("the record gets the keys, the translated body and the usage", async () => {
+    const seen = [];
+    use({ record: (r) => seen.push(r) });
+    f = createProviderFetch({ provider: "openai", model: "gpt-6.2-sol", cacheKey: "sess-1", streamKey: "agent-1" }, { timeScale: 0.005, sleep: async () => {} });
+    fake.script({ events: oaStream(oaText("a"), oaCompleted({ input: 5000, cached: 1200 })) });
+    await sseEvents(await send({ stream: false }));
+    expect(seen.length).toBe(1);
+    expect(seen[0]).toMatchObject({ cacheKey: "sess-1", streamKey: "agent-1", usage: { input_tokens: 3800, cache_read_input_tokens: 1200 } });
+    expect(JSON.parse(seen[0].body)).toEqual(fake.requests("responses")[0].body);
+  });
+  test("the warning is queued by the time the client reads message_stop", async () => {
+    fake.script({ events: oaStream(oaText("a"), oaCompleted({ input: 10000, cached: 0 })) });
+    fake.script({ events: oaStream(oaText("b"), oaCompleted({ input: 11000, cached: 0 })) });
+    fake.script({ events: oaStream(oaText("c"), oaCompleted({ input: 12000, cached: 0 })) });
+    await sseEvents(await send(turn(0)));
+    await sseEvents(await send(turn(1)));
+    expect(takeProviderNotices()).toEqual([]);
+    const res = await send(turn(2));
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = "", atStop = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffered += decoder.decode(value, { stream: true });
+      if (atStop === null && /"type":"message_stop"/.test(buffered)) atStop = takeProviderNotices();
+    }
+    expect(atStop?.map((r) => r.content)).toEqual([MISS_WARNING]);
+  });
+  test("a throwing monitor never breaks the reply", async () => {
+    use({ record: () => { throw new Error("monitor broke"); } });
+    fake.script({ events: oaStream(oaText("hello"), oaCompleted({ input: 5000, cached: 0 })) });
+    const events = (await sseEvents(await send())).filter((e) => e.type !== "ping");
+    expect(events.filter((e) => e.delta?.type === "text_delta").map((e) => e.delta.text).join("")).toBe("hello");
+    expect(events.at(-2)).toMatchObject({ type: "message_delta", delta: { stop_reason: "end_turn" } });
+    expect(events.at(-1).type).toBe("message_stop");
+  });
+});
+
+test.skipIf(!SRC)("the loop's rows module stays free of React and ink with the monitor in it", () => {
+  const importsOf = (file) => [...fs.readFileSync(`${SRC}/${file}`, "utf8").matchAll(/^import [^\n]* from "([^"]+)";$/gm)].map((m) => m[1]);
+  expect(importsOf("meow-router-rows.js")).toEqual(["node:crypto", "./meow-cache-monitor.js", "./meow-router-session.js"]);
+  expect(importsOf("meow-cache-monitor.js")).toEqual(["node:crypto"]);
+  expect(/[^\x00-\x7f]/.test(fs.readFileSync(`${SRC}/meow-cache-monitor.js`, "utf8"))).toBe(false);
+});
+test.skipIf(!SRC)("takeRouterRows hands the notice to the loop", async () => {
+  const { takeRouterRows } = await import(`${SRC}/meow-router-rows.js`); const mon = await import(`${SRC}/meow-cache-monitor.js`);
+  mon.cacheMonitor.reset();
+  for (const [items, c] of [[["a"], 0], [["a", "b"], 0], [["a", "b", "c"], 0]]) mon.cacheMonitor.record({ cacheKey: "k", body: B(items), usage: u(10000, c) });
+  expect(takeRouterRows().map((r) => r.content)).toEqual([mon.MISS_WARNING]); expect(takeRouterRows()).toEqual([]);
+  mon.cacheMonitor.reset();
+});
