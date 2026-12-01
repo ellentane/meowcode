@@ -3,7 +3,9 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import fs from "node:fs";
 import { _resetRegistry, contextWindowOf } from "../customize/added/src/meow-models.js";
 import { markedErrorBody } from "../customize/added/src/meow-provider-seam.js";
-import { _resetProviderState, createProviderFetch, registerProvider } from "../customize/added/src/meow-provider-fetch.js";
+import {
+  _resetProviderState, createProviderFetch, foldDeadlineMs, registerProvider, useUpstreamApiTimeout,
+} from "../customize/added/src/meow-provider-fetch.js";
 import { fakeAuth, fakeTranslator } from "../customize/added/src/meow-fake-wire.js";
 import {
   MSG_URL, fail, finish, open, post, sseEvents, startFakeProvider, text, tool, usage, user,
@@ -409,3 +411,62 @@ test("a tool_use finish with no block gets the one empty-reply retry", async () 
   expect(fake.requests("fake").length).toBe(2);
   expect(events.find(e => e.type === "message_delta").delta.stop_reason).toBe("end_turn");
 });
+
+// Final review I1: upstream cuts a non-streaming request at its API timeout and sends it again,
+// so a fold gives up first, marked, and nothing is re-sent.
+test("the fold deadline is the shorter of upstream's cut and the client's timeout, less 10%", () => {
+  try {
+    expect(foldDeadlineMs(300000)).toBe(270000);
+    expect(foldDeadlineMs(undefined)).toBeNull();
+    useUpstreamApiTimeout(() => 120000);
+    expect(foldDeadlineMs(600000)).toBe(108000);
+    expect(foldDeadlineMs(undefined)).toBe(108000);
+    useUpstreamApiTimeout(() => "20000"); // upstream may hand back API_TIMEOUT_MS as it was read
+    expect(foldDeadlineMs(600000)).toBe(18000);
+    useUpstreamApiTimeout(() => { throw new Error("no config"); });
+    expect(foldDeadlineMs(600000)).toBe(540000);
+  } finally {
+    useUpstreamApiTimeout(null);
+  }
+});
+test("a fold past its deadline is a marked 422 before the client's timeout, and one request", async () => {
+  fake.script("fake", { events: [{ sleep: 5000 }, ...text("late"), finish({ kind: "end_turn" })] });
+  const g = createProviderFetch({ ...CTX, timeoutMs: 3000 }, { timeScale: 1 });
+  const t0 = performance.now();
+  const res = await g(MSG_URL, post({ model: "fake-sol", messages: [user("hi")] }));
+  const took = performance.now() - t0;
+  expect(res.status).toBe(422);
+  expect((await res.json()).error).toEqual(terminal("fold_timeout", "Fake provider took too long: the reply did not finish within 3 s without streaming, so it was stopped and not sent again"));
+  expect(took).toBeGreaterThanOrEqual(2650);
+  expect(took).toBeLessThan(3000);
+  await Bun.sleep(50);
+  expect(fake.requests("fake").length).toBe(1);
+  expect(fake.requests("fake")[0].closed).toBe(true);
+}, 10000);
+test("upstream's shorter cut sets the deadline under the time scale; a stream has none", async () => {
+  useUpstreamApiTimeout(() => 20000);
+  try {
+    const g = createProviderFetch({ ...CTX, timeoutMs: 600000 }, { timeScale: 0.1 }); // 18 s scaled to 1.8 s
+    fake.script("fake", { events: [{ sleep: 3000 }, ...text("late"), finish({ kind: "end_turn" })] });
+    const t0 = performance.now();
+    const res = await g(MSG_URL, post({ model: "fake-sol", messages: [user("hi")] }));
+    expect(res.status).toBe(422);
+    expect((await res.json()).error.meow_provider).toEqual({ provider: "fake", kind: "terminal", code: "fold_timeout" });
+    expect(performance.now() - t0).toBeLessThan(2000); // before upstream's cut, scaled the same way
+    fake.reset();
+    fake.script("fake", { events: [...text("a"), { sleep: 2500 }, ...text("b"), finish({ kind: "end_turn" })] });
+    const events = await sseEvents(await g(MSG_URL, post({ model: "fake-sol", stream: true, messages: [user("hi")] })));
+    expect(events.find((e) => e.type === "message_delta").delta.stop_reason).toBe("end_turn");
+  } finally {
+    useUpstreamApiTimeout(null);
+  }
+}, 10000);
+test("an abort from upstream during a fold stays an AbortError, not the deadline's error", async () => {
+  fake.script("fake", { events: [{ sleep: 5000 }, ...text("late"), finish({ kind: "end_turn" })] });
+  const g = createProviderFetch({ ...CTX, timeoutMs: 10000 }, { timeScale: 1 });
+  const ac = new AbortController();
+  const pending = g(MSG_URL, { ...post({ model: "fake-sol", messages: [user("hi")] }), signal: ac.signal });
+  await Bun.sleep(100); ac.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});
+

@@ -13,6 +13,10 @@
 //   config        getFallbackModelConfig gives no fallback when either model is a registry id
 //                 (a 422 meets upstream's last-resort fallback whenever one is set)
 //   can-fallback  canFallbackToModel says no when either model is a registry id
+//   fold-timeout  the timeout upstream gives a request it sends without streaming (the function
+//                 the non-streaming fallback's first statement calls) is handed to the provider
+//                 fetch as the engine loads, so a folded reply gives up before upstream cuts it
+//                 and sends it again; a top-level line right after that function
 // Each is one inserted line ending `// meowcode: provider-errors <key>`, anchored by the shape of
 // the statement it goes before or after; every name in it is read from that shape. Every line
 // is inert for an id the registry does not own.
@@ -26,6 +30,7 @@ const STREAM_NEEDLE = "let isServerError = isOverloadedError(error)";
 const CHAIN_NEEDLE = "setConfiguredModels(filteredFallbackModels);";
 const CONFIG_NEEDLE = "if (getModelAccessFallbackState().configured.has(";
 const CAN_FALLBACK_NEEDLE = 'return isProviderBaseUrlDefault("vertex") && getVertexRegionForModel(model) === getVertexRegionForModel(fallbackModel);';
+const FOLD_NEEDLE = "Non-streaming fallback: parsed a JSON body served under a non-JSON content-type";
 
 const IMPORTS = {
   format: [["isMarkedProviderError", "meow-provider-seam.js"], ["markedProviderMessage", "meow-provider-seam.js"]],
@@ -34,6 +39,7 @@ const IMPORTS = {
   "chain-claude": [["foreignProviderOf", "meow-models.js"]],
   config: [["foreignProviderOf", "meow-models.js"]],
   "can-fallback": [["foreignProviderOf", "meow-models.js"]],
+  "fold-timeout": [["useUpstreamApiTimeout", "meow-provider-fetch.js"]],
 };
 
 // Keys of a babel node that never hold a child node the patch looks for.
@@ -197,9 +203,35 @@ async function canFallbackShape(tree) {
   return first("can-fallback", fn, `if (foreignProviderOf(${model}) || foreignProviderOf(${fallback})) return false;`);
 }
 
+// The non-streaming fallback opens with `let <t> = <timeout>();` and sends its request with
+// `timeout: <t>`. The line goes in at the top level right after <timeout>'s declaration, so it
+// runs as the module loads and hands over upstream's own function, read on every request.
+async function foldTimeoutShape(tree) {
+  const fn = await declarationOf(tree, FOLD_NEEDLE);
+  const [statement] = fn.node.body.body;
+  const decl = statement?.type === "VariableDeclaration" && statement.declarations.length === 1 ? statement.declarations[0] : null;
+  const init = decl?.init;
+  if (!id(decl?.id) || init?.type !== "CallExpression" || !id(init.callee) || init.arguments.length !== 0)
+    throw new AnchorMissing(`${fn.where} no longer opens with \`let <timeout> = <getTimeout>();\``);
+  const local = decl.id.name, name = init.callee.name;
+  // the request is sent from a closure inside the function, so nested functions count here
+  const all = [], stack = [fn.node.body];
+  while (stack.length) {
+    const n = stack.pop();
+    all.push(n);
+    stack.push(...childrenOf(n));
+  }
+  const passes = all.some((n) => n.type === "ObjectProperty" && id(n.key, "timeout") && id(n.value, local));
+  if (!passes) throw new AnchorMissing(`${fn.where} no longer sends its request with \`timeout: ${local}\``);
+  const ast = await parseModule(tree, fn.file);
+  const target = ast.program.body.map((n) => (n.type === "ExportNamedDeclaration" ? n.declaration : n)).find((n) => n?.type === "FunctionDeclaration" && id(n.id, name));
+  if (!target) throw new AnchorMissing(`${fn.file}: ${name}, the timeout ${fn.name} reads, is not a top-level function of the same file`);
+  return after("fold-timeout", { file: fn.file, node: ast.program, text: fn.text, where: `${fn.file}: ${name}` }, target, `useUpstreamApiTimeout(${name});`);
+}
+
 async function shapes(tree) {
   // grouped by file (patch.js keeps only the last few parses): engine, then cpc
-  return [await formatShape(tree), await streamShape(tree), await canFallbackShape(tree), ...(await chainShapes(tree)), await configShape(tree)];
+  return [await formatShape(tree), await streamShape(tree), await foldTimeoutShape(tree), await canFallbackShape(tree), ...(await chainShapes(tree)), await configShape(tree)];
 }
 
 const importsFor = (s) => IMPORTS[s.key].map(([name, module]) => `import { ${name} } from "${specifier(s.file, module)}";`);

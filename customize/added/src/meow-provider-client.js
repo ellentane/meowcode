@@ -28,9 +28,12 @@ function timeoutMs() {
 
 // The main loop's agentId is the session id (createMainAgentContext), so the cache key is the
 // session for the main loop and the subagent's own id otherwise.
+// The client's timeout goes to the fetch too: a fold reply gives up before it (and before
+// upstream's own cut).
 export function foreignClientOptions(provider, { model, maxRetries, querySource, agentContext }) {
+  const timeout = timeoutMs();
   const fetch = createProviderFetch(
-    { provider, model: registryEntry(model).id, querySource, cacheKey: agentContext?.agentId ?? null },
+    { provider, model: registryEntry(model).id, querySource, cacheKey: agentContext?.agentId ?? null, timeoutMs: timeout },
     { fetchOptionsFor: (url) => getAxiosProxyOptions({ forAnthropicAPI: false, url }), log: (line) => logDebug(line) },
   );
   return {
@@ -40,7 +43,7 @@ export function foreignClientOptions(provider, { model, maxRetries, querySource,
     defaultHeaders: { Authorization: null, "X-Api-Key": null },
     baseURL: PLACEHOLDER_BASE_URL,
     maxRetries,
-    timeout: timeoutMs(),
+    timeout,
     dangerouslyAllowBrowser: true,
     fetch,
   };

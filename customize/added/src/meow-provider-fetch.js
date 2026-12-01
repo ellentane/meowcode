@@ -19,6 +19,13 @@
 // a transient failure is an unmarked error event and an open block stays open, so upstream
 // grades the cut itself. A fold (non-streaming) reply emits nothing until its end, so every
 // retry rule applies to it as if nothing were emitted.
+//
+// A fold has a deadline. Upstream sends a request without streaming only after a stream broke,
+// and cuts it at its own API timeout (getApiTimeoutMs, which patch 78 hands over), counts the
+// cut as a dropped connection and sends it again, up to ten more times: each one a whole
+// provider reply thrown away. A fold therefore gives up FOLD_MARGIN before that cut, or before
+// the SDK client's own timeout when that is shorter, with a marked terminal error upstream
+// neither retries nor sends to a fallback model.
 import { contextWindowOf, learnContextWindow, providerInfo, registryEntry } from "./meow-models.js";
 import {
   estimateTokens, foldEvents, jsonResponse, localAnswer, markedErrorBody, overflowBody, resolveEffort, sanitizeInbound, sse,
@@ -30,6 +37,25 @@ export const RETRY_DELAYS_MS = [2000, 4000, 8000];
 export const MAX_STATED_DELAY_MS = 60000;
 export const MAX_COUNTED_STOPS = 5;
 export const MAX_FOLLOW_UPS = 20;
+export const FOLD_MARGIN = 0.1;
+
+// Upstream's cut for a request it sends without streaming: its own getApiTimeoutMs, read on
+// every request (it reads the environment each time). Patch 78 registers it as the engine loads.
+let upstreamApiTimeout = null;
+export function useUpstreamApiTimeout(read) {
+  upstreamApiTimeout = typeof read === "function" ? read : null;
+}
+
+// A fold's deadline in ms: the shorter of upstream's cut and the client's timeout, less
+// FOLD_MARGIN; null when neither is known. A throwing or junk reading counts as unknown.
+export function foldDeadlineMs(clientTimeoutMs) {
+  const limits = [Number(clientTimeoutMs)];
+  try {
+    if (upstreamApiTimeout) limits.push(Number(upstreamApiTimeout()));
+  } catch {}
+  const known = limits.filter((n) => Number.isFinite(n) && n > 0);
+  return known.length ? Math.floor(Math.min(...known) * (1 - FOLD_MARGIN)) : null;
+}
 
 // provider -> { translator, auth }
 const registrations = new Map();
@@ -450,10 +476,33 @@ export function createProviderFetch(ctx, deps = {}) {
     }
   }
 
+  // A fold past its deadline: the provider request is aborted, so every wait in serveOnce ends
+  // with an AbortError, which becomes the marked terminal 422 here. An abort from upstream
+  // stays an abort.
+  async function serve(registration, request, tctx, ids, link) {
+    const deadline = tctx.shape === "fold" ? foldDeadlineMs(ctx.timeoutMs) : null;
+    if (deadline === null) return serveOnce(registration, request, tctx, ids, link);
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      link.abort();
+    }, deadline * timeScale);
+    try {
+      return await serveOnce(registration, request, tctx, ids, link);
+    } catch (err) {
+      if (!expired) throw err;
+      const seconds = Math.round(deadline / 1000);
+      const message = `${providerInfo(provider).name} took too long: the reply did not finish within ${seconds} s without streaming, so it was stopped and not sent again`;
+      return refuse(ids.requestId, { kind: "terminal", code: "fold_timeout", message });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // One request to upstream, served by one or more provider requests: retries, re-auth,
   // replay recovery and follow-ups. Each step answers with an end ({ status, body }; body
   // null for a finished reply) or null to send the next provider request.
-  async function serve(registration, request, tctx, ids, link) {
+  async function serveOnce(registration, request, tctx, ids, link) {
     const info = providerInfo(provider);
     const fold = tctx.shape === "fold";
     const events = [];

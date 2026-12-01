@@ -11,7 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/78-provider-errors.js";
 import { isMarkedProviderError, markedErrorBody } from "../customize/added/src/meow-provider-seam.js";
-import { fail, startFakeProvider, text } from "./support/fake-provider.js";
+import { foldDeadlineMs, useUpstreamApiTimeout } from "../customize/added/src/meow-provider-fetch.js";
+import { fail, finish, open, startFakeProvider, text } from "./support/fake-provider.js";
 import { removeTrees, roundTrip } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 import { CPC, ENGINE, SRC, cpcLink, engineLink, freshCatalog } from "./support/upstream.js";
@@ -83,6 +84,28 @@ suite("provider errors (patch 78)", () => {
     expect(before).toMatch(/if \(isMarkedProviderError\((\w+)\)\) \{ yield\* [\w$]+\(\{ responseUnfinished: true \}\); throw \1; \} \/\/ meowcode: provider-errors stream\n *$/);
   });
 
+  // Final review I1: the fold deadline reads upstream's own non-streaming timeout.
+  test("the fold deadline is 90% of the timeout upstream's non-streaming fallback uses", async () => {
+    const lines = read(ENGINE).split("\n").filter((l) => l.endsWith("// meowcode: provider-errors fold-timeout"));
+    expect(lines.length).toBe(1);
+    const [, name] = /^useUpstreamApiTimeout\(([\w$]+)\);/.exec(lines[0]);
+    const saved = { API_TIMEOUT_MS: process.env.API_TIMEOUT_MS, CLAUDE_CODE_REMOTE: process.env.CLAUDE_CODE_REMOTE };
+    try {
+      useUpstreamApiTimeout((await engineLink()).get(name));
+      process.env.API_TIMEOUT_MS = "20000";
+      expect(foldDeadlineMs(600000)).toBe(18000);
+      delete process.env.API_TIMEOUT_MS;
+      useUpstreamApiTimeout((await engineLink({ parseIntegerWithDefault: () => undefined })).get(name));
+      process.env.CLAUDE_CODE_REMOTE = "1";
+      expect(foldDeadlineMs(600000)).toBe(108000);
+      delete process.env.CLAUDE_CODE_REMOTE;
+      expect(foldDeadlineMs(600000)).toBe(270000);
+    } finally {
+      useUpstreamApiTimeout(null);
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }, 60000);
+
   test("no fallback crosses providers", async () => {
     const cpc = await cpcLink({ isModelFallbackDisabled2: () => false, setConfiguredModels: () => {}, ...FALLBACK_STANDS });
     expect(cpc.get("buildAvailabilityFallbackChain")("fake-sol", ["claude-sonnet-5"])).toEqual(["fake-sol"]);
@@ -132,6 +155,21 @@ suite("provider errors (patch 78)", () => {
       const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol", "--fallback-model", "sonnet"], env: E2E_ENV(fake), ...home });
       expect(r.result.result).toBe("Fake provider is unavailable right now: upstream 503");
       expect(fake.requests("anthropic").some((q) => /sonnet/.test(q.body.model ?? ""))).toBe(false);
+    }, 60000);
+
+    // Final review I1: a drop in the first open block makes upstream re-send without streaming;
+    // a folded reply that outlasts the deadline must end marked before upstream's own cut
+    // (API_TIMEOUT_MS here, 10 s), or upstream aborts it and sends it again.
+    test("a folded re-send past its deadline ends marked before upstream's cut, not re-sent", async () => {
+      fake.script("fake", { events: [...open("partial"), { drop: true }] });
+      for (let i = 0; i < 3; i++) fake.script("fake", { events: [{ sleep: 25000 }, ...text("late"), finish({ kind: "end_turn" })] });
+      const t0 = performance.now();
+      const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: { ...E2E_ENV(fake), API_TIMEOUT_MS: "10000" }, ...home, timeoutMs: 40000 });
+      const took = performance.now() - t0;
+      expect(fake.requests("fake").map((q) => q.body.shape)).toEqual(["stream", "fold"]);
+      expect(r.result, r.stderr).toMatchObject({ is_error: true, result: "Fake provider took too long: the reply did not finish within 9 s without streaming, so it was stopped and not sent again" });
+      expect(took).toBeLessThan(10000);
+      expect(fake.requests("fake")[1].closed).toBe(true);
     }, 60000);
 
     test("a marked error mid-stream is not re-sent", async () => {
