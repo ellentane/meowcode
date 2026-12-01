@@ -648,8 +648,8 @@ export async function beginLogin(deps, { fresh = false, port = DEFAULT_PORT, tim
 // at start-up, on a timer, or when the auth is made. One refresh at a time in a process (callers
 // join it); across processes the token file's lock is held from the re-read through the POST to
 // the save, so a second process finds the rotated pair and sends nothing.
-// A refresh token is single-use: a rotation that is not saved signs the owner out. So the POST is
-// never aborted and has no time limit (Esc or a request's abort ends only a caller's wait); while
+// A refresh token is single-use: a rotation that is not saved signs the owner out. So nothing but a
+// 60 s deadline ever aborts the POST (Esc or a request's abort ends only a caller's wait); while
 // it is out the refresh is held in the process's exit cleanup; the rotated pair is the first thing
 // written once the reply is read; and a save that fails keeps the pair in memory and writes it,
 // under the lock, before this process could send the spent token again. Only the terminal codes
@@ -661,6 +661,12 @@ export const REFRESH_AHEAD_S = 300;
 export const EXPIRY_SKEW_S = 60;
 export const REFRESH_WAIT_MS = 30000;
 export const TERMINAL_REFRESH_CODES = Object.freeze(["invalid_grant", "refresh_token_reused", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated"]);
+// The token POST's deadline (controller ruling 36). A reply that has not come in 60 s is not coming,
+// and a POST left hanging would hold the token lock (proper-lockfile keeps it fresh) and this
+// process's one refresh for good, stopping every GPT refresh in every process. At the deadline the
+// POST is aborted and handled as a network failure: tokens kept, lock released. If OpenAI rotated
+// before it hung, the reply is lost either way, as with any reply lost in transit.
+export const REFRESH_POST_DEADLINE_MS = 60000;
 const REVOKE_WAIT_MS = 15000;
 
 // What token() and refresh() reject with; `failure` is the ProviderFailure the fetch acts on.
@@ -713,6 +719,14 @@ function rotatedFields(json, nowS, at) {
   };
 }
 
+// Tests scale the POST deadline as 1a scales its waits: deps.timeScale, else
+// MEOWCODE_PROVIDER_TIME_SCALE while the fake provider is on.
+function timeScaleOf(deps) {
+  if (deps.timeScale !== undefined) return deps.timeScale;
+  const scale = Number(process.env.MEOWCODE_PROVIDER_TIME_SCALE);
+  return process.env.MEOWCODE_FAKE_PROVIDER && Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
 // Waits on `promise` for at most `ms`; the promise itself goes on.
 function waitAtMost(promise, ms) {
   let timer;
@@ -723,7 +737,7 @@ function waitAtMost(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-// The process's OpenAI auth. deps = { fetchImpl, lock, now (ms), log?, file?, holdExit?, exiting? }:
+// The process's OpenAI auth. deps = { fetchImpl, lock, now (ms), log?, file?, holdExit?, exiting?, timeScale? }:
 // holdExit(promise) registers an in-flight refresh with the process's exit cleanup and returns its
 // unregister; the promise it is given settles once the refresh is over and never rejects.
 // exiting() is true once the process's shutdown has begun (upstream's isCleanupDraining): from then
@@ -733,6 +747,7 @@ export function createOpenAIAuth(deps) {
   const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, file = tokenFile(), holdExit = () => () => {}, exiting = () => false } = deps;
   const say = (m) => { try { log(m); } catch {} };
   const read = () => readStore(file);
+  const postDeadlineMs = Math.max(1, Math.round(REFRESH_POST_DEADLINE_MS * timeScaleOf(deps)));
   let inflight = null; // this process's refresh; a refresh() call while it runs joins it
   let unsaved = null;  // { clientId, spent, fields }: a rotated pair whose save failed
 
@@ -773,13 +788,25 @@ export function createOpenAIAuth(deps) {
     let unregister = () => {};
     try { const u = holdExit(held); if (typeof u === "function") unregister = u; } catch {}
     try {
-      let res, body;
+      let res, body, timer;
+      // Only the deadline's signal: once this POST is out OpenAI may rotate, and only the reply carries the new pair.
+      const deadline = new AbortController();
+      const sending = (async () => {
+        const r = await fetchImpl(disc.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form.toString(), signal: deadline.signal });
+        return [r, await r.text()];
+      })();
+      sending.catch(() => {});
+      const hung = new Promise((_, reject) => {
+        timer = setTimeout(() => { deadline.abort(); reject(couldntRefresh("retryable", `no answer in ${REFRESH_POST_DEADLINE_MS / 1000} s`)); }, postDeadlineMs);
+        timer?.unref?.();
+      });
       try {
-        // No signal and no time limit: once this POST is out, OpenAI may rotate, and only the reply carries the new pair.
-        res = await fetchImpl(disc.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: form.toString() });
-        body = await res.text();
+        [res, body] = await Promise.race([sending, hung]);
       } catch (e) {
+        if (e instanceof ProviderAuthError) throw e;
         throw couldntRefresh("retryable", `network: ${netReason(e)}`);
+      } finally {
+        clearTimeout(timer);
       }
       let json;
       try { json = JSON.parse(body); } catch {}

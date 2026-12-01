@@ -109,6 +109,7 @@ export async function startFakeOpenAI() {
       if (state.failRefresh !== null) {
         const how = state.failRefresh; state.failRefresh = null;
         if (how === "network") { req.socket.destroy(); return; }
+        if (how === "hang") { record.dropped = false; req.socket.once("close", () => { record.dropped = true; }); return; }   // never answers, never rotates
         if (how === "not-json") { res.writeHead(200, { "content-type": "text/html" }); res.end("<html><body>fake: not json</body></html>"); return; }
         if (typeof how === "number") return sendJson(res, how, { error: { message: `fake: HTTP ${how}`, code: null } });
         if (typeof how === "object") return sendJson(res, how.status, how.json);
@@ -183,8 +184,9 @@ export async function startFakeOpenAI() {
       grantScopes(list) { state.scopes = [...list]; },
       issueClientId(id) { state.nextClientId = id; },          // null: the callback carries no client_id
       failNextExchange(code) { state.failExchange = code; },
-      // the next refresh only: "network" (the socket dropped), "not-json" (a 200 HTML page), an HTTP
-      // status, { status, json } (sent as given, nothing rotated), or an error code (a 400 with it)
+      // the next refresh only: "network" (the socket dropped), "hang" (no answer ever; its log entry's
+      // `dropped` turns true when the client gives up), "not-json" (a 200 HTML page), an HTTP status,
+      // { status, json } (sent as given, nothing rotated), or an error code (a 400 with it)
       failNextRefresh(how) { state.failRefresh = how; },
       refreshDelayMs(ms) { state.refreshDelay = ms; },
       holdRefreshReplyMs(ms) { state.refreshHold = ms; },

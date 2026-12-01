@@ -12,7 +12,7 @@ import { CLIENT, cleanProviders, configDir, dirLock, seedOpenAI } from "./suppor
 import { startFakeOpenAI } from "./support/fake-openai.js";
 import {
   EXPIRY_SKEW_S, LOCK_OPTIONS, ProviderAuthError, REFRESH_AHEAD_S, REFRESH_WAIT_MS, TERMINAL_REFRESH_CODES,
-  createOpenAIAuth, discover, lockOptions, logout, providersDir, readStore, tokenFile, writeStore,
+  REFRESH_POST_DEADLINE_MS, createOpenAIAuth, discover, lockOptions, logout, providersDir, readStore, tokenFile, writeStore,
 } from "../customize/added/src/meow-openai-auth.js";
 
 let fake, clock;
@@ -186,13 +186,14 @@ test("expired()", () => {
   seedOpenAI(configDir, { expiresAt: s(clock) + 30 }); expect(auth().expired("at-1")).toBe(true);                                             // inside the skew
   seedOpenAI(configDir, { signedIn: false }); expect(auth().expired("at-1")).toBe(true);
 });
-test("the refresh POST gets no abort signal and is held for exit while in flight", async () => {   // Review Focus 1
+test("the refresh POST carries only its deadline's signal and is held for exit while in flight", async () => {   // Review Focus 1, ruling 36
   const seen = [], held = []; let released = 0;
   const a = auth({ fetchImpl: (u, i) => (seen.push(i ?? {}), fetch(u, i)), holdExit: (p) => (held.push(p), () => released++) });
   seedOpenAI(configDir, { expiresAt: s(clock) + 10 }); fake.auth.refreshDelayMs(100);
   await a.token();
   const post = seen.find((i) => String(i.body ?? "").includes("grant_type=refresh_token"));
-  expect(post.signal).toBeUndefined(); expect([held.length, released]).toEqual([1, 1]);
+  expect(post.signal).toBeInstanceOf(AbortSignal); expect(post.signal.aborted).toBe(false);   // a token() caller has no way to abort it
+  expect([held.length, released]).toEqual([1, 1]);
 });
 test("the promise held for exit settles after the save, and never rejects", async () => {
   const held = []; let savedWhenReleased = null;
@@ -256,6 +257,31 @@ test("token() waits at most REFRESH_WAIT_MS; the refresh goes on and saves", asy
     respond(); await a.settled();
     expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: "at-slow", refresh_token: "rt-slow" });
   }
+});
+test("a token request that never answers ends at the deadline: tokens kept, lock released, the next refresh works (ruling 36)", async () => {
+  expect(REFRESH_POST_DEADLINE_MS).toBe(60000);
+  fake.auth.failNextRefresh("hang");
+  const logged = [], a = auth({ timeScale: 0.002, log: (m) => logged.push(m) });   // 60 s scaled to 120 ms
+  const started = Date.now();
+  await expect(a.refresh()).rejects.toMatchObject({ failure: { kind: "retryable", message: "couldn't refresh the ChatGPT sign-in (no answer in 60 s)" } });
+  expect(Date.now() - started).toBeLessThan(5000);
+  expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);
+  expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: "at-1", refresh_token: "rt-1", id_token: "idt-1" });
+  await until(() => fake.requests("token")[0].dropped === true);           // the hung request was aborted, not left open
+  expect(await a.refresh()).toBe(true);                                     // the single-flight ended with it
+  expect(fake.requests("token").length).toBe(2);
+  expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
+  expect(logged.join("\n")).toMatch(/no answer in 60 s/);
+});
+test("a reply that never comes after OpenAI rotated: the deadline ends it and the next refresh learns the token was spent", async () => {
+  // the same unavoidable case as a crash before the save: the new pair existed only in the lost reply
+  seedOpenAI(configDir, { expiresAt: s(clock) + 60 }); fake.auth.holdRefreshReplyMs(5000);
+  const a = auth({ timeScale: 0.002 });
+  expect(await a.token()).toBe("at-1");                                     // still valid: used after the deadline
+  expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: "at-1", refresh_token: "rt-1" });
+  fake.auth.holdRefreshReplyMs(0);
+  expect(await a.refresh()).toBe(false);                                    // rt-1 was spent: refresh_token_reused
+  expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: null, refresh_token: null });
 });
 test("a save that fails keeps the rotated pair and saves it before any new request", async () => {
   // the token file's directory turns read-only once OpenAI has answered: the save fails after the rotation
@@ -344,7 +370,8 @@ test("logout with no token file writes none", async () => {
 });
 
 describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lock", () => {
-  const child = (...extra) => Bun.spawn([process.execPath, "test/support/openai-refresh-child.js", configDir, fake.authBase, ...extra], { env: { ...process.env, MEOWCODE_OPENAI_API_BASE: fake.apiBase }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const childWith = (env, ...extra) => Bun.spawn([process.execPath, "test/support/openai-refresh-child.js", configDir, fake.authBase, ...extra], { env: { ...process.env, MEOWCODE_OPENAI_API_BASE: fake.apiBase, ...env }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const child = (...extra) => childWith({}, ...extra);
   const backdate = (p) => { const old = new Date(Date.now() - 60_000); fs.utimesSync(p, old, old); };
   test("two processes refreshing at once make one request", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 10 }); fake.auth.refreshDelayMs(400);
@@ -383,6 +410,14 @@ describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lo
     expect(JSON.parse(await new Response(p.stdout).text())).toEqual({ token: "at-1" });
     expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
     expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);
+  }, 30000);
+  test("a hung token request frees the lock for other processes at the scaled deadline (ruling 36)", async () => {
+    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); fake.auth.failNextRefresh("hang");
+    const hung = childWith({ MEOWCODE_PROVIDER_TIME_SCALE: "0.005" });          // 60 s scaled to 300 ms
+    expect(JSON.parse(await new Response(hung.stdout).text())).toEqual({ token: "at-1" });
+    expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false); expect(readStore().accounts[CLIENT].refresh_token).toBe("rt-1");
+    expect(JSON.parse(await new Response(child().stdout).text()).token).toBe(fake.auth.tokens().access);   // the next process refreshes
+    expect(fake.requests("token").length).toBe(2); expect(readStore().accounts[CLIENT].refresh_token).toBe(fake.auth.tokens().refresh);
   }, 30000);
   test("a process killed while it waits for the lock changes nothing", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); fake.auth.refreshDelayMs(2500);
