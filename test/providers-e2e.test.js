@@ -4,13 +4,15 @@
 // carries the conformance test (spec section 16: an unknown request key or block type fails here
 // after an upstream update) and the append-only check of the cache discipline (spec section 6
 // (b)): within a session and effort, every provider request keeps system, tools, effort and model
-// and only appends messages, under one session-id.
+// and only appends messages, under one session-id: the salted hash of the session's id (ruling
+// 26), never the raw id Anthropic receives.
 // Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. The binary cases run one
 // at a time (each binary run costs memory) and are skipped where there is no binary.
 import "./support/provider-env.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
+import { SALT_FILE, deriveCacheKey } from "../customize/added/src/meow-provider-cache-key.js";
 import { appendOnlyBreaks, fakeView } from "./support/append-only.js";
 import { claudeReply, controlHeaderNames, finish, open, startFakeProvider, text, thinking, tool } from "./support/fake-provider.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
@@ -22,6 +24,24 @@ function transcriptAssistantIds(home, sessionId) {
   if (!file) throw new Error(`no transcript for ${sessionId} under ${projects}`);
   return fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line))
     .filter((entry) => entry.type === "assistant").map((entry) => entry.message?.id);
+}
+
+// Ruling 26: the key a provider sees for an upstream session or agent id, under the salt the
+// binary made in this home's config directory.
+const providerKey = (home, id) => deriveCacheKey(fs.readFileSync(path.join(home.configDir, "providers", SALT_FILE), "utf8").trim(), id);
+
+// The ids upstream gave this home's sessions (<id>.jsonl) and subagents (agent-<id>.jsonl).
+function upstreamIds(home) {
+  const out = { sessions: [], agents: [] };
+  const walk = (dir) => {
+    for (const e of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) {
+      if (e.isDirectory()) walk(path.join(dir, e.name));
+      else if (/^agent-.+\.jsonl$/.test(e.name)) out.agents.push(e.name.slice(6, -6));
+      else if (/^[0-9a-f-]{36}\.jsonl$/.test(e.name)) out.sessions.push(e.name.slice(0, -6));
+    }
+  };
+  walk(path.join(home.configDir, "projects"));
+  return out;
 }
 
 // A brief the Agent tool launches: this fork's subagent prompt check (meow-subagent-lint.js)
@@ -75,6 +95,7 @@ describe("appendOnlyBreaks", () => {
 describe.skipIf(!BIN)("foreign turns through the binary", () => {
   let fake, home, ENV;
   const seen = []; // every fake request of every case, for the closing conformance check
+  const raw = []; // each case's upstream ids and fake requests, for the closing id check
   beforeAll(async () => {
     fake = await startFakeProvider();
     ENV = {
@@ -92,6 +113,7 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
   });
   afterEach(() => {
     seen.push(...fake.requests("fake"));
+    raw.push({ ids: upstreamIds(home), requests: [...fake.requests("fake")] });
     home.cleanup();
   });
   afterAll(async () => {
@@ -126,7 +148,7 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     const qs = fake.requests("fake");
     expect(qs.length).toBe(4);
     expect(appendOnlyBreaks(qs)).toEqual([]); // no timestamp, reorder or rewrite ahead of the newest items
-    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(4).fill(r1.result.session_id)); // one stable id per session, resume included
+    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(4).fill(providerKey(home, r1.result.session_id))); // one stable key per session, resume included
   }, 90000);
 
   test.skipIf(!BIN)("several turns: a resumed session sends the first turn's history", async () => {
@@ -164,7 +186,7 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     expect(appendOnlyBreaks(qs)).toEqual([2, 3]); // only the compaction request and the turn after it
     expect(JSON.stringify(qs[2].body.messages.at(-1))).toContain("<summary> block"); // index 2 is the compact prompt
     expect(new Set(qs.map((q) => JSON.stringify(fakeView(q).head))).size).toBe(1); // system, tools, effort and model kept
-    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(4).fill(r.result.session_id)); // compaction keys on the session (spec 6 (a))
+    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(4).fill(providerKey(home, r.result.session_id))); // compaction keys on the session (spec 6 (a))
   }, 90000);
 
   test.skipIf(!BIN)("a drop inside the first open block: upstream re-sends without streaming, served folded", async () => {
@@ -229,9 +251,32 @@ describe.skipIf(!BIN)("foreign turns through the binary", () => {
     const r = await runMeowcode({ args: ["-p", "delegate", "--model", "claude-opus-5-5"], env: ENV, ...home });
     expect(r.result?.result, r.stderr).toBe("parent done");
     expect(fake.requests("fake").length).toBe(1);
-    expect(fake.requests("fake")[0].headers["session-id"]).not.toMatch(new RegExp(`^(none|${r.result.session_id})$`)); // a fresh subagent keys on its own id
+    const { agents } = upstreamIds(home);
+    expect(agents.length).toBe(1);
+    expect(fake.requests("fake")[0].headers["session-id"]).toBe(providerKey(home, agents[0])); // a fresh subagent keys on its own id
+    expect(providerKey(home, agents[0])).not.toBe(providerKey(home, r.result.session_id));
     expect(JSON.stringify(fake.requests("anthropic").at(-1).body.messages)).toContain("SUB_OK");
   }, 60000);
+
+  // Ruling 26, over every case above: no upstream session or subagent id reaches the provider,
+  // in a header or anywhere in a body, with one exception that is conversation content: after a
+  // compaction upstream tells the model where the full transcript is (.../projects/<dir>/<session
+  // id>.jsonl), so that it can read it. Only that path form is let through.
+  test.skipIf(!BIN)("no provider request carries an upstream session or agent id", () => {
+    const ids = raw.flatMap((c) => [...c.ids.sessions, ...c.ids.agents]);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(raw.some((c) => c.ids.agents.length && c.requests.length)).toBe(true);
+    let transcriptPaths = 0;
+    for (const c of raw) {
+      const sent = JSON.stringify(c.requests);
+      for (const id of [...c.ids.sessions, ...c.ids.agents]) {
+        const transcript = new RegExp(`/projects/[^"/\\\\]+/${id}\\.jsonl`, "g");
+        transcriptPaths += sent.match(transcript)?.length ?? 0;
+        expect(sent.replace(transcript, "").includes(id), id).toBe(false);
+      }
+    }
+    expect(transcriptPaths).toBeGreaterThan(0); // the compaction case is among them, so the exception is live
+  });
 
   // Runs last: the conformance rule over every canned session above (compaction, the folded
   // re-send, the nudge, the subagent and the provider switch included), not only the tool turn.

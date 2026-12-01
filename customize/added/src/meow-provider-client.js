@@ -7,6 +7,7 @@
 // placeholder the fetch never connects to: the fetch reads only the method, path, body and
 // signal of what the SDK sends, never a header. ASCII only.
 import { registryEntry } from "./meow-models.js";
+import { providerCacheKey } from "./meow-provider-cache-key.js";
 import { createProviderFetch, registerProvider } from "./meow-provider-fetch.js";
 import { fakeAuth, fakeBaseUrl, fakeTranslator } from "./meow-fake-wire.js";
 import { getAxiosProxyOptions } from "./vendor/axios/axios.js";
@@ -26,14 +27,15 @@ function timeoutMs() {
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_TIMEOUT_MS;
 }
 
-// The main loop's agentId is the session id (createMainAgentContext), so the cache key is the
-// session for the main loop and the subagent's own id otherwise.
+// The main loop's agentId is the session id (createMainAgentContext), so the cache key follows
+// the session for the main loop and the subagent's own id otherwise; it is a salted hash of that
+// id (meow-provider-cache-key.js), never the id the first-party API also receives.
 // The client's timeout goes to the fetch too: a fold reply gives up before it (and before
 // upstream's own cut).
 export function foreignClientOptions(provider, { model, maxRetries, querySource, agentContext }) {
   const timeout = timeoutMs();
   const fetch = createProviderFetch(
-    { provider, model: registryEntry(model).id, querySource, cacheKey: agentContext?.agentId ?? null, timeoutMs: timeout },
+    { provider, model: registryEntry(model).id, querySource, cacheKey: providerCacheKey(agentContext?.agentId), timeoutMs: timeout },
     { fetchOptionsFor: (url) => getAxiosProxyOptions({ forAnthropicAPI: false, url }), log: (line) => logDebug(line) },
   );
   return {

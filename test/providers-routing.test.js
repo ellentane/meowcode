@@ -17,6 +17,7 @@ import { MSG_URL, controlHeaderNames, finish, post, startFakeProvider, text, use
 import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 import { link } from "./upstream-link.js";
+import { SALT_FILE, deriveCacheKey } from "../customize/added/src/meow-provider-cache-key.js";
 
 const SRC = path.resolve(process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname);
 const present = fs.existsSync(`${SRC}/meowcode-engine.js`);
@@ -134,7 +135,8 @@ suite("patch 75: provider routing", () => {
   });
 
   test("seam isolation: upstream's own client reaches the fake with no Anthropic credentials", async () => {
-    const client = await (await factory())({ model: "fake-sol", maxRetries: 0, source: "repl_main_thread", agentContext: { agentType: "main", agentId: "s-1" } });
+    const session = "5d0c2a5e-8f1b-4c3d-9e7a-6b5c4d3e2f1a";
+    const client = await (await factory())({ model: "fake-sol", maxRetries: 0, source: "repl_main_thread", agentContext: { agentType: "main", agentId: session } });
     const { data } = await client.beta.messages.create({ model: "fake-sol", max_tokens: 100, stream: true, metadata: { user_id: "u" },
       system: [{ type: "text", text: "x-anthropic-billing-header: cc_version=2.1.330; cch=00000" }, { type: "text", text: "You are" }],
       messages: [{ role: "user", content: "hi" }] }).withResponse();
@@ -150,7 +152,10 @@ suite("patch 75: provider routing", () => {
     expect([client.apiKey, client.authToken, client.baseURL]).toEqual([null, null, PLACEHOLDER_BASE_URL]);
     const got = fake.requests("fake")[0];
     expect(Object.keys(got.headers).sort()).toEqual(await controlHeaderNames(fake));
-    expect(got.headers["session-id"]).toBe("s-1");
+    // ruling 26: the provider's key is the salted hash of the session id, never the id itself
+    const salt = fs.readFileSync(path.join(configDir, "providers", SALT_FILE), "utf8").trim();
+    expect(got.headers["session-id"]).toBe(deriveCacheKey(salt, session));
+    expect(JSON.stringify(fake.requests("fake"))).not.toContain(session);
     expect(JSON.stringify(fake.requests("fake")) + JSON.stringify(fake.requests("anthropic"))).not.toMatch(/SEAMKEY|SEAMTOKEN|SEAMCUSTOM|SEAMPROFILE|SEAMREFRESH|x-anthropic-billing-header|"u"/);
     expect(got.body.inbound.unknown).toEqual([]);
     expect(fake.requests("anthropic").length).toBe(0);
