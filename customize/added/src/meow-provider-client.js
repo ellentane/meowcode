@@ -34,9 +34,10 @@ function timeoutMs() {
 // upstream's own cut).
 export function foreignClientOptions(provider, { model, maxRetries, querySource, agentContext }) {
   const timeout = timeoutMs();
+  const log = (line) => logDebug(line);
   const fetch = createProviderFetch(
-    { provider, model: registryEntry(model).id, querySource, cacheKey: providerCacheKey(agentContext?.agentId), timeoutMs: timeout },
-    { fetchOptionsFor: (url) => getAxiosProxyOptions({ forAnthropicAPI: false, url }), log: (line) => logDebug(line) },
+    { provider, model: registryEntry(model).id, querySource, cacheKey: providerCacheKey(agentContext?.agentId, log), timeoutMs: timeout },
+    { fetchOptionsFor: (url) => getAxiosProxyOptions({ forAnthropicAPI: false, url }), log },
   );
   return {
     apiKey: null,

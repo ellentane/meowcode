@@ -82,3 +82,93 @@ test("with no salt file to be had, the key still hides the id and is stable for 
   expect(providerCacheKey(SESSION)).toBe(key);
   expect(fs.existsSync(path.join(dir, "providers", SALT_FILE))).toBe(false);
 });
+
+// A salt file that exists but can't be used must not cost the provider's prompt cache silently
+// (the owner's no-waste rule): a malformed one is replaced, a fallback is logged once.
+const HEX = /^[0-9a-f]{64}$/;
+const configWith = (providers = true) => {
+  const dir = freshConfig();
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  if (providers) fs.mkdirSync(path.join(dir, "providers"), { recursive: true });
+  return path.join(dir, "providers", SALT_FILE);
+};
+
+test("a malformed salt file is replaced by a good one, and the key is stable afterwards", () => {
+  const file = configWith();
+  fs.writeFileSync(file, "not a salt\n", { mode: 0o644 });
+  const lines = [];
+  const key = providerCacheKey(SESSION, (l) => lines.push(l));
+  const salt = fs.readFileSync(file, "utf8").trim();
+  expect(salt).toMatch(HEX);
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(deriveCacheKey(salt, SESSION)).toBe(key);
+  expect(lines).toEqual([]); // repaired: nothing is lost from here on
+  _resetCacheKeySalt(); // a restart reads the same file and gets the same key
+  expect(providerCacheKey(SESSION, (l) => lines.push(l))).toBe(key);
+  expect(fs.readFileSync(file, "utf8").trim()).toBe(salt);
+  expect(fs.readdirSync(path.dirname(file)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+});
+
+test("an unreadable salt file is replaced too", () => {
+  const file = configWith();
+  fs.writeFileSync(file, `${"a".repeat(64)}\n`, { mode: 0o600 });
+  fs.chmodSync(file, 0o000);
+  const key = providerCacheKey(SESSION, () => {});
+  const salt = fs.readFileSync(file, "utf8").trim();
+  expect(salt).toMatch(HEX);
+  expect(salt).not.toBe("a".repeat(64));
+  expect(deriveCacheKey(salt, SESSION)).toBe(key);
+});
+
+test("an unwritable directory logs once, naming the file and why, and uses a salt for this process", () => {
+  const file = configWith();
+  fs.chmodSync(path.dirname(file), 0o500);
+  const lines = [];
+  const log = (l) => lines.push(l);
+  const key = providerCacheKey(SESSION, log);
+  expect(providerCacheKey(SESSION, log)).toBe(key);
+  expect(providerCacheKey("agent-a1b2c3", log)).toMatch(UUID);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(file);
+  expect(lines[0]).toMatch(/EACCES|cannot be written/);
+  expect(lines[0]).not.toContain(SESSION);
+  expect(key).toMatch(UUID);
+  expect(key).not.toBe(SESSION);
+  expect(fs.existsSync(file)).toBe(false);
+});
+
+test("a malformed salt file in a directory that can't be written is logged once, with its reason", () => {
+  const file = configWith();
+  fs.writeFileSync(file, "short\n");
+  fs.chmodSync(path.dirname(file), 0o500);
+  const lines = [];
+  providerCacheKey(SESSION, (l) => lines.push(l));
+  providerCacheKey(SESSION, (l) => lines.push(l));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(file);
+  expect(lines[0]).toContain("64 hex");
+  expect(fs.readFileSync(file, "utf8")).toBe("short\n");
+});
+
+test("a filesystem that refuses the hard link (EPERM) still gets a persisted salt, by rename", () => {
+  const file = configWith();
+  const link = fs.linkSync;
+  fs.linkSync = () => {
+    throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+  };
+  const lines = [];
+  let key;
+  try {
+    key = providerCacheKey(SESSION, (l) => lines.push(l));
+  } finally {
+    fs.linkSync = link;
+  }
+  const salt = fs.readFileSync(file, "utf8").trim();
+  expect(salt).toMatch(HEX);
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(deriveCacheKey(salt, SESSION)).toBe(key);
+  expect(lines).toEqual([]);
+  expect(fs.readdirSync(path.dirname(file)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  _resetCacheKeySalt();
+  expect(providerCacheKey(SESSION)).toBe(key);
+});
