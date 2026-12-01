@@ -5,15 +5,24 @@
 // an inbound header and never connects to the inbound URL. ASCII only.
 //
 // Per-request state lives in the call's closure, so concurrent requests through one fetch keep
-// their own ids, blocks and stream. Only sticky replay modes (by cacheKey) and disabled
-// providers are module-level.
+// their own ids, blocks, stream and retry state. Only sticky replay modes (by cacheKey) and
+// disabled providers are module-level.
 //
-// Cache discipline: every request of one fetch instance hands the translator the same
-// ctx.cacheKey, and nothing here adds bytes to the translated request.
-import { providerInfo, registryEntry } from "./meow-models.js";
+// Cache discipline: every request of one fetch instance, retries and follow-ups included, hands
+// the translator the same ctx.cacheKey, and nothing here adds bytes to the translated request.
+// A follow-up's partial reply and its user "continue" exist only on the wire (followUp: true).
+//
+// Failures (spec section 11). "Emitted" means a content block has started on the stream to
+// upstream (a tool_use block only once it is flushed whole). While nothing is emitted, a
+// retryable failure gets the first request plus up to 3 retries; after the 200 those retries
+// continue the same Anthropic stream with a fresh provider request. Once something is emitted,
+// a transient failure is an unmarked error event and an open block stays open, so upstream
+// grades the cut itself. A fold (non-streaming) reply emits nothing until its end, so every
+// retry rule applies to it as if nothing were emitted.
+import { contextWindowOf, learnContextWindow, providerInfo, registryEntry } from "./meow-models.js";
 import {
-  estimateTokens, foldEvents, jsonResponse, localAnswer, markedErrorBody, resolveEffort, sanitizeInbound, sse, streamErrorBody,
-  syntheticIds,
+  estimateTokens, foldEvents, jsonResponse, localAnswer, markedErrorBody, overflowBody, resolveEffort, sanitizeInbound, sse,
+  streamErrorBody, syntheticIds,
 } from "./meow-provider-seam.js";
 
 export const PING_MS = 20000;
@@ -45,13 +54,18 @@ export function _resetProviderState() {
 }
 
 const NO_REPLAY = Object.freeze({ dropReasoning: false, skipSignatures: false });
+const REPLAY = Object.freeze({ dropReasoning: true, skipSignatures: true });
 const zeroUsage = () => ({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
 const STOP_REASONS = { end_turn: "end_turn", tool_use: "tool_use", max_tokens: "max_tokens" };
+const FAILURE_KINDS = new Set(["auth", "retryable", "terminal", "overflow", "replay_rejected", "disabled"]);
 const ENDED_EARLY = "stream ended before the reply finished";
 const COUNT_TOKENS_PATH = "/v1/messages/count_tokens";
 
 const abortError = () => new DOMException("This operation was aborted", "AbortError");
 const textOf = (err) => (err instanceof Error ? err.message : String(err));
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const describe = (value) =>
+  value === null ? "null" : Array.isArray(value) ? "an array" : isObject(value) ? (typeof value.kind === "string" ? `kind ${value.kind}` : "an object") : typeof value;
 
 // A throw from a translator, an auth or the reply writer. It is never a fetch rejection (the
 // SDK would retry that as a dropped connection): it becomes a marked terminal error, a 422
@@ -63,18 +77,57 @@ class SeamFault extends Error {
   }
 }
 
+// A fault keeps the code and text of the first guard it went through.
 function guard(code, what, run) {
   try {
     return run();
   } catch (err) {
+    if (err instanceof SeamFault) throw err;
     throw new SeamFault(code, what, err);
   }
 }
+
+// Translator output of the wrong shape is a translator fault, never a retry or a silent end.
+function checkBuilt(built) {
+  if (!isObject(built) || typeof built.url !== "string") throw new TypeError(`buildRequest gave ${describe(built)}, not { url, headers, body }`);
+  return built;
+}
+
+function checkFailure(failure) {
+  if (!isObject(failure) || !FAILURE_KINDS.has(failure.kind)) throw new TypeError(`not a provider failure: ${describe(failure)}`);
+  return failure;
+}
+
+function checkEvents(events) {
+  if (!Array.isArray(events)) throw new TypeError(`the decoder gave ${describe(events)}, not a list of events`);
+  for (const event of events) {
+    if (!isObject(event) || typeof event.type !== "string") throw new TypeError(`not a provider event: ${describe(event)}`);
+    if (event.type === "failure") checkFailure(event.failure);
+    if (event.type === "finish" && !isObject(event.stop)) throw new TypeError(`a finish without a stop: ${describe(event.stop)}`);
+  }
+  return events;
+}
+
+const bodyText = (body) => (typeof body === "string" ? body : JSON.stringify(body ?? ""));
 
 function timeScaleOf(deps) {
   if (deps.timeScale !== undefined) return deps.timeScale;
   const scale = Number(process.env.MEOWCODE_PROVIDER_TIME_SCALE);
   return process.env.MEOWCODE_FAKE_PROVIDER && Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+// A wait that ends early, without a rejection, when the signal aborts.
+function abortableSleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
 }
 
 // What the allow-list left out, named once per process per name (only where a log is given).
@@ -134,11 +187,13 @@ const WRITE = ["seam_error", "reply could not be written"];
 
 // Feed one provider response's events to onEvent until the body ends or onEvent returns true.
 // A read error (an abort, a dropped connection) is thrown to the caller as it is; a throw from
-// the decoder or onEvent cancels the provider body first and is thrown as a SeamFault.
+// the decoder or onEvent, or decoder output of the wrong shape, cancels the provider body first
+// and is thrown as a SeamFault.
 async function readEvents(response, decoder, onEvent) {
-  const take = (events) => events.some((event) => guard(...WRITE, () => onEvent(event)));
+  const take = (events) => guard(...WRITE, () => events.some((event) => onEvent(event)));
+  const decode = (run) => guard(...DECODE, run);
   if (!response.body) {
-    take(guard(...DECODE, () => decoder.end()));
+    take(decode(() => checkEvents(decoder.end())));
     return;
   }
   const reader = response.body.getReader();
@@ -147,8 +202,9 @@ async function readEvents(response, decoder, onEvent) {
     const { done, value } = await reader.read();
     let stop;
     try {
-      const events = guard(...DECODE, () =>
-        done ? [...decoder.push(utf8.decode()), ...decoder.end()] : decoder.push(utf8.decode(value, { stream: true })));
+      const events = decode(() => (done
+        ? [...checkEvents(decoder.push(utf8.decode())), ...checkEvents(decoder.end())]
+        : checkEvents(decoder.push(utf8.decode(value, { stream: true })))));
       stop = take(events);
     } catch (err) {
       if (!done) reader.cancel().catch(() => {});
@@ -159,22 +215,61 @@ async function readEvents(response, decoder, onEvent) {
   }
 }
 
+// A held tool call's input: complete when its JSON parses to an object (no JSON at all means
+// the start block's input).
+function heldInput(held) {
+  const start = held[0].content_block;
+  const json = held
+    .filter((event) => event.type === "content_block_delta" && event.delta?.type === "input_json_delta")
+    .map((event) => String(event.delta.partial_json ?? ""))
+    .join("");
+  if (!json.trim()) return { complete: true, input: isObject(start.input) ? start.input : {} };
+  try {
+    const input = JSON.parse(json);
+    return { complete: isObject(input), input: isObject(input) ? input : {} };
+  } catch {
+    return { complete: false, input: {} };
+  }
+}
+
+// A written block as a follow-up's assistant turn carries it (the allow-list's block shapes).
+function recordOf(block) {
+  if (block?.type === "text") return { type: "text", text: typeof block.text === "string" ? block.text : "" };
+  if (block?.type === "thinking") return { type: "thinking", thinking: block.thinking ?? "", signature: block.signature ?? "" };
+  return { ...block };
+}
+
+function applyDelta(record, delta) {
+  if (delta?.type === "text_delta" && record.type === "text") record.text += delta.text ?? "";
+  else if (delta?.type === "thinking_delta" && record.type === "thinking") record.thinking += delta.thinking ?? "";
+  else if (delta?.type === "signature_delta" && record.type === "thinking") record.signature = delta.signature ?? "";
+}
+
 // The Anthropic side of one reply: one message id, block indices rebased onto the reply's
 // running index (a provider response's indices start at 0), and tool_use blocks held until
-// their stop, then written whole. A block counts as emitted once it is written.
+// their stop, then written whole. `content` records every written block, open ones included;
+// a block counts as emitted once it is written.
 function createReply({ messageId, model, write }) {
   let next = 0;
-  let blocks = new Map(); // provider index -> { index } once written, { held: events } while held
-  let emitted = false;
+  let blocks = new Map(); // provider index -> { index, record } once written, { held: events } while held
+  const content = [];
   const usage = zeroUsage();
+  const flush = (held) => {
+    const index = next++;
+    for (const event of held) write({ ...event, index });
+    write({ type: "content_block_stop", index });
+    const start = held[0].content_block;
+    content.push({ type: "tool_use", id: start.id, name: start.name, input: heldInput(held).input });
+  };
   return {
-    get emitted() { return emitted; },
+    get emitted() { return content.length > 0; },
+    get size() { return content.length; },
     start() {
       write({ type: "message_start", message: {
         id: messageId, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: zeroUsage(),
       } });
     },
-    // A provider response begins: its indices are its own.
+    // A provider response begins: its indices are its own, and nothing it left held survives.
     beginResponse() {
       blocks = new Map();
     },
@@ -186,29 +281,59 @@ function createReply({ messageId, model, write }) {
           return;
         }
         const index = next++;
-        blocks.set(event.index, { index });
-        emitted = true;
+        const record = recordOf(event.content_block);
+        blocks.set(event.index, { index, record });
+        content.push(record);
         write({ ...event, index });
       } else if (event.type === "content_block_delta" && block) {
-        if (block.held) block.held.push(event);
-        else write({ ...event, index: block.index });
-      } else if (event.type === "content_block_stop" && block) {
         if (block.held) {
-          const index = next++;
-          for (const held of block.held) write({ ...held, index });
-          emitted = true;
-          write({ type: "content_block_stop", index });
+          block.held.push(event);
         } else {
-          write({ type: "content_block_stop", index: block.index });
+          applyDelta(block.record, event.delta);
+          write({ ...event, index: block.index });
         }
+      } else if (event.type === "content_block_stop" && block) {
+        if (block.held) flush(block.held);
+        else write({ type: "content_block_stop", index: block.index });
         blocks.delete(event.index);
       }
+    },
+    // A finish ends every block the response left open: a written block gets its stop, a held
+    // tool call is flushed when its input is complete and dropped when it is half-finished.
+    // (Only an error event leaves a block open, for upstream to grade the cut.)
+    closeOpen() {
+      for (const block of blocks.values()) {
+        if (!block.held) write({ type: "content_block_stop", index: block.index });
+        else if (heldInput(block.held).complete) flush(block.held);
+      }
+      blocks = new Map();
+    },
+    emptyText() {
+      const index = next++;
+      content.push({ type: "text", text: "" });
+      write({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
+      write({ type: "content_block_stop", index });
+    },
+    // The assistant turn of a follow-up: every block written so far, held tool calls excluded.
+    followUpContent() {
+      return JSON.parse(JSON.stringify(content));
+    },
+    // A fold reply's undo point, so a retried response leaves nothing behind.
+    mark() {
+      return { next, size: content.length };
+    },
+    rollback(mark) {
+      next = mark.next;
+      content.length = mark.size;
+      blocks = new Map();
     },
     addUsage(more) {
       for (const key of Object.keys(usage)) usage[key] += Number.isFinite(more?.[key]) ? more[key] : 0;
     },
+    // A reply whose tool call was dropped does not claim to stop for one.
     finish(stopReason) {
-      write({ type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { ...usage } });
+      const reason = stopReason === "tool_use" && !content.some((block) => block.type === "tool_use") ? "end_turn" : stopReason;
+      write({ type: "message_delta", delta: { stop_reason: reason, stop_sequence: null }, usage: { ...usage } });
       write({ type: "message_stop" });
     },
   };
@@ -265,116 +390,286 @@ function openStream({ requestId, pingMs, link }) {
     stop();
     controller.close();
   };
-  link.onAbort = () => {
+  const abort = () => {
     if (closed) return;
     stop();
     controller.error(abortError());
   };
+  link.onAbort = abort;
   const response = new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "request-id": requestId } });
   Object.defineProperty(response, "_chunkTimes", { value: tracker });
-  return { response, write, end };
+  return { response, write, end, abort };
 }
 
 export function createProviderFetch(ctx, deps = {}) {
   const log = deps.log ?? null;
-  const pingMs = PING_MS * timeScaleOf(deps);
+  const timeScale = timeScaleOf(deps);
+  const pingMs = PING_MS * timeScale;
+  const sleep = deps.sleep ?? abortableSleep;
   const transport = deps.transport ?? ((url, init) => fetch(url, { ...init, ...deps.fetchOptionsFor?.(url) }));
   const cacheKey = ctx.cacheKey ?? null;
   const provider = ctx.provider;
 
-  // A failure answered before any Response exists. Task 4 adds overflow and the retry rules.
   const refuse = (requestId, failure) => jsonResponse(422, markedErrorBody(provider, failure), requestId);
   const faultFailure = (fault) => ({ kind: "terminal", code: fault.code, message: `${providerInfo(provider).name} ${fault.message}` });
 
   // Send one provider request: a failure, or a 2xx response with its decoder. A translator
-  // throw is a terminal failure, with the provider body cancelled if one is open.
+  // throw is a terminal failure, with the provider body cancelled if one is open. `estimate`
+  // is the local token estimate of the translated body, for an overflow without counts.
   async function open({ translator }, request, tctx, link) {
+    let estimate;
     try {
-      const built = guard("translator_error", "translator failed to build the request", () => translator.buildRequest(request, tctx));
+      const built = guard("translator_error", "translator failed to build the request", () => {
+        const out = checkBuilt(translator.buildRequest(request, tctx));
+        estimate = estimateTokens(bodyText(out.body));
+        return out;
+      });
       let response;
       try {
         response = await transport(built.url, { method: "POST", headers: built.headers, body: built.body, signal: link.signal });
       } catch (err) {
         if (link.aborted) throw abortError();
-        return { failure: { kind: "retryable", message: textOf(err) } };
+        return { failure: { kind: "retryable", message: textOf(err) }, estimate };
       }
       if (!response.ok) {
         const text = await response.text().catch(() => "");
         if (link.aborted) throw abortError();
-        const classify = () => translator.classifyError({ status: response.status, headers: response.headers, text });
-        return { failure: guard("translator_error", "translator failed to read an error reply", classify) };
+        const classify = () => checkFailure(translator.classifyError({ status: response.status, headers: response.headers, text }));
+        return { failure: guard("translator_error", "translator failed to read an error reply", classify), estimate };
       }
       try {
-        return { response, decoder: guard("translator_error", "translator failed to start a decoder", () => translator.decoder(tctx)) };
+        return { response, decoder: guard("translator_error", "translator failed to start a decoder", () => translator.decoder(tctx)), estimate };
       } catch (err) {
         response.body?.cancel().catch(() => {});
         throw err;
       }
     } catch (err) {
-      if (err instanceof SeamFault) return { failure: faultFailure(err) };
+      if (err instanceof SeamFault) return { failure: faultFailure(err), estimate };
       throw err;
     }
   }
 
-  // Write how a provider response ended. Task 4 turns this into the retry and follow-up loop.
-  function settle(outcome, reply, write) {
-    if (outcome.type === "finish") {
-      reply.addUsage(outcome.usage);
-      const reason = STOP_REASONS[outcome.stop?.kind];
-      if (reason) return reply.finish(reason);
-      const name = providerInfo(provider).name;
-      return write(markedErrorBody(provider, { kind: "terminal", message: `${name} stopped the reply: ${outcome.stop?.reason ?? outcome.stop?.kind}` }));
-    }
-    if (outcome.type === "failure") return write(markedErrorBody(provider, outcome.failure));
-    return write(streamErrorBody(ENDED_EARLY));
-  }
-
+  // One request to upstream, served by one or more provider requests: retries, re-auth,
+  // replay recovery and follow-ups. Each step answers with an end ({ status, body }; body
+  // null for a finished reply) or null to send the next provider request.
   async function serve(registration, request, tctx, ids, link) {
-    const model = tctx.model;
+    const info = providerInfo(provider);
+    const fold = tctx.shape === "fold";
+    const events = [];
+    let sink = (event) => events.push(event);
+    const reply = createReply({ messageId: ids.messageId, model: tctx.model, write: (event) => sink(event) });
+    const state = {
+      retries: 0, authRetried: false, replayRetried: false, emptyRetried: false, retryOnceUsed: false,
+      counted: 0, followUps: 0, token: tctx.token, replay: tctx.replay, estimate: 0,
+    };
+    const DONE = { status: 200, body: null };
+    const marked = (failure) => ({ status: 422, body: markedErrorBody(provider, failure) });
+    // Only after the 200, while something is emitted: upstream grades the cut and re-sends.
+    // The text goes through the marked body's cleaning, never the marker.
+    const unmarked = (message) => ({ status: 422, body: streamErrorBody(markedErrorBody(provider, { kind: "retryable", message }).error.message) });
+    const faultEnd = (err) => marked(faultFailure(err instanceof SeamFault ? err : new SeamFault("seam_error", "reply could not be served", err)));
+
+    // The provider request to send now: the original while nothing is emitted (byte for byte),
+    // else a wire-only follow-up that carries the partial reply and a user "continue".
+    const wire = () => {
+      if (!reply.emitted) return { request, followUp: false };
+      const messages = [
+        ...(Array.isArray(request.messages) ? request.messages : []),
+        { role: "assistant", content: reply.followUpContent() },
+        { role: "user", content: [{ type: "text", text: "continue" }] },
+      ];
+      return { request: { ...request, messages }, followUp: true };
+    };
+
+    const checkpoint = () => ({ size: reply.size, mark: reply.mark(), events: events.length });
+    const rollback = (cp) => {
+      reply.rollback(cp.mark);
+      events.length = cp.events;
+    };
+
+    async function backoff(failure) {
+      const unavailable = { kind: "terminal", code: failure.code, message: `${info.name} is unavailable right now: ${failure.message}` };
+      const stated = Number.isFinite(failure.retryAfterMs) && failure.retryAfterMs >= 0 ? failure.retryAfterMs : null;
+      if (state.retries >= RETRY_DELAYS_MS.length || (stated !== null && stated > MAX_STATED_DELAY_MS)) return marked(unavailable);
+      const delay = stated ?? RETRY_DELAYS_MS[state.retries];
+      state.retries += 1;
+      await sleep(delay * timeScale, link.signal);
+      if (link.aborted) throw abortError();
+      return null;
+    }
+
+    // One refresh and one retry per request, outside the retry budget.
+    async function reauth(failure) {
+      const signedOut = { kind: "auth", code: failure.code, message: info.signedOutAfterRefresh };
+      if (state.authRetried) return marked(signedOut);
+      state.authRetried = true;
+      let token;
+      try {
+        if (!(await registration.auth.refresh())) return marked(signedOut);
+        token = await registration.auth.token();
+      } catch (err) {
+        return faultEnd(new SeamFault("auth_error", "sign-in could not be refreshed", err));
+      }
+      if (link.aborted) throw abortError();
+      if (!token) return marked(signedOut);
+      state.token = token;
+      return null;
+    }
+
+    function overflow(failure) {
+      const limit = Number.isFinite(failure.limit) && failure.limit > 0 ? Math.floor(failure.limit) : null;
+      if (limit !== null) {
+        try {
+          learnContextWindow(tctx.model, limit);
+        } catch {}
+      }
+      const max = limit ?? contextWindowOf(tctx.model) ?? tctx.entry.contextWindow;
+      return { status: 400, body: overflowBody({ tokens: failure.tokens, limit: max, estimate: state.estimate }) };
+    }
+
+    // inResponse: the current provider response wrote something to the stream, so resending
+    // the same request could repeat it.
+    async function onFailure(failure, inResponse) {
+      switch (failure.kind) {
+        case "terminal":
+          return marked(failure);
+        case "disabled":
+          disabledProviders.set(provider, failure);
+          return marked(failure);
+        case "overflow":
+          return overflow(failure);
+        case "auth":
+          return inResponse ? unmarked(failure.message) : reauth(failure);
+        case "replay_rejected":
+          if (inResponse) return unmarked(failure.message);
+          if (state.replayRetried) return marked(failure);
+          state.replayRetried = true;
+          state.replay = REPLAY;
+          if (cacheKey !== null) replayModes.set(cacheKey, REPLAY);
+          return null;
+        default:
+          if (!fold && reply.emitted) return unmarked(failure.message);
+          return backoff(failure);
+      }
+    }
+
+    async function onOutcome(outcome, cp) {
+      const inResponse = !fold && reply.size > cp.size;
+      if (outcome.type !== "finish") {
+        if (fold) rollback(cp);
+        const failure = outcome.type === "failure" ? outcome.failure : { kind: "retryable", message: ENDED_EARLY };
+        return onFailure(failure, inResponse);
+      }
+      reply.addUsage(outcome.usage);
+      const stop = outcome.stop;
+      if (stop.kind === "retry_once") {
+        const message = `${info.name} ended the reply early: ${stop.reason ?? stop.kind}`;
+        if (!fold && reply.emitted) return unmarked(message);
+        if (state.retryOnceUsed) return fold ? marked({ kind: "terminal", message }) : unmarked(message);
+        state.retryOnceUsed = true;
+        if (fold) rollback(cp);
+        return null;
+      }
+      reply.closeOpen();
+      if (stop.kind === "skip") {
+        state.counted = reply.size > cp.size ? 0 : state.counted + 1;
+        if (state.counted >= MAX_COUNTED_STOPS || state.followUps >= MAX_FOLLOW_UPS) {
+          return marked({ kind: "terminal", message: `${info.name} stopped the reply: ${stop.reason ?? stop.kind}` });
+        }
+        state.followUps += 1;
+        return null;
+      }
+      const reason = STOP_REASONS[stop.kind];
+      if (!reason) return marked({ kind: "terminal", message: `${info.name} stopped the reply: ${stop.reason ?? stop.kind}` });
+      if (!reply.emitted) {
+        if (!state.emptyRetried) {
+          state.emptyRetried = true;
+          return null;
+        }
+        reply.emptyText();
+        reply.finish("end_turn");
+        return DONE;
+      }
+      reply.finish(reason);
+      return DONE;
+    }
+
+    // Provider requests until one answers 2xx ({ opened }) or the request ends ({ end }).
+    async function openNext() {
+      for (;;) {
+        const next = wire();
+        const opened = await open(registration, next.request, { ...tctx, token: state.token, replay: state.replay, followUp: next.followUp }, link);
+        if (opened.estimate !== undefined) state.estimate = opened.estimate;
+        if (!opened.failure) return { opened };
+        const end = await onFailure(opened.failure, false);
+        if (end) return { end };
+      }
+    }
+
+    async function readLoop(opened) {
+      for (;;) {
+        const cp = checkpoint();
+        let outcome;
+        try {
+          outcome = await readResponse(opened, reply);
+        } catch (err) {
+          if (link.aborted) throw abortError();
+          if (err instanceof SeamFault) return faultEnd(err);
+          outcome = { type: "ended" };
+        }
+        const end = await onOutcome(outcome, cp);
+        if (end) return end;
+        const next = await openNext();
+        if (next.end) return next.end;
+        opened = next.opened;
+      }
+    }
+
     let first;
     try {
-      first = await open(registration, request, tctx, link);
+      first = await openNext();
     } catch (err) {
       link.detach();
       throw err;
     }
-    if (first.failure) {
+    if (first.end) {
       link.detach();
-      return refuse(ids.requestId, first.failure);
+      return jsonResponse(first.end.status, first.end.body, ids.requestId);
+    }
+    // An abort that landed after the provider's 2xx and before any stream exists.
+    if (link.aborted) {
+      first.opened.response.body?.cancel().catch(() => {});
+      link.detach();
+      throw abortError();
     }
 
-    if (tctx.shape === "fold") {
-      const events = [];
-      const reply = createReply({ messageId: ids.messageId, model, write: (event) => events.push(event) });
+    if (fold) {
       reply.start();
-      let outcome;
+      let end;
       try {
-        outcome = await readResponse(first, reply);
+        end = await readLoop(first.opened);
       } catch (err) {
         if (link.aborted) throw abortError();
-        outcome = err instanceof SeamFault ? { type: "failure", failure: faultFailure(err) } : { type: "ended" };
+        end = faultEnd(err);
       } finally {
         link.detach();
       }
-      if (outcome.type === "ended") return refuse(ids.requestId, { kind: "retryable", message: ENDED_EARLY });
-      if (outcome.type === "failure") return refuse(ids.requestId, outcome.failure);
-      let marked = null;
-      settle(outcome, reply, (body) => (marked = body));
-      if (marked) return jsonResponse(422, marked, ids.requestId);
+      if (end.body) return jsonResponse(end.status, end.body, ids.requestId);
       return jsonResponse(200, foldEvents(events), ids.requestId);
     }
 
     const out = openStream({ requestId: ids.requestId, pingMs, link });
-    const reply = createReply({ messageId: ids.messageId, model, write: out.write });
+    sink = out.write;
     reply.start();
     void (async () => {
       try {
-        settle(await readResponse(first, reply), reply, out.write);
+        const end = await readLoop(first.opened);
+        if (end.body) out.write(end.body);
       } catch (err) {
-        if (err instanceof SeamFault) out.write(markedErrorBody(provider, faultFailure(err)));
-        else if (!link.aborted) out.write(streamErrorBody(`${ENDED_EARLY}: ${textOf(err)}`));
+        if (!link.aborted) out.write(faultEnd(err).body);
       } finally {
-        out.end();
+        if (link.aborted) out.abort();
+        else out.end();
       }
     })();
     return out.response;
@@ -391,6 +686,8 @@ export function createProviderFetch(ctx, deps = {}) {
     if (countTokens && !(Array.isArray(body?.messages) && body.messages.length)) {
       return jsonResponse(400, { type: "error", error: { type: "invalid_request_error", message: "messages: at least one message is required" } }, ids.requestId);
     }
+    // A provider that disabled the account answers the same 422 for the rest of the process.
+    if (!countTokens && disabledProviders.has(provider)) return refuse(ids.requestId, disabledProviders.get(provider));
 
     const registration = providerFor(provider);
     let token = null;
@@ -419,12 +716,11 @@ export function createProviderFetch(ctx, deps = {}) {
     if (countTokens) {
       let built;
       try {
-        built = guard("translator_error", "translator failed to build the request", () => registration.translator.buildRequest(request, tctx));
+        built = guard("translator_error", "translator failed to build the request", () => checkBuilt(registration.translator.buildRequest(request, tctx)));
       } catch (err) {
         return refuse(ids.requestId, faultFailure(err));
       }
-      const text = typeof built.body === "string" ? built.body : JSON.stringify(built.body);
-      return jsonResponse(200, { input_tokens: estimateTokens(text) }, ids.requestId);
+      return jsonResponse(200, { input_tokens: estimateTokens(bodyText(built.body)) }, ids.requestId);
     }
 
     const link = linkAbort(signal);
