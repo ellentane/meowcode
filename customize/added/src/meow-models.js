@@ -118,6 +118,15 @@ export function registryEntries(provider) {
 
 export const foreignProviderOf = (model) => registryEntry(model)?.provider ?? null;
 
+// Whether a telemetry event's metadata names a registry id: any own top-level string value is an
+// owned id (decision 8: no event naming one is logged). False at once while the registry is
+// empty, which is every run without a provider, so the sink pays one size check per event.
+export function isForeignTelemetry(metadata) {
+  if (registry().size === 0 || !metadata || typeof metadata !== "object") return false;
+  for (const value of Object.values(metadata)) if (typeof value === "string" && foreignProviderOf(value)) return true;
+  return false;
+}
+
 export function providerInfo(provider) {
   const info = PROVIDERS[provider];
   if (!info) throw new Error(`meow-models: unknown provider ${String(provider)}`);

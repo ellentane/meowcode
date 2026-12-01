@@ -1,0 +1,115 @@
+// Patch 79 (provider guards) on the files a build produced: the request-path side channels that
+// have no meaning for a registry id stay off it. Upstream's output-limit resend and API
+// resumption would repeat a request the translator already cut, the cache-break diagnosis reads
+// Claude's cache counters, and a telemetry event naming a registry id in any top-level field is
+// dropped (decision 8).
+// Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. Skipped only where there
+// is no tree at all.
+import "./support/provider-env.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import patch from "../customize/patches/79-provider-guards.js";
+import { foreignProviderOf } from "../customize/added/src/meow-models.js";
+import { finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
+import { removeTrees, roundTrip } from "./support/patch-tree.js";
+import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
+import { ENGINE, SRC, freshCatalog, linked } from "./support/upstream.js";
+import { link } from "./upstream-link.js";
+
+const LOOP = "agent/messaging/queued-prompt-host-hooks.js";
+const SINK_FILE = "services/telemetry/event-sinks/telemetry-event-sink.js";
+const GUARD_FILES = [LOOP, ENGINE, SINK_FILE];
+
+const present = fs.existsSync(`${SRC}/${ENGINE}`);
+const suite = present ? describe : describe.skip;
+
+const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+// the one line of `text` ending `// meowcode: provider-guards <key>`
+function insertedLine(text, key) {
+  const lines = text.split("\n").filter((l) => l.endsWith(`// meowcode: provider-guards ${key}`));
+  if (lines.length !== 1) throw new Error(`${lines.length} lines end with the provider-guards ${key} mark`);
+  return lines[0];
+}
+
+
+let fake, models;
+beforeAll(async () => {
+  fake = await startFakeProvider();
+  if (present) {
+    await freshCatalog();
+    models = await import(path.join(SRC, "meow-models.js"));
+  }
+});
+beforeEach(() => fake.reset());
+afterAll(async () => {
+  await fake?.close();
+  removeTrees();
+});
+
+suite("provider guards (patch 79)", () => {
+  // parsing the engine and the loop takes tens of seconds on a loaded machine
+  test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: GUARD_FILES, patchId: "provider-guards" }), 180000);
+
+  test("telemetry: an event naming a registry id in any top-level field is dropped", async () => {
+    const seen = [];
+    const sink = await link(SRC, SINK_FILE, { getTelemetryContext: () => ({ state: { sink: { logEvent: (n) => seen.push(n), logEventAsync: async (n) => seen.push(n) } } }) });
+    sink.get("logEvent")("a", { model: "fake-sol", inputTokens: 5 });
+    await sink.get("logEventAsync")("b", { model: "fake-sol" });
+    sink.get("logEvent")("c", { to_model: "fake-sol" });
+    sink.get("logEvent")("d", { from_model: "claude-opus-5-5", to_model: "claude-sonnet-5" });
+    sink.get("logEvent")("e", { model: "claude-opus-5-5" });
+    sink.get("logEvent")("f");
+    sink.get("logEvent")("g", { model: "Fake-Sol[1m]" });
+    expect(seen).toEqual(["d", "e", "f"]);
+  }, 120000);
+
+  test("isForeignTelemetry is false at once while the registry is empty", () => {
+    const saved = process.env.MEOWCODE_FAKE_PROVIDER;
+    delete process.env.MEOWCODE_FAKE_PROVIDER;
+    models._resetRegistry();
+    try {
+      expect(models.isForeignTelemetry({ model: "fake-sol" })).toBe(false);
+    } finally {
+      process.env.MEOWCODE_FAKE_PROVIDER = saved;
+      models._resetRegistry();
+    }
+    expect(models.isForeignTelemetry({ model: "fake-sol" })).toBe(true);
+  });
+
+  test("isForeignTelemetry reads own top-level string values only", () => {
+    const { isForeignTelemetry } = models;
+    expect(isForeignTelemetry(undefined)).toBe(false);
+    expect(isForeignTelemetry(null)).toBe(false);
+    expect(isForeignTelemetry("fake-sol")).toBe(false);
+    expect(isForeignTelemetry({})).toBe(false);
+    expect(isForeignTelemetry({ nested: { model: "fake-sol" }, list: ["fake-sol"], n: 5, flag: true })).toBe(false);
+    expect(isForeignTelemetry(Object.create({ model: "fake-sol" }))).toBe(false);
+    expect(isForeignTelemetry({ a: 1, b: "fake-sol" })).toBe(true);
+  });
+
+  test("API resumption is off for a registry id", async () => {
+    const canUse = await linked("request.messages.findLast(({");
+    expect(canUse({ model: "fake-sol", betas: ["x"], messages: [{ role: "user" }] }, "repl_main_thread")).toBe(false);
+    expect(canUse({ model: "fake-sol", betas: ["x"], messages: [{ role: "user" }] }, "repl_main_thread")).toBe(false);
+    expect(read(ENGINE)).toMatch(/function canUseApiResumption\(request, querySource\) \{\n\s+if \(foreignProviderOf\(request\.model\)\) return false; \/\/ meowcode: provider-guards api-resumption\n/);
+  }, 120000);
+
+  test("output-limit recovery nudges at once for a registry id", () => {
+    const line = insertedLine(read(LOOP), "output-limit");
+    const [, model, k] = /if \(foreignProviderOf\(([\w$]+)\)\) ([\w$]+) = false;/.exec(line);
+    const run = (id) => new Function("foreignProviderOf", model, k, `${line}\nreturn ${k};`)(foreignProviderOf, id, true);
+    expect(run("fake-sol")).toBe(false);
+    expect(run("claude-opus-5-5")).toBe(true);
+    expect(run(undefined)).toBe(true);
+    expect(run({ model: "claude-opus-5-5" })).toBe(true);
+    expect(run({ model: "fake-sol" })).toBe(false);
+  });
+
+  test("cache-break diagnosis returns early for a registry id", () => {
+    const text = read(ENGINE), line = insertedLine(text, "cache-break");
+    expect(line).toMatch(/^ *if \(foreignProviderOf\([\w$]+\.model\)\) return; \/\/ meowcode: provider-guards cache-break$/);
+    expect(text.slice(0, text.indexOf(line))).toMatch(/if \([\w$]+\([\w$]+\.model\)\) \{\n\s+return;\n\s+\}\n$/); // right after the haiku early return
+  });
+
+});
