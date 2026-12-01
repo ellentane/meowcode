@@ -14,6 +14,8 @@
 //   foreignClassifierModel  the auto-mode classifier's model while the main model is a registry
 //                        id: haiku | sonnet | opus | fable or a claude- id the registry does not
 //                        own, default haiku (patch 77-provider-helpers.js)
+//   gptDefault           the model the `gpt` alias names: a model id (lower-cased), null = the first
+//                        model on the account's list; an id that is not listed falls back at use
 // The router replaces self-routing: an old subagentSelfRouting true, with no routerMode saved
 // yet, reads as shadow, so the router watches without acting until the user turns it on.
 // Anything else in the file (an old build, a hand edit) reads as the default.
@@ -34,6 +36,12 @@ const budget = (value, fallback) => (typeof value === "number" && Number.isFinit
 const on = (value) => value !== false && value !== "off";
 // a model the classifier may run on: one of the four aliases, or an id of that family
 const CLAUDE_ID = /^claude-[a-z0-9.-]+$/;
+// a model id as the account's list spells them, in lower case
+const MODEL_ID = /^[a-z0-9][a-z0-9._-]*$/;
+const modelId = (value) => {
+  const id = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return MODEL_ID.test(id) ? id : null;
+};
 const helperModel = (value, fallback) =>
   MAX_MODELS.includes(value) || (typeof value === "string" && CLAUDE_ID.test(value) && foreignProviderOf(value) === null) ? value : fallback;
 
@@ -52,6 +60,7 @@ export function normalizeSubagentSettings(raw) {
     routerAuditBudget: budget(c.routerAuditBudget, 5),
     routerAuditModel: pick(Object.keys(AUDIT_MODELS), c.routerAuditModel, "opus-medium"),
     foreignClassifierModel: helperModel(c.foreignClassifierModel, "haiku"),
+    gptDefault: modelId(c.gptDefault),
   };
 }
 

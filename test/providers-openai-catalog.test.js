@@ -1,0 +1,35 @@
+// A model the account's list gains after upstream built its model catalog still gets a catalog
+// entry: capabilities, its window, and "recognized" (no unrecognized-model warning). Upstream builds
+// the catalog once per process and patch 76 adds the registry's entries only then, so
+// reloadForeignList puts the new ones into the index it remembered.
+// Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
+import { CLIENT, ROWS, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { ENGINE, SRC, engineLink, freshCatalog } from "./support/upstream.js";
+
+const present = fs.existsSync(`${SRC}/${ENGINE}`);
+const suite = present ? describe : describe.skip;
+const { reloadForeignList, registryEntry } = present ? await import(path.join(SRC, "meow-models.js")) : {};
+const { writeModelCache } = present ? await import(path.join(SRC, "meow-openai-models.js")) : {};
+
+suite("the model catalog follows the account's list", () => {
+  beforeAll(() => seedOpenAI(configDir, { rows: [ROWS[1]] }));
+  afterAll(() => { cleanProviders(); return freshCatalog(); });
+
+  test("a model the list gains has its entry without a new process", async () => {
+    await freshCatalog();                                         // the registry as this config has it: gpt-6-luna only
+    const caps = (await engineLink()).get("getModelCapabilities");
+    expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });
+    expect(caps("gpt-6.2-sol", [])).toMatchObject({ recognized: false });
+    writeModelCache(CLIENT, ROWS, { nowS: 1 });                   // a refresh brings gpt-6.2-sol
+    reloadForeignList();
+    expect(registryEntry("gpt-6.2-sol").contextWindow).toBe(500000);
+    expect(caps("gpt-6.2-sol", [])).toMatchObject({ recognized: true, modelContextWindow: 500000, maxOutputTokens: 32000 });
+    expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });
+    writeModelCache(CLIENT, [ROWS[0]], { nowS: 2 });              // and a later one drops gpt-6-luna
+    reloadForeignList();
+    expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: false });
+  }, 120000);
+});

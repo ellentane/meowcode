@@ -1,0 +1,157 @@
+import { CLIENT, ROWS, MODELS_JSON, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { activeRecord, isSignedIn, readStore, writeStore } from "../customize/added/src/meow-openai-auth.js";
+import {
+  MODEL_LIST_MAX_AGE_S, fetchModelList, modelsFile, parseModelList, readModelCache, readOpenAIStart, writeModelCache,
+} from "../customize/added/src/meow-openai-models.js";
+import {
+  FOREIGN_ALIASES, addForeignEntries, aliasTarget, foreignAnswer, foreignProviderOf, isForeignAlias, registryEntry,
+  reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, _resetRegistry,
+} from "../customize/added/src/meow-models.js";
+
+beforeEach(() => {
+  _resetRegistry(); cleanProviders(); setForeignSettingsReader(null);
+  delete process.env.MEOWCODE_OPENAI_API_BASE; delete process.env.MEOWCODE_OPENAI_AUTH_BASE;
+});
+afterEach(() => { cleanProviders(); setForeignSettingsReader(null); });
+
+test("parseModelList keeps listed rows, in upstream's effort vocabulary", () => {
+  expect(parseModelList(MODELS_JSON)).toEqual(ROWS.map((r) => expect.objectContaining(r)));
+  expect(parseModelList(MODELS_JSON).map((r) => r.id)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+  expect(parseModelList(MODELS_JSON)[0].effortLevels).not.toContain("ultra");
+  expect("parallelToolCalls" in parseModelList(MODELS_JSON)[0]).toBe(false);
+  for (const junk of [null, {}, { models: "x" }, { models: [{ slug: 3, visibility: "list" }] }]) expect(parseModelList(junk)).toEqual([]);
+});
+test("parseModelList: defaults, strings, booleans and lowercase ids", () => {
+  const one = (over) => parseModelList({ models: [{ slug: "gpt-x", visibility: "list", ...over }] })[0];
+  expect(one({ supported_reasoning_levels: ["high", { effort: "low" }, { effort: "ultra" }, 3, null, "high"], default_reasoning_level: "ultra" }))
+    .toMatchObject({ effortLevels: ["high", "low"], defaultEffort: "high" });                       // ultra default: no medium, first level
+  expect(one({ supported_reasoning_levels: ["low", "medium"], default_reasoning_level: "ultra" }).defaultEffort).toBe("medium");
+  expect(one({ supported_reasoning_levels: ["low", "high"], default_reasoning_level: "high" }).defaultEffort).toBe("high");
+  expect("effortLevels" in one({ supported_reasoning_levels: ["ultra"] })).toBe(false);              // nothing usable: the registry's fallback
+  expect(one({ context_window: 1.5 }).contextWindow).toBeUndefined(); expect(one({ context_window: 0 }).contextWindow).toBeUndefined();
+  expect(one({ context_window: "9" }).contextWindow).toBeUndefined(); expect(one({ context_window: 9000 }).contextWindow).toBe(9000);
+  expect(one({ supports_parallel_tool_calls: false }).parallelToolCalls).toBe(false);
+  expect(one({ supports_parallel_tool_calls: true }).parallelToolCalls).toBe(true);
+  expect(one({ input_modalities: ["text"] })).toMatchObject({ imageInput: false, pdfInput: false });
+  expect(one({ input_modalities: ["image", "text"] })).toMatchObject({ imageInput: true, pdfInput: true });
+  expect(one({})).toMatchObject({ imageInput: false, pdfInput: false, displayName: "gpt-x" });
+  expect(one({ display_name: "GPT X", description: "d" })).toMatchObject({ displayName: "GPT X", description: "d" });
+  expect(one({ slug: "GPT-6.3-Sol" }).id).toBe("gpt-6.3-sol");
+  expect(parseModelList({ models: [{ slug: "a", visibility: "hide" }, { slug: "b" }, "c", null, { slug: "d", visibility: "list" }] }).map((r) => r.id)).toEqual(["d"]);
+});
+test("fetchModelList sends the token and nothing else", async () => {
+  const seen = [];
+  const rows = await fetchModelList({ token: "at-1", fetchImpl: async (url, init) => (seen.push([url, init]), new Response(JSON.stringify(MODELS_JSON))) });
+  expect(rows.length).toBe(2); expect(seen[0][0]).toBe("https://api.openai.com/v1/models");
+  expect(Object.fromEntries(new Headers(seen[0][1].headers))).toEqual({ authorization: "Bearer at-1", accept: "application/json" });
+  await expect(fetchModelList({ token: "x", fetchImpl: async () => new Response("no", { status: 401 }) })).rejects.toThrow();
+  await expect(fetchModelList({ token: "x", fetchImpl: async () => new Response("<html>") })).rejects.toThrow();
+  process.env.MEOWCODE_OPENAI_API_BASE = "http://127.0.0.1:9/v1/";
+  await fetchModelList({ token: "x", fetchImpl: async (url) => (seen.push([url]), new Response("{}")) });
+  expect(seen.at(-1)[0]).toBe("http://127.0.0.1:9/v1/models");
+});
+test("the cache is keyed by account", () => {
+  writeModelCache("oaiapp_a", ROWS, { nowS: 100 }); writeModelCache("oaiapp_b", ROWS.slice(1), { nowS: 200 });
+  expect(readModelCache("oaiapp_a")).toEqual({ fetchedAt: 100, rows: ROWS }); expect(readModelCache("oaiapp_b").rows.map((r) => r.id)).toEqual(["gpt-6-luna"]);
+  expect(fs.statSync(modelsFile()).mode & 0o777).toBe(0o600); expect(readModelCache("oaiapp_c")).toBeNull();
+  expect(fs.readdirSync(path.dirname(modelsFile()))).toEqual(["openai-models.json"]);     // no temp file left
+  expect(MODEL_LIST_MAX_AGE_S).toBe(3600);
+});
+test("a corrupt or hand-edited cache reads as no cache or clean rows, never throws", () => {
+  fs.mkdirSync(path.dirname(modelsFile()), { recursive: true });
+  for (const text of ["{not json", "", "[]", "null", '{"version":9}', '{"accounts":{"a":5}}']) { fs.writeFileSync(modelsFile(), text); expect(readModelCache("a")).toBeNull(); }
+  fs.writeFileSync(modelsFile(), JSON.stringify({ version: 1, accounts: { a: { fetchedAt: 5, rows: [{ id: "GPT-Y", effortLevels: ["low", "ultra"], contextWindow: -1 }, { id: 3 }, null] } } }));
+  expect(readModelCache("a")).toMatchObject({ fetchedAt: 5, rows: [{ id: "gpt-y", effortLevels: ["low"], defaultEffort: "low" }] });
+  expect(readModelCache("a").rows[0].contextWindow).toBeUndefined();
+  fs.writeFileSync(modelsFile(), "{not json");
+  writeModelCache("b", ROWS, { nowS: 7 });                                                  // a bad file is replaced, not fatal
+  expect(readModelCache("b").fetchedAt).toBe(7);
+  expect(readModelCache("a")).toBeNull();
+});
+test("the registry owns the active account's rows, signed out too", () => {
+  seedOpenAI(configDir, { signedIn: false });
+  expect(foreignProviderOf("gpt-6.2-sol")).toBe("openai");
+  // hasFacts is not pinned: once Plan 1c commits the GPT docs facts, these ids have facts too
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ provider: "openai", displayName: "GPT-6.2-Sol", contextWindow: 500000, effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low", listed: true, planLabel: "ChatGPT plan", parallelToolCalls: true, imageInput: true, pdfInput: true });
+  expect(signedInAtStart("openai")).toBe(false);
+  writeModelCache("oaiapp_other", [{ ...ROWS[0], id: "gpt-other" }], { nowS: 1 }); _resetRegistry();
+  expect(foreignProviderOf("gpt-other")).toBeNull();                    // not the active account's
+  expect(registryEntry("fake-sol").listed).toBe(false);                 // every entry carries the field
+});
+test("readOpenAIStart: the active account's rows, never a throw", () => {
+  expect(readOpenAIStart()).toEqual({ signedIn: false, clientId: null, rows: [] });
+  seedOpenAI(configDir); expect(readOpenAIStart()).toEqual({ signedIn: true, clientId: CLIENT, rows: ROWS });
+  fs.writeFileSync(modelsFile(), "{not json"); expect(readOpenAIStart()).toEqual({ signedIn: true, clientId: CLIENT, rows: [] });
+});
+test("a listed id with capitals is owned and routed in lower case", () => {
+  seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "GPT-6.3-Sol" }, ROWS[1]] });
+  expect(foreignProviderOf("GPT-6.3-Sol")).toBe("openai"); expect(foreignProviderOf("gpt-6.3-sol")).toBe("openai");
+  expect(registryEntry("GPT-6.3-SOL").id).toBe("gpt-6.3-sol");
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6.3-sol" })); expect(aliasTarget("gpt")).toBe("gpt-6.3-sol");
+  _resetRegistry(); setForeignSettingsReader(null); expect(aliasTarget("gpt")).toBe("gpt-6.3-sol");    // the first listed, lower case
+});
+test("signedInAtStart is frozen; signedInNow reads the file", () => {
+  seedOpenAI(configDir); expect(signedInAtStart("openai")).toBe(true);
+  const s = readStore(); s.accounts[CLIENT].refresh_token = null; writeStore(s);
+  expect(signedInAtStart("openai")).toBe(true); expect(signedInNow("openai")).toBe(false);
+  expect(isSignedIn(readStore())).toBe(false); expect(activeRecord(readStore()).client_id).toBe(CLIENT);
+  expect([signedInAtStart("fake"), signedInNow("fake"), signedInAtStart("google"), signedInNow("google")]).toEqual([true, true, false, false]);
+});
+test("gpt: gptDefault when listed, else the first listed; frozen", () => {
+  seedOpenAI(configDir);
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6-luna" })); expect(aliasTarget("gpt")).toBe("gpt-6-luna");
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6.2-sol" })); expect(aliasTarget("gpt")).toBe("gpt-6-luna");
+  _resetRegistry(); setForeignSettingsReader(() => ({ gptDefault: "gpt-nope" })); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
+  expect(registryEntry("GPT").id).toBe("gpt-6.2-sol"); expect(isForeignAlias("gpt")).toBe(true); expect(isForeignAlias("opus")).toBe(false);
+  expect(FOREIGN_ALIASES).toEqual({ gpt: "openai" }); expect(aliasTarget("opus")).toBeNull();
+  for (const v of [null, undefined, 3, {}, "gpt-6-luna"]) expect(isForeignAlias(v)).toBe(false);
+});
+test("a settings reader that throws leaves the target unfrozen", () => {
+  seedOpenAI(configDir);
+  setForeignSettingsReader(() => { throw new Error("Config accessed before allowed"); }); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6-luna" })); expect(aliasTarget("gpt")).toBe("gpt-6-luna");
+});
+test("no settings reader yet: not frozen", () => {
+  seedOpenAI(configDir); setForeignSettingsReader(null); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
+  setForeignSettingsReader(() => ({ gptDefault: "gpt-6-luna" })); expect(aliasTarget("gpt")).toBe("gpt-6-luna");
+});
+test("gpt with no target is owned and is a placeholder", () => {
+  expect(foreignProviderOf("gpt")).toBe("openai"); expect(aliasTarget("gpt")).toBeNull();
+  const e = registryEntry("gpt");
+  expect(e).toMatchObject({ id: "gpt", provider: "openai", hasFacts: false, listed: false, contextWindow: 128000, planLabel: "ChatGPT plan", bytesPerToken: 4 });
+  expect(e.effortWire).toEqual({ low: "low", medium: "medium", high: "high" }); expect(Object.isFrozen(e)).toBe(true);
+  expect(foreignAnswer("bytesPerToken", "gpt")).toBe(4);
+});
+test("a list that arrives later is picked up by the alias, which was not frozen on nothing", () => {
+  setForeignSettingsReader(() => ({ gptDefault: null })); expect(aliasTarget("gpt")).toBeNull();
+  seedOpenAI(configDir); reloadForeignList(); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
+});
+test("reloadForeignList: a refreshed list replaces the rows, and the rebuilt catalog gains its entries", () => {
+  seedOpenAI(configDir, { rows: [ROWS[1]] });
+  const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };
+  addForeignEntries(index);
+  expect(index.entriesById.get("gpt-6-luna").context.window).toBe(272000);
+  expect(index.entriesById.has("gpt-6.2-sol")).toBe(false);
+  writeModelCache(CLIENT, [{ ...ROWS[0], id: "GPT-6.2-Sol" }, { ...ROWS[1], contextWindow: 300000 }], { nowS: 9 });
+  reloadForeignList();
+  expect(index.entriesById.get("gpt-6.2-sol").display_name).toBe("GPT-6.2-Sol");           // a model the refresh added
+  expect(index.entriesById.get("gpt-6.2-sol[1m]")).toBe(index.entriesById.get("gpt-6.2-sol"));
+  expect(index.catalogIdByProviderId.get("gpt-6.2-sol")).toBe("gpt-6.2-sol");
+  expect(index.entriesById.get("gpt-6-luna").context.window).toBe(300000);                  // one it changed
+  expect(registryEntry("gpt-6.2-sol").contextWindow).toBe(500000);
+  writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
+  expect(index.entriesById.has("gpt-6-luna")).toBe(false); expect(index.catalogIdByProviderId.has("gpt-6-luna[1m]")).toBe(false);   // one it dropped
+  expect(registryEntry("gpt-6-luna")).toBeNull();
+  expect(index.entriesById.has("fake-sol")).toBe(true);                                      // the fake's stay
+  expect(signedInAtStart("openai")).toBe(true);
+});
+test("addForeignEntries on a second index does not touch the first", () => {
+  seedOpenAI(configDir);
+  const mk = () => ({ catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() });
+  const a = mk(), b = mk(); addForeignEntries(a); addForeignEntries(b);
+  writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
+  expect(b.entriesById.has("gpt-6-luna")).toBe(false); expect(a.entriesById.has("gpt-6-luna")).toBe(true);   // only the newest index is kept current
+});

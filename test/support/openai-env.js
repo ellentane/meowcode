@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { providersDir } from "../../customize/added/src/meow-openai-auth.js";
+import { writeModelCache } from "../../customize/added/src/meow-openai-models.js";
 import { configDir } from "./provider-env.js";
 
 // realpath of the nearest existing ancestor plus the rest, so a path that is not there yet (or a
@@ -53,13 +54,38 @@ export const V1_STORE = {
 // A version 2 record (times in Unix seconds) for the default test account.
 export const v2Record = (over = {}) => ({ ...JSON.parse(JSON.stringify(V1_STORE.accounts["user-1"])), expires_at: 1795718043, ...over });
 
-// Writes a version 2 providers/openai.json under `dir`, which must be a temp dir. `rows` and
-// `fetchedAt` are for the model cache that Task 4 adds; until then they are accepted and unused.
+const LEVELS = ["low", "medium", "high", "xhigh", "max"];
+
+// The two listed models the tests use, as the registry's ListedRow (what parseModelList gives for
+// MODELS_JSON): the first has a 500000 window and defaults to low, the second 272000 and medium.
+export const ROWS = [
+  { id: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", contextWindow: 500000, effortLevels: LEVELS, defaultEffort: "low", imageInput: true, pdfInput: true },
+  { id: "gpt-6-luna", displayName: "GPT-6-Luna", contextWindow: 272000, effortLevels: LEVELS, defaultEffort: "medium", imageInput: true, pdfInput: true },
+];
+
+// A GET /v1/models body in the Codex catalog shape the live test saw (report row 4): `ultra` is a
+// level upstream has no word for, supports_parallel_tool_calls is null, and one row is hidden.
+const catalogRow = (row, defaultLevel) => ({
+  slug: row.id, display_name: row.displayName, description: `${row.displayName} test row`, visibility: "list",
+  context_window: row.contextWindow, max_context_window: row.contextWindow * 2,
+  supported_reasoning_levels: [...LEVELS, "ultra"].map((effort) => ({ effort, description: `${effort} effort` })),
+  default_reasoning_level: defaultLevel, supports_parallel_tool_calls: null, input_modalities: ["text", "image"],
+});
+export const MODELS_JSON = {
+  models: [
+    catalogRow(ROWS[0], "low"), catalogRow(ROWS[1], "medium"),
+    { ...catalogRow({ id: "gpt-reserve", displayName: "GPT-Reserve", contextWindow: 100000 }, "medium"), visibility: "hide" },
+  ],
+};
+
+// Writes a version 2 providers/openai.json under `dir`, which must be a temp dir, and the account's
+// model cache beside it (`rows`, default ROWS, written at `fetchedAt` Unix seconds, default now;
+// `rows: null` writes no cache).
 export function seedOpenAI(dir, opts = {}) {
   if (!underTemp(dir)) throw new Error(`openai-env: seedOpenAI refuses ${dir}: not under the temp dir`);
   const nowS = Math.floor(Date.now() / 1000);
   const { clientId = CLIENT, subject = "user-1", email = "test@example.com", accessToken = "at-1", refreshToken = "rt-1",
-    expiresAt = nowS + 3600, earliestRefreshAt = null, signedIn = true } = opts;
+    expiresAt = nowS + 3600, earliestRefreshAt = null, signedIn = true, rows = ROWS, fetchedAt = null } = opts;
   const record = v2Record({ client_id: clientId, subject, email,
     id_token: signedIn ? "idt-1" : null, access_token: signedIn ? accessToken : null, refresh_token: signedIn ? refreshToken : null,
     expires_at: expiresAt, earliest_refresh_at: earliestRefreshAt });
@@ -68,6 +94,7 @@ export function seedOpenAI(dir, opts = {}) {
   const providers = path.join(dir, "providers");
   fs.mkdirSync(providers, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(providers, "openai.json"), JSON.stringify(store, null, 2), { mode: 0o600 });
+  if (rows !== null) writeModelCache(clientId, rows, { nowS: fetchedAt ?? nowS, file: path.join(providers, "openai-models.json") });
 }
 
 // An in-process stand-in for upstream's acquireFileLock: the same `<file>.lock` directory,

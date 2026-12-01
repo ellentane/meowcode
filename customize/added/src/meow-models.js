@@ -1,7 +1,8 @@
 // The registry of foreign models (no claude-* id): which ids belong to another provider, and
 // everything the rest of the seam asks about them. foreignProviderOf is the one switch.
-// Sources, in order of precedence per field: the account's model list, the docs facts
-// (meow-models-facts.js), the hand-kept table (meow-models-hand.js), conservative defaults.
+// Sources, in order of precedence per field: the account's model list (the cached one, read once
+// at start and again on reloadForeignList), the docs facts (meow-models-facts.js), the hand-kept
+// table (meow-models-hand.js), conservative defaults.
 // Learned context windows live apart from the registry (providers/windows.json) and are
 // applied on read. No network: this module only reads and writes that one small file.
 import fs from "node:fs";
@@ -9,6 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { CONSERVATIVE, FAKE_MODELS, HAND_KEPT, PROVIDERS } from "./meow-models-hand.js";
 import { DOCS_FACTS } from "./meow-models-facts.js";
+import { isSignedIn, readStore } from "./meow-openai-auth.js";
+import { readOpenAIStart } from "./meow-openai-models.js";
 
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 // Forks that stay off while the main model is foreign (they feed Claude-only side channels).
@@ -39,6 +42,7 @@ function finishEntry(id, fields) {
     effortWire: Object.fromEntries(fields.effortLevels.map((level) => [level, level])),
     imageLimits: fields.imageLimits ? { ...fields.imageLimits } : null,
     bytesPerToken: 4,
+    listed: fields.listed === true,
   });
 }
 
@@ -49,10 +53,11 @@ function fromSources(id, provider, facts, listedRow, hand) {
     provider,
     displayName: listedRow?.displayName ?? facts?.displayName ?? hand?.displayName ?? id,
     hasFacts: !!facts,
+    listed: !!listedRow,
     contextWindow: listedRow?.contextWindow ?? Math.min(facts?.contextWindow ?? base.contextWindow, hand?.contextCap ?? Infinity),
     maxOutput: facts?.maxOutput ?? base.maxOutput,
-    effortLevels: listedRow?.effortLevels ?? facts?.effortLevels ?? base.effortLevels,
-    defaultEffort: listedRow?.defaultEffort ?? facts?.defaultEffort ?? base.defaultEffort,
+    effortLevels: listedRow?.effortLevels?.length ? listedRow.effortLevels : facts?.effortLevels ?? base.effortLevels,
+    defaultEffort: listedRow?.effortLevels?.length ? listedRow.defaultEffort : facts?.defaultEffort ?? base.defaultEffort,
     effortForm: base.effortForm,
     effortPerRequest: base.effortPerRequest,
     imageInput: listedRow?.imageInput ?? (modalities ? modalities.includes("image") : base.imageInput),
@@ -65,23 +70,110 @@ function fromSources(id, provider, facts, listedRow, hand) {
 }
 
 // Pure. The ids owned are the docs facts', the listed ones and, when enabled, the fake's. A
-// hand-kept row alone owns nothing. Learned windows are not applied here.
+// hand-kept row alone owns nothing. Every key is lower case, however the source spelled it: a
+// mixed-case id from a list would otherwise reach the router as an id nobody owns. Learned
+// windows are not applied here.
 export function buildRegistry({ handKept, facts, listed, fakeEnabled }) {
-  const owned = new Map(); // id -> { provider, listedRow }
-  for (const [id, row] of Object.entries(facts ?? {})) if (CONSERVATIVE[row?.provider]) owned.set(id, { provider: row.provider });
+  const lowered = (table) => new Map(Object.entries(table ?? {}).map(([id, row]) => [id.toLowerCase(), row]));
+  const factsByKey = lowered(facts), handByKey = lowered(handKept);
+  const owned = new Map(); // key -> { provider, listedRow }
+  for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider]) owned.set(key, { provider: row.provider });
   for (const provider of Object.keys(CONSERVATIVE)) {
-    for (const row of listed?.[provider] ?? []) if (typeof row?.id === "string" && row.id) owned.set(row.id, { provider, listedRow: row });
+    for (const row of listed?.[provider] ?? []) {
+      if (typeof row?.id === "string" && row.id) owned.set(row.id.toLowerCase(), { provider, listedRow: row });
+    }
   }
   const registry = new Map();
-  for (const [id, { provider, listedRow }] of owned) registry.set(id, fromSources(id, provider, facts?.[id], listedRow, handKept?.[id]));
+  for (const [key, { provider, listedRow }] of owned) registry.set(key, fromSources(key, provider, factsByKey.get(key), listedRow, handByKey.get(key)));
   if (fakeEnabled) for (const [id, fields] of Object.entries(FAKE_MODELS)) registry.set(id, finishEntry(id, fields));
   return registry;
 }
 
+// What the process saw of the OpenAI account when the registry was first used: whether it was
+// signed in, and the active account's cached list. Frozen for the session; signedInAtStart reads
+// it. The rows are what the registry owns until reloadForeignList replaces them.
+let start = null;
+let listedOpenAI = null;
+const openaiStart = () => (start ??= readOpenAIStart());
+
 let memo = null;
 function registry() {
-  if (!memo) memo = buildRegistry({ handKept: HAND_KEPT, facts: DOCS_FACTS, listed: {}, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER });
+  if (!memo) {
+    const listed = { openai: listedOpenAI ?? openaiStart().rows };
+    memo = buildRegistry({ handKept: HAND_KEPT, facts: DOCS_FACTS, listed, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER });
+  }
   return memo;
+}
+
+// ---- aliases and the sign-in snapshot --------------------------------------------------------------
+
+// An alias names a provider's default model; the provider owns the alias name itself.
+export const FOREIGN_ALIASES = Object.freeze({ gpt: "openai" });
+const aliasKey = (name) => {
+  const key = typeof name === "string" ? keyOf(name) : null;
+  return key !== null && Object.hasOwn(FOREIGN_ALIASES, key) ? key : null;
+};
+export const isForeignAlias = (name) => aliasKey(name) !== null;
+
+// The reader of the user's settings (`{ gptDefault }`), installed by meow-provider-client.js; null
+// uninstalls it (tests). It cannot be imported here: it lives in the built tree and reads the
+// global config, which throws until upstream has allowed config reads.
+let settingsReader = null;
+export function setForeignSettingsReader(fn) {
+  settingsReader = typeof fn === "function" ? fn : null;
+}
+
+// The ids of the provider's list, in the list's order, that the registry still owns.
+function listedIds(provider) {
+  const rows = provider === "openai" ? listedOpenAI ?? openaiStart().rows : [];
+  const reg = registry();
+  return rows.map((row) => row.id.toLowerCase()).filter((id) => reg.get(id)?.provider === provider);
+}
+
+// The alias's target: the setting when it names a listed id of the alias's provider, else the first
+// listed one, else null. Frozen for the session once found, but only by a call that could read the
+// settings: no reader installed yet (patch 80's alias row can run first) or one that throws counts
+// as "no setting" and is not remembered, and an empty list is not remembered either, so a list that
+// arrives later still gives the alias a target.
+const frozenTargets = new Map();
+export function aliasTarget(name) {
+  const key = aliasKey(name);
+  if (key === null) return null;
+  if (frozenTargets.has(key)) return frozenTargets.get(key);
+  const provider = FOREIGN_ALIASES[key];
+  let setting = null, read = false;
+  if (settingsReader) {
+    try {
+      const value = settingsReader()?.[`${key}Default`];
+      setting = typeof value === "string" ? value.trim().toLowerCase() : null;
+      read = true;
+    } catch {}
+  }
+  const ids = listedIds(provider);
+  const target = setting !== null && ids.includes(setting) ? setting : ids[0] ?? null;
+  if (read && target !== null) frozenTargets.set(key, target);
+  return target;
+}
+
+// Whether the provider was signed in when the process started (frozen: it decides the aliases, the
+// Agent enum and the guide), and whether it is now (read from the token file on every call).
+export function signedInAtStart(provider) {
+  if (provider === "fake") return true;
+  return provider === "openai" ? openaiStart().signedIn : false;
+}
+export function signedInNow(provider) {
+  if (provider === "fake") return true;
+  return provider === "openai" ? isSignedIn(readStore()) : false;
+}
+
+// The placeholder for an alias with no listed target: conservative facts under the alias's name.
+const placeholders = new Map();
+function placeholderFor(key) {
+  if (!placeholders.has(key)) {
+    const provider = FOREIGN_ALIASES[key];
+    placeholders.set(key, finishEntry(key, { ...CONSERVATIVE[provider], provider, displayName: key.toUpperCase(), hasFacts: false, knowledgeCutoff: null }));
+  }
+  return placeholders.get(key);
 }
 
 // Learned context windows: { [id]: tokens }, from providers/windows.json beside the sign-in
@@ -105,7 +197,8 @@ function learnedWindows() {
 
 export function registryEntry(model) {
   const key = keyOf(model);
-  const entry = key === null ? undefined : registry().get(key);
+  const alias = aliasKey(key);
+  const entry = key === null ? undefined : alias !== null ? (registry().get(aliasTarget(alias)) ?? placeholderFor(alias)) : registry().get(key);
   if (!entry) return null;
   const window = learnedWindows()[entry.id];
   return window === undefined ? entry : Object.freeze({ ...entry, contextWindow: window });
@@ -116,13 +209,17 @@ export function registryEntries(provider) {
   return ids.map((id) => registryEntry(id)).filter((entry) => !provider || entry.provider === provider);
 }
 
-export const foreignProviderOf = (model) => registryEntry(model)?.provider ?? null;
+// An alias name is owned by its provider whether or not it has a target, and without reading the
+// settings: this is asked of every model string upstream handles.
+export function foreignProviderOf(model) {
+  const alias = aliasKey(keyOf(model));
+  return alias !== null ? FOREIGN_ALIASES[alias] : registryEntry(model)?.provider ?? null;
+}
 
-// Whether a telemetry event's metadata names a registry id: any own top-level string value is an
-// owned id (decision 8: no event naming one is logged). False at once while the registry is
-// empty, which is every run without a provider, so the sink pays one size check per event.
+// Whether a telemetry event's metadata names a registry id or an alias: any own top-level string
+// value is an owned id (decision 8: no event naming one is logged).
 export function isForeignTelemetry(metadata) {
-  if (registry().size === 0 || !metadata || typeof metadata !== "object") return false;
+  if (!metadata || typeof metadata !== "object") return false;
   for (const value of Object.values(metadata)) if (typeof value === "string" && foreignProviderOf(value)) return true;
   return false;
 }
@@ -180,16 +277,39 @@ export function catalogEntryFor(entry) {
 }
 
 // Register every entry in upstream's catalog index under its id and its [1m] form
-// (resolveModelIdentity keeps the suffix). catalog.models is left alone.
+// (resolveModelIdentity keeps the suffix). catalog.models is left alone. Upstream builds the index
+// once per process, so the newest one is remembered with the keys put into it: when the account's
+// list changes, reloadForeignList takes those keys out and registers the new entries.
+let catalogIndex = null;
+const catalogKeys = new Set();
 export function addForeignEntries(index) {
+  if (catalogIndex === index) {
+    for (const key of catalogKeys) {
+      index.entriesById.delete(key);
+      index.catalogIdByProviderId.delete(key);
+    }
+  }
+  catalogIndex = index;
+  catalogKeys.clear();
   for (const entry of registryEntries()) {
     const catalog = catalogEntryFor(entry);
     for (const key of [entry.id, `${entry.id}[1m]`]) {
       index.entriesById.set(key, catalog);
       index.catalogIdByProviderId.set(key, entry.id);
+      catalogKeys.add(key);
     }
   }
   return index;
+}
+
+// The account's list changed (a refresh wrote the cache, or the account did): own the ids the
+// cached list now holds, and bring upstream's catalog index, if it is built, up to date so a new id
+// has its capabilities, its window and no "unrecognized model" warning. The sign-in snapshot stays
+// as it was at start, and so do alias targets already found.
+export function reloadForeignList() {
+  listedOpenAI = readOpenAIStart().rows;
+  memo = null;
+  if (catalogIndex) addForeignEntries(catalogIndex);
 }
 
 // What each Claude-only capability check answers for a foreign model (the guard table).
@@ -234,8 +354,13 @@ export function foreignForkOff(forkLabel, model) {
   return FOREIGN_FORKS_OFF.includes(forkLabel) && foreignProviderOf(model) !== null;
 }
 
-// Tests only: drop the memo and the learned map so env and file changes apply.
+// Tests only: drop the memo, the learned map, the alias targets and the start snapshot so env and
+// file changes apply. The catalog index is upstream's and is kept; the next addForeignEntries or
+// reloadForeignList brings it up to date.
 export function _resetRegistry() {
   memo = null;
   learned = null;
+  start = null;
+  listedOpenAI = null;
+  frozenTargets.clear();
 }
