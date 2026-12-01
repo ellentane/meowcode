@@ -25,7 +25,7 @@ import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
 import { latest, fetchRelease } from "./stages/fetch.js";
 import { carry, commitTree, adopt } from "./stages/names.js";
-import { customize, checkTree } from "./stages/customize.js";
+import { customizeApart, checkTree } from "./stages/customize.js";
 import { build } from "./stages/build.js";
 import { verify } from "./stages/verify.js";
 import { repair } from "./stages/repair.js";
@@ -173,7 +173,7 @@ async function make(version, named, label) {
   // a verified build is reused only with its tree (installing copies it to src/)
   if (!(fs.existsSync(bin) && readState().verified?.[id] && fs.existsSync(tree))) {
     stage("customize", label);
-    try { await customize(named.dir, tree); }
+    try { await customizeApart(named.dir, tree); }
     catch (e) { throw Object.assign(e, { stage: "customize" }); }
     stage("build", label);
     build(tree, bin, { buildId: id.split("-")[1] });

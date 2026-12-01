@@ -9,8 +9,9 @@ export const DEMINIFY = path.join(REPO, "tools/deminify");
 // the babel toolchain lives with the deminify tools; scripts that import it bare need NODE_PATH
 export const NODE_PATH = path.join(DEMINIFY, "node_modules");
 
-const t0 = Date.now();
-export const log = (...a) => console.log(`[fork ${((Date.now() - t0) / 1000).toFixed(0)}s]`, ...a);
+// a stage run in a child process (customize) logs on its parent's clock
+export const LOG_T0 = Number(process.env.MEOWCODE_FORK_LOG_T0) || Date.now();
+export const log = (...a) => console.log(`[fork ${((Date.now() - LOG_T0) / 1000).toFixed(0)}s]`, ...a);
 
 export function sh(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, {

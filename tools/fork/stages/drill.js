@@ -12,7 +12,7 @@ import path from "node:path";
 import { DEMINIFY, sh, log, writeJSON } from "../lib/run.js";
 import { at } from "../lib/store.js";
 import { commitTree } from "./names.js";
-import { customize } from "./customize.js";
+import { customizeApart } from "./customize.js";
 import { build } from "./build.js";
 
 export async function drill(ref = "upstream") {
@@ -22,7 +22,7 @@ export async function drill(ref = "upstream") {
   try {
     const named = await commitTree(ref);
     log("drill: customize as is, to learn what the fork touches");
-    const { touched } = await customize(named, path.join(dir, "first"));
+    const { touched } = await customizeApart(named, path.join(dir, "first"));
     fs.rmSync(path.join(dir, "first"), { recursive: true, force: true });
     // every touched file goes somewhere else, one level deeper (its relative imports change too);
     // the entry is the one file whose name the build fixes
@@ -33,7 +33,7 @@ export async function drill(ref = "upstream") {
     log(`drill: moving ${Object.keys(moves).length} file(s): ${Object.keys(moves).join(", ")}`);
     sh("bun", [path.join(DEMINIFY, "move.js"), path.join(dir, "moves.json")], { env: { DEMINIFY_SRC: tree, DEMINIFY_WORK: path.join(dir, "work") } });
     log("drill: customize, build and start the moved tree");
-    await customize(tree, path.join(dir, "custom"));
+    await customizeApart(tree, path.join(dir, "custom"));
     const bin = path.join(dir, "bin", "meowcode");
     build(path.join(dir, "custom"), bin, { buildId: "drill" });
     const v = sh(bin, ["--version"], { allowFail: true, timeout: 60_000, cwd: dir });

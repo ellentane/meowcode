@@ -7,7 +7,7 @@
 // that patch. The result is checked: no brand terms in code or assets, every patch asserted.
 // All steps share one tree (lib/patch.js openTree): the code is read once and held in memory.
 //
-//   bun tools/fork/stages/customize.js <named-tree> <out>
+//   bun tools/fork/stages/customize.js <named-tree> <out> [--result <file.json>]
 //   bun tools/fork/stages/customize.js --check <tree>
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { applyRebrand } from "../lib/rebrand.js";
 import { rebrandAssets } from "../lib/assets.js";
 import { openTree, parseModule, AnchorMissing } from "../lib/patch.js";
-import { REPO, sh, log } from "../lib/run.js";
+import { REPO, LOG_T0, sh, log, readJSON, writeJSON } from "../lib/run.js";
 
 
 const CUSTOMIZE = path.join(REPO, "customize");
@@ -204,6 +204,26 @@ export async function customize(named, out) {
   return { results, touched };
 }
 
+// customize() in a child process. Its rebrand workers, ASTs and in-memory tree peak at several
+// GB, and a process that ran it keeps 3-4 GB of RSS afterwards (the parse cache, and pages the
+// heap does not hand back), right through build and verify, where the test suite adds its own
+// peak. A child gives all of it back when it exits. Its log lines pass through on this process's
+// clock; the result, or the failure's message, comes back in a JSON file. Each child loads the
+// patches afresh, so repair's gate sees the patches as the fix left them.
+export async function customizeApart(named, out) {
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const result = path.join(path.dirname(out), `.customize-${process.pid}.json`);
+  fs.rmSync(result, { force: true });
+  const child = Bun.spawn(["bun", import.meta.filename, named, out, "--result", result], {
+    cwd: REPO, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, MEOWCODE_FORK_LOG_T0: String(LOG_T0) },
+  });
+  const code = await child.exited;
+  const r = readJSON(result);
+  fs.rmSync(result, { force: true });
+  if (r?.ok) return { results: r.results, touched: r.touched };
+  throw new Error(r?.error ?? `customize: the child process ended (${child.signalCode ?? `exit ${code}`}) without a result`);
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args[0] === "--check") {
@@ -211,8 +231,16 @@ if (import.meta.main) {
     console.log(g.ok ? "clean" : g.problems.join("\n"));
     process.exit(g.ok ? 0 : 1);
   }
+  const at = args.indexOf("--result");
+  const result = at >= 0 ? path.resolve(args.splice(at, 2)[1]) : null;
   const [named, out] = args;
-  if (!named || !out) { console.error("usage: customize.js <named-tree> <out> | --check <tree>"); process.exit(2); }
-  try { await customize(path.resolve(named), path.resolve(out)); }
-  catch (e) { console.error(e.message); process.exit(1); }
+  if (!named || !out) { console.error("usage: customize.js <named-tree> <out> [--result <file.json>] | --check <tree>"); process.exit(2); }
+  try {
+    const r = await customize(path.resolve(named), path.resolve(out));
+    if (result) writeJSON(result, { ok: true, ...r });
+  } catch (e) {
+    if (result) writeJSON(result, { ok: false, error: e.message });
+    else console.error(e.message);
+    process.exit(1);
+  }
 }
