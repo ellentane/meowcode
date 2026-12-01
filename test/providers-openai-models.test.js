@@ -201,3 +201,33 @@ test("an id in capitals reaches the registry owned from every entry point", () =
   // a list that arrives with capitals through the network parse
   expect(parseModelList({ models: [{ slug: "GPT-Net", visibility: "list" }] }).map((r) => r.id)).toEqual(["gpt-net"]);
 });
+test("a list never owns a claude id, and its catalog row is never touched", () => {
+  const r = buildRegistry({ facts: { "Claude-F": { provider: "openai" } }, handKept: {}, listed: { openai: [{ id: "Claude-Opus-5-5" }, { id: "claude-x" }, { id: "gpt-ok" }] }, fakeEnabled: false });
+  expect([...r.keys()]).toEqual(["gpt-ok"]);
+  const claudeRow = { id: "claude-opus-5-5", provider_ids: { first_party: "claude-opus-5-5" } };
+  seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "claude-opus-5-5" }, ROWS[1]] });          // a cache row naming a Claude model
+  expect(readOpenAIStart().rows.map((x) => x.id)).toEqual(["claude-opus-5-5", "gpt-6-luna"]);
+  for (const id of ["claude-opus-5-5", "Claude-Opus-5-5", "claude-opus-5-5[1m]"]) { expect(foreignProviderOf(id)).toBeNull(); expect(registryEntry(id)).toBeNull(); }
+  expect(foreignProviderOf("gpt-6-luna")).toBe("openai");
+  const index = { catalog: { models: [claudeRow] }, entriesById: new Map([["claude-opus-5-5", claudeRow]]), catalogIdByProviderId: new Map([["claude-opus-5-5", "claude-opus-5-5"]]) };
+  addForeignEntries(index);
+  expect(index.entriesById.get("claude-opus-5-5")).toBe(claudeRow); expect(index.entriesById.has("gpt-6-luna")).toBe(true);
+  writeModelCache(CLIENT, [{ ...ROWS[0], id: "claude-opus-5-5" }], { nowS: 5 }); reloadForeignList();
+  expect(index.entriesById.get("claude-opus-5-5")).toBe(claudeRow); expect(index.catalogIdByProviderId.get("claude-opus-5-5")).toBe("claude-opus-5-5");
+  expect(index.entriesById.has("gpt-6-luna")).toBe(false);
+});
+test("the catalog re-sync leaves a key it did not add, even one that appeared under its own key", () => {
+  seedOpenAI(configDir);
+  const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };
+  addForeignEntries(index);
+  const replaced = { id: "gpt-6-luna", replaced: true };
+  index.entriesById.set("gpt-6-luna", replaced);                                               // someone replaced our row
+  writeModelCache(CLIENT, [ROWS[0]], { nowS: 5 }); reloadForeignList();
+  expect(index.entriesById.get("gpt-6-luna")).toBe(replaced);
+});
+test("reloadForeignList takes the sign-in snapshot first", () => {
+  seedOpenAI(configDir, { signedIn: false });                                                  // signed out when the process starts
+  reloadForeignList();                                                                          // nothing has read the registry yet
+  seedOpenAI(configDir);                                                                        // a login happens after
+  expect(signedInAtStart("openai")).toBe(false); expect(signedInNow("openai")).toBe(true);
+});

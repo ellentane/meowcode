@@ -69,6 +69,10 @@ function fromSources(id, provider, facts, listedRow, hand) {
   });
 }
 
+// The registry owns no Claude id, whatever a list or a facts row says: a provider's list can name
+// Claude models (Antigravity's does), and owning one would route it away from Anthropic.
+const isClaudeKey = (key) => key.startsWith("claude");
+
 // Pure. The ids owned are the docs facts', the listed ones and, when enabled, the fake's. A
 // hand-kept row alone owns nothing. Every key is lower case, however the source spelled it: a
 // mixed-case id from a list would otherwise reach the router as an id nobody owns. Learned
@@ -77,10 +81,11 @@ export function buildRegistry({ handKept, facts, listed, fakeEnabled }) {
   const lowered = (table) => new Map(Object.entries(table ?? {}).map(([id, row]) => [id.toLowerCase(), row]));
   const factsByKey = lowered(facts), handByKey = lowered(handKept);
   const owned = new Map(); // key -> { provider, listedRow }
-  for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider]) owned.set(key, { provider: row.provider });
+  for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider] && !isClaudeKey(key)) owned.set(key, { provider: row.provider });
   for (const provider of Object.keys(CONSERVATIVE)) {
     for (const row of listed?.[provider] ?? []) {
-      if (typeof row?.id === "string" && row.id) owned.set(row.id.toLowerCase(), { provider, listedRow: row });
+      if (typeof row?.id !== "string" || !row.id || isClaudeKey(row.id.toLowerCase())) continue;
+      owned.set(row.id.toLowerCase(), { provider, listedRow: row });
     }
   }
   const registry = new Map();
@@ -286,13 +291,16 @@ export function catalogEntryFor(entry) {
 
 // Register every entry in upstream's catalog index under its id and its [1m] form
 // (resolveModelIdentity keeps the suffix). catalog.models is left alone. Upstream builds the index
-// once per process, so the newest one is remembered with the keys put into it: when the account's
-// list changes, reloadForeignList takes those keys out and registers the new entries.
+// once per process, so the newest one is remembered with what was put into it: when the account's
+// list changes, reloadForeignList takes those entries out and registers the new ones. A key the
+// index already holds is never overwritten, and a key is removed only while it still holds the
+// entry this module stored: a catalog row that is not ours is left as it is.
 let catalogIndex = null;
-const catalogKeys = new Set();
+const catalogKeys = new Map(); // key -> the catalog entry stored under it
 export function addForeignEntries(index) {
   if (catalogIndex === index) {
-    for (const key of catalogKeys) {
+    for (const [key, catalog] of catalogKeys) {
+      if (index.entriesById.get(key) !== catalog) continue;
       index.entriesById.delete(key);
       index.catalogIdByProviderId.delete(key);
     }
@@ -302,9 +310,10 @@ export function addForeignEntries(index) {
   for (const entry of registryEntries()) {
     const catalog = catalogEntryFor(entry);
     for (const key of [entry.id, `${entry.id}[1m]`]) {
+      if (index.entriesById.has(key) || index.catalogIdByProviderId.has(key)) continue;
       index.entriesById.set(key, catalog);
       index.catalogIdByProviderId.set(key, entry.id);
-      catalogKeys.add(key);
+      catalogKeys.set(key, catalog);
     }
   }
   return index;
@@ -315,6 +324,7 @@ export function addForeignEntries(index) {
 // has its capabilities, its window and no "unrecognized model" warning. The sign-in snapshot stays
 // as it was at start, and so do alias targets already found.
 export function reloadForeignList() {
+  openaiStart(); // take the sign-in snapshot first: a reload caused by a login must not be what start saw
   listedOpenAI = readOpenAIStart().rows;
   memo = null;
   if (catalogIndex) addForeignEntries(catalogIndex);
