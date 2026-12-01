@@ -69,8 +69,8 @@ function fromSources(id, provider, facts, listedRow, hand) {
   });
 }
 
-// The registry owns no Claude id, whatever a list or a facts row says: a provider's list can name
-// Claude models (Antigravity's does), and owning one would route it away from Anthropic.
+// The registry owns no claude-* id, whatever a list or a facts row says: a provider's list can name
+// such models (Antigravity's does), and owning one would route it away from the first-party route.
 const isClaudeKey = (key) => key.startsWith("claude");
 
 // Pure. The ids owned are the docs facts', the listed ones and, when enabled, the fake's. A
@@ -147,7 +147,7 @@ export function aliasTarget(name) {
   const provider = FOREIGN_ALIASES[key];
   // A found target stays for the session (the Agent enum and the guide are built from it) for as
   // long as the registry still owns it. A refresh that dropped it would leave an id nobody owns,
-  // which upstream would send to the Claude route, so the freeze is lifted and the alias resolves
+  // which upstream would send down the first-party route, so the freeze is lifted and the alias resolves
   // again from the current list: the setting if listed, else the first listed id, else null.
   if (frozenTargets.has(key)) {
     const frozen = frozenTargets.get(key);
