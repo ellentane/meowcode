@@ -41,6 +41,7 @@ export async function startFakeOpenAI() {
     refreshDelay: 0,         // before the refresh is handled (OpenAI has not rotated yet)
     refreshHold: 0,          // after OpenAI rotated, before the reply goes out
     failRevoke: null,
+    discoveryDelay: 0,       // before the OpenID discovery answers
     overrides: {},
     models: MODELS_JSON,
     codes: new Map(),        // code -> what the authorize request asked for
@@ -126,10 +127,11 @@ export async function startFakeOpenAI() {
     const p = url.pathname;
     const raw = buffer.toString("utf8");
     if (p === "/auth/.well-known/openid-configuration") {
-      return sendJson(res, 200, {
+      const answer = () => sendJson(res, 200, {
         issuer: authBase, authorization_endpoint: `${authBase}/api/accounts/authorize`, token_endpoint: `${authBase}/api/accounts/oauth/token`,
         revocation_endpoint: `${authBase}/api/accounts/oauth/revoke`, jwks_uri: `${authBase}/.well-known/jwks.json`,
       });
+      return state.discoveryDelay ? new Promise((r) => setTimeout(r, state.discoveryDelay)).then(answer) : answer();
     }
     if (p === "/auth/.well-known/jwks.json") return sendJson(res, 200, { keys: [jwk] });
     if (p === "/auth/api/accounts/authorize" && req.method === "GET") return authorize(req, res, url);
@@ -187,6 +189,7 @@ export async function startFakeOpenAI() {
       refreshDelayMs(ms) { state.refreshDelay = ms; },
       holdRefreshReplyMs(ms) { state.refreshHold = ms; },
       failNextRevoke(status) { state.failRevoke = status; },          // the next revocation answers this status
+      discoveryDelayMs(ms) { state.discoveryDelay = ms; },
       tokens: () => ({ access: state.access, refresh: state.refresh }),
       idTokenOverrides(claims) { state.overrides = { ...claims }; },        // { badSignature: true } signs with another key
     },

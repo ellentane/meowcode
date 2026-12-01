@@ -723,11 +723,14 @@ function waitAtMost(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-// The process's OpenAI auth. deps = { fetchImpl, lock, now (ms), log?, file?, holdExit? }:
+// The process's OpenAI auth. deps = { fetchImpl, lock, now (ms), log?, file?, holdExit?, exiting? }:
 // holdExit(promise) registers an in-flight refresh with the process's exit cleanup and returns its
-// unregister. The promise it is given settles once the refresh is over and never rejects.
+// unregister; the promise it is given settles once the refresh is over and never rejects.
+// exiting() is true once the process's shutdown has begun (upstream's isCleanupDraining): from then
+// on no token request is sent, because the exit cleanup has already been drained and would not
+// wait for one (controller ruling 35). The stored refresh token is unspent, so nothing is lost.
 export function createOpenAIAuth(deps) {
-  const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, file = tokenFile(), holdExit = () => () => {} } = deps;
+  const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, file = tokenFile(), holdExit = () => () => {}, exiting = () => false } = deps;
   const say = (m) => { try { log(m); } catch {} };
   const read = () => readStore(file);
   let inflight = null; // this process's refresh; a refresh() call while it runs joins it
@@ -763,6 +766,10 @@ export function createOpenAIAuth(deps) {
     const clientId = store.active_client_id;
     const sent = activeRecord(store).refresh_token;
     const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: sent, resource: RESOURCE, client_id: clientId });
+    // Checked in the same tick as the hold and the send below, so a shutdown can't begin in between.
+    let leaving = false;
+    try { leaving = exiting() === true; } catch {}
+    if (leaving) throw couldntRefresh("retryable", "the process is exiting");
     let unregister = () => {};
     try { const u = holdExit(held); if (typeof u === "function") unregister = u; } catch {}
     try {

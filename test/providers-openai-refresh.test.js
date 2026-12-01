@@ -214,6 +214,29 @@ test("Esc during a refresh ends only the wait: the refresh completes and saves",
   expect(fake.requests("token").length).toBe(1);
   expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
 });
+test("a shutdown that begins while the refresh waits for the lock sends no token request (ruling 35)", async () => {
+  seedOpenAI(configDir, { expiresAt: s(clock) + 60 }); const before = fs.readFileSync(tokenFile(), "utf8");
+  let exiting = false, letIn; const gate = new Promise((r) => { letIn = r; });
+  const a = auth({ lock: async (file, o) => { await gate; return dirLock(file, o); }, exiting: () => exiting });
+  const r = a.refresh(); r.catch(() => {});
+  await Bun.sleep(20); exiting = true; letIn();
+  await expect(r).rejects.toMatchObject({ failure: { kind: "retryable", message: "couldn't refresh the ChatGPT sign-in (the process is exiting)" } });
+  expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
+  expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);                  // released
+  expect(await a.token()).toBe("at-1");                                       // still valid: used, and still nothing sent
+  expect(fake.requests("token").length).toBe(0);
+});
+test("a shutdown that begins while the refresh waits for discovery sends no token request (ruling 35)", async () => {
+  seedOpenAI(configDir, { expiresAt: s(clock) - 1 }); const before = fs.readFileSync(tokenFile(), "utf8");
+  let open; const gate = new Promise((r) => { open = r; });
+  discover({ fresh: true, fetchImpl: (u, i) => gate.then(() => fetch(u, i)) });   // a discovery still out when the refresh starts
+  let exiting = false; const a = auth({ exiting: () => exiting });
+  const t = a.token(); t.catch(() => {});
+  await Bun.sleep(20); exiting = true; open();
+  await expect(t).rejects.toMatchObject({ failure: { kind: "retryable", message: "couldn't refresh the ChatGPT sign-in (the process is exiting)" } });
+  expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
+  expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);
+});
 test("token() waits at most REFRESH_WAIT_MS; the refresh goes on and saves", async () => {
   await discover({ fetchImpl: fetch });                                 // discovery cached before the clock is faked
   let answer; const slow = (u, i) => (isRefreshPost(i) ? new Promise((r) => { answer = r; }) : fetch(u, i));
@@ -321,7 +344,7 @@ test("logout with no token file writes none", async () => {
 });
 
 describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lock", () => {
-  const child = (...extra) => Bun.spawn([process.execPath, "test/support/openai-refresh-child.js", configDir, fake.authBase, ...extra], { env: { ...process.env, MEOWCODE_OPENAI_API_BASE: fake.apiBase }, stdout: "pipe", stderr: "pipe" });
+  const child = (...extra) => Bun.spawn([process.execPath, "test/support/openai-refresh-child.js", configDir, fake.authBase, ...extra], { env: { ...process.env, MEOWCODE_OPENAI_API_BASE: fake.apiBase }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const backdate = (p) => { const old = new Date(Date.now() - 60_000); fs.utimesSync(p, old, old); };
   test("two processes refreshing at once make one request", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 10 }); fake.auth.refreshDelayMs(400);
@@ -339,6 +362,27 @@ describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lo
     expect(fake.requests("token").length).toBe(1);
     await until(() => fake.auth.tokens().refresh !== "rt-1");            // compare with the rotated pair, not the seeded one
     expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
+  }, 30000);
+  // ruling 35: a byte on the child's stdin starts upstream's shutdown (drainExitCleanup, then isCleanupDraining() is true)
+  const shutdown = (p) => { p.stdin.write("x"); p.stdin.flush(); };
+  test("a shutdown that begins while the refresh waits for the lock sends no token request", async () => {
+    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); const before = fs.readFileSync(tokenFile(), "utf8");
+    fs.mkdirSync(`${tokenFile()}.lock`);                                       // another process holds the lock
+    const p = child("--exit-on-stdin"); await Bun.sleep(1000);                 // up, and retrying the lock
+    shutdown(p); await Bun.sleep(300); fs.rmdirSync(`${tokenFile()}.lock`);     // the lock frees after the shutdown began
+    expect(JSON.parse(await new Response(p.stdout).text())).toEqual({ token: "at-1" });   // the still-valid token, nothing sent
+    expect(await p.exited).toBe(0);
+    expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
+    expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);
+  }, 30000);
+  test("a shutdown that begins while the refresh waits for discovery sends no token request", async () => {
+    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); const before = fs.readFileSync(tokenFile(), "utf8");
+    fake.auth.discoveryDelayMs(1500);
+    const p = child("--exit-on-stdin"); await Bun.sleep(600);                  // its discovery is held at the fake
+    shutdown(p);
+    expect(JSON.parse(await new Response(p.stdout).text())).toEqual({ token: "at-1" });
+    expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
+    expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);
   }, 30000);
   test("a process killed while it waits for the lock changes nothing", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); fake.auth.refreshDelayMs(2500);
