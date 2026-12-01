@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { REPO, DEMINIFY, sh, git, log } from "./lib/run.js";
+import { REPO, DEMINIFY, sh, git, log, readJSON, writeJSON } from "./lib/run.js";
 import { STORE, HOME, CURRENT, at } from "./lib/store.js";
 import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
@@ -159,22 +159,27 @@ async function produce(version, { label, repair: mayRepair = false, guide = fals
     const gate = async () => {
       const r = await make(version, named, label);
       stage("verify", label);
-      await drill(BRANCH);
+      await drill(BRANCH, r);
       return r;
     };
     return await repair({ version, named, failure: e.message, gate, onStage: (s) => stage(s, label) });
   }
 }
 
+// `touched`: the upstream files the fork depends on finding (customize's list), kept next to the
+// tree, so the drill moves them without customizing the unmoved tree again
 async function make(version, named, label) {
   const id = `${version}-${forkHash(named.commit)}`;
   const bin = buildBin(id);
   const tree = at("work", id, "src");
-  // a verified build is reused only with its tree (installing copies it to src/)
-  if (!(fs.existsSync(bin) && readState().verified?.[id] && fs.existsSync(tree))) {
+  const touchedFile = at("work", id, "touched.json");
+  // a verified build is reused only with its tree (installing copies it to src/) and its list
+  if (!(fs.existsSync(bin) && readState().verified?.[id] && fs.existsSync(tree) && fs.existsSync(touchedFile))) {
     stage("customize", label);
-    try { await customizeApart(named.dir, tree); }
+    let touched;
+    try { ({ touched } = await customizeApart(named.dir, tree)); }
     catch (e) { throw Object.assign(e, { stage: "customize" }); }
+    writeJSON(touchedFile, touched);
     stage("build", label);
     build(tree, bin, { buildId: id.split("-")[1] });
     stage("verify", label);
@@ -183,7 +188,7 @@ async function make(version, named, label) {
     if (failed.length) throw Object.assign(new Error(`verify failed: ${failed.map((c) => `${c.name} (${c.detail})`).join("; ")}`), { checks });
     updateState((s) => ({ verified: { ...Object.fromEntries(Object.entries(s.verified ?? {}).slice(-5)), [id]: new Date().toISOString() } }));
   } else log(`build ${id} already verified`);
-  return { id, bin, tree, carried: named.carried };
+  return { id, bin, tree, touched: readJSON(touchedFile), carried: named.carried };
 }
 
 // after a new release was carried: name what carry-over could not, at idle priority, in the
@@ -241,7 +246,7 @@ async function cmdBuild() {
   const r = await produce(version, { label: `build ${version}` });
   console.log(`verified ${r.id}: ${r.bin}`);
   const { drill } = await import("./stages/drill.js");
-  await drill(BRANCH);
+  await drill(BRANCH, r);
   console.log(`  install it with: bun fork update ${version} --force`);
 }
 

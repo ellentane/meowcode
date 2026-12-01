@@ -52,13 +52,15 @@ export function stage(tree, dir) {
   return { requires, entrypoints, embedded, missing };
 }
 
-export function compile(dir, entrypoints, outfile, { buildId } = {}) {
+// `bytecode: false` skips the bytecode step (about 51 of 55 s, and 0.9 GB of the peak); such a
+// binary parses its source at every start, so only the drill's throwaway binary is built that way
+export function compile(dir, entrypoints, outfile, { buildId, bytecode = true } = {}) {
   fs.mkdirSync(path.dirname(outfile), { recursive: true });
   const tmp = path.join(path.dirname(outfile), `.${path.basename(outfile)}.tmp`);
   // bytecode, as upstream's own binary ships (its modules start `// @bun @bytecode`): parsing the
   // whole program as source took ~0.9 s at every start, bytecode ~0.05 s. The code is ESM, and
   // Bun only compiles ESM to bytecode when told the format.
-  const args = ["build", "entry.js", ...entrypoints, "--compile", "--target=bun", "--format=esm", "--bytecode", "--root", ".",
+  const args = ["build", "entry.js", ...entrypoints, "--compile", "--target=bun", "--format=esm", ...(bytecode ? ["--bytecode"] : []), "--root", ".",
     "--asset-naming", "[dir]/[name].[ext]", "--entry-naming", "[dir]/[name].[ext]", "--outfile", tmp,
     ...(buildId ? ["--define", `MEOWCODE_BUILD_ID=${JSON.stringify(buildId)}`] : [])];
   const r = spawnSync("bun", args, { cwd: dir, encoding: "utf8", maxBuffer: 1 << 26 });
@@ -68,11 +70,11 @@ export function compile(dir, entrypoints, outfile, { buildId } = {}) {
   return outfile;
 }
 
-export function build(tree, outfile, { stageDir, buildId } = {}) {
+export function build(tree, outfile, { stageDir, buildId, bytecode = true } = {}) {
   const dir = stageDir ?? path.join(path.dirname(outfile), ".stage");
   const s = stage(tree, dir);
   if (s.missing.length) throw new Error(`runtime paths name files the tree lacks: ${s.missing.slice(0, 5).join(", ")}`);
-  compile(dir, s.entrypoints, outfile, { buildId });
+  compile(dir, s.entrypoints, outfile, { buildId, bytecode });
   fs.rmSync(dir, { recursive: true, force: true });
   return { outfile, ...s, entrypoints: s.entrypoints.length, embedded: s.embedded.length };
 }

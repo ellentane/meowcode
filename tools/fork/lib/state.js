@@ -7,6 +7,8 @@
 //   latest     {version, at}             last release check
 //   run        {pid, label, stage, step, of, at} | absent
 //   last       {ok, id?, error?, at, log}  how the last update ended
+//   verified   {id: at}                  builds that passed verify (the last few)
+//   drilled    {id: at}                  builds whose drill passed (the last few): not drilled again
 import fs from "node:fs";
 import path from "node:path";
 import { at } from "./store.js";
