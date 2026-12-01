@@ -1,0 +1,194 @@
+// A local fake of OpenAI for the sign-in, refresh and model-list tests: one node:http server at
+// 127.0.0.1 with two faces, so no test ever talks to the real auth.openai.com or api.openai.com.
+//   <authBase> = <url>/auth   OpenID discovery, JWKS, authorize, token and revoke (SIWC)
+//   <apiBase>  = <url>/v1     GET /models (MODELS_JSON unless setModels), POST /responses (recorded)
+// The discovery issuer is authBase and every endpoint sits under it. ID tokens are RS256, signed
+// with a key made at start and published in the JWKS.
+//
+// node:http rather than Bun.serve (controller ruling 7): Bun.serve holds the status line until the
+// first body byte and cannot drop a socket quietly, which the refresh controls need.
+import crypto from "node:crypto";
+import http from "node:http";
+import { MODELS_JSON, SCOPE_LIST } from "./openai-env.js";
+
+const DYNAMIC_CLIENT = "dynamic_agent_client";
+const RESOURCE = "https://api.openai.com/v1";
+const KID = "fake-openai-key-1";
+
+const b64url = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
+const random = (n = 18) => crypto.randomBytes(n).toString("base64url");
+
+function signJwt(payload, privateKey) {
+  const input = `${b64url({ alg: "RS256", kid: KID, typ: "JWT" })}.${b64url(payload)}`;
+  return `${input}.${crypto.sign("sha256", Buffer.from(input), privateKey).toString("base64url")}`;
+}
+
+export async function startFakeOpenAI() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const otherKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey; // for badSignature
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: KID, alg: "RS256", use: "sig" };
+  const sockets = new Set();
+  const FACES = ["authorize", "token", "revoke", "models", "responses"];
+
+  let state;
+  const fresh = () => ({
+    user: { sub: "user-1", email: "test@example.com" },
+    scopes: [...SCOPE_LIST],
+    nextClientId: "oaiapp_test0001",
+    failExchange: null,
+    failRefresh: null,
+    refreshDelay: 0,
+    overrides: {},
+    models: MODELS_JSON,
+    codes: new Map(),        // code -> what the authorize request asked for
+    access: null,
+    refresh: null,
+    serial: 0,
+    logs: Object.fromEntries(FACES.map((f) => [f, []])),
+  });
+  state = fresh();
+
+  const sendJson = (res, status, json) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(json));
+  };
+
+  // A fresh pair of tokens for `client`, and the token response that carries them.
+  function issue({ client, sub, email, nonce }) {
+    state.serial += 1;
+    const nowS = Math.floor(Date.now() / 1000);
+    state.access = `fake-at-${state.serial}-${random(6)}`;
+    state.refresh = `fake-rt-${state.serial}-${random(6)}`;
+    const { badSignature, ...claims } = state.overrides;
+    const payload = { iss: authBase, aud: client, sub, email, iat: nowS, exp: nowS + 3600, ...(nonce === undefined ? {} : { nonce }), ...claims };
+    return {
+      access_token: state.access, refresh_token: state.refresh, id_token: signJwt(payload, badSignature ? otherKey : privateKey),
+      token_type: "Bearer", expires_in: 3600, earliest_refresh_at: nowS + 120, scope: state.scopes.join(" "),
+    };
+  }
+
+  function authorize(req, res, url) {
+    const q = Object.fromEntries(url.searchParams);
+    state.logs.authorize.push({ path: url.pathname, headers: { ...req.headers }, query: q });
+    if (!q.redirect_uri) return sendJson(res, 400, { error: "invalid_request", error_description: "no redirect_uri" });
+    const dynamic = q.client_id === DYNAMIC_CLIENT;
+    const client = dynamic ? state.nextClientId : q.client_id;
+    const code = `fake-code-${random()}`;
+    state.codes.set(code, { client, redirect_uri: q.redirect_uri, challenge: q.code_challenge, nonce: q.nonce, ...state.user });
+    const back = new URL(q.redirect_uri);
+    back.searchParams.set("code", code);
+    back.searchParams.set("state", q.state ?? "");
+    if (dynamic && client) back.searchParams.set("client_id", client);
+    res.writeHead(302, { location: back.toString() });
+    res.end();
+  }
+
+  async function token(req, res, url, form) {
+    const record = { path: url.pathname, headers: { ...req.headers }, form };
+    state.logs.token.push(record);
+    if (form.grant_type === "authorization_code") {
+      if (state.failExchange) {
+        const error = state.failExchange; state.failExchange = null;
+        return sendJson(res, 400, { error, error_description: "fake: failed on request" });
+      }
+      const grant = state.codes.get(form.code);
+      state.codes.delete(form.code);                                       // single use
+      const verifierOk = grant && crypto.createHash("sha256").update(String(form.code_verifier ?? "")).digest("base64url") === grant.challenge;
+      if (!grant || !verifierOk || form.redirect_uri !== grant.redirect_uri || form.resource !== RESOURCE) return sendJson(res, 400, { error: "invalid_grant" });
+      if (form.client_id !== grant.client) return sendJson(res, 401, { error: "invalid_client" });
+      return sendJson(res, 200, issue({ client: grant.client, sub: grant.sub, email: grant.email, nonce: grant.nonce }));
+    }
+    if (form.grant_type === "refresh_token") {
+      if (state.refreshDelay) await new Promise((r) => setTimeout(r, state.refreshDelay));
+      if (state.failRefresh !== null) {
+        const how = state.failRefresh; state.failRefresh = null;
+        if (how === "network") { req.socket.destroy(); return; }
+        if (typeof how === "number") return sendJson(res, how, { error: { message: `fake: HTTP ${how}`, code: null } });
+        return sendJson(res, 400, { error: how, error_description: "fake: failed on request" });
+      }
+      if (!state.refresh || form.refresh_token !== state.refresh) return sendJson(res, 400, { error: "refresh_token_reused" });
+      return sendJson(res, 200, issue({ client: form.client_id, ...state.user }));
+    }
+    return sendJson(res, 400, { error: "unsupported_grant_type" });
+  }
+
+  function handle(req, res, buffer) {
+    const url = new URL(req.url, "http://fake.invalid");
+    const p = url.pathname;
+    const raw = buffer.toString("utf8");
+    if (p === "/auth/.well-known/openid-configuration") {
+      return sendJson(res, 200, {
+        issuer: authBase, authorization_endpoint: `${authBase}/api/accounts/authorize`, token_endpoint: `${authBase}/api/accounts/oauth/token`,
+        revocation_endpoint: `${authBase}/api/accounts/oauth/revoke`, jwks_uri: `${authBase}/.well-known/jwks.json`,
+      });
+    }
+    if (p === "/auth/.well-known/jwks.json") return sendJson(res, 200, { keys: [jwk] });
+    if (p === "/auth/api/accounts/authorize" && req.method === "GET") return authorize(req, res, url);
+    if (p === "/auth/api/accounts/oauth/token" && req.method === "POST") return token(req, res, url, Object.fromEntries(new URLSearchParams(raw)));
+    if (p === "/auth/api/accounts/oauth/revoke" && req.method === "POST") {
+      state.logs.revoke.push({ path: p, headers: { ...req.headers }, form: Object.fromEntries(new URLSearchParams(raw)) });
+      return sendJson(res, 200, {});
+    }
+    if (p === "/v1/models" && req.method === "GET") {
+      state.logs.models.push({ path: p, headers: { ...req.headers } });
+      if (!state.access || req.headers.authorization !== `Bearer ${state.access}`) return sendJson(res, 401, { error: { message: "fake: bad token", code: "invalid_api_key" } });
+      return sendJson(res, 200, state.models);
+    }
+    if (p === "/v1/responses" && req.method === "POST") {
+      let body = null;
+      try { body = JSON.parse(raw); } catch {}
+      state.logs.responses.push({ path: p, headers: { ...req.headers }, body });
+      return sendJson(res, 501, { error: { message: "fake: the responses face is not scripted", code: null } });
+    }
+    return sendJson(res, 404, { error: `fake openai: no ${req.method} ${p}` });
+  }
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      Promise.resolve().then(() => handle(req, res, Buffer.concat(chunks))).catch((err) => {
+        if (!res.headersSent) sendJson(res, 500, { error: `fake openai: ${err.message}` });
+        else req.socket.destroy();
+      });
+    });
+  });
+  server.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const authBase = `${url}/auth`;
+  const apiBase = `${url}/v1`;
+
+  return {
+    url, authBase, apiBase,
+    auth: {
+      setUser({ sub, email }) { state.user = { sub, email }; },
+      grantScopes(list) { state.scopes = [...list]; },
+      issueClientId(id) { state.nextClientId = id; },          // null: the callback carries no client_id
+      failNextExchange(code) { state.failExchange = code; },
+      failNextRefresh(codeOrStatus) { state.failRefresh = codeOrStatus; }, // "network", an HTTP status, or an error code
+      refreshDelayMs(ms) { state.refreshDelay = ms; },
+      tokens: () => ({ access: state.access, refresh: state.refresh }),
+      idTokenOverrides(claims) { state.overrides = { ...claims }; },        // { badSignature: true } signs with another key
+    },
+    setModels(json) { state.models = json; },
+    // What a browser does with the authorize URL: follow the redirects to the loopback callback.
+    async browse(start) {
+      let at = start;
+      for (let hop = 0; hop < 5; hop++) {
+        const res = await fetch(at, { redirect: "manual" });
+        const next = res.headers.get("location");
+        if (res.status < 300 || res.status >= 400 || !next) return res;
+        await res.arrayBuffer();
+        at = new URL(next, at).toString();
+      }
+      throw new Error("fake openai: too many redirects");
+    },
+    requests: (face) => state.logs[face],
+    reset() { state = fresh(); },
+    async close() {
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
