@@ -7,11 +7,11 @@ import { CLIENT, ROWS, cleanProviders, configDir, seedOpenAI } from "./support/o
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { ENGINE, SRC, engineLink, freshCatalog } from "./support/upstream.js";
+import { CATALOG, ENGINE, SRC, engineLink, freshCatalog } from "./support/upstream.js";
 
 const present = fs.existsSync(`${SRC}/${ENGINE}`);
 const suite = present ? describe : describe.skip;
-const { reloadForeignList, registryEntry } = present ? await import(path.join(SRC, "meow-models.js")) : {};
+const { foreignProviderOf, reloadForeignList, registryEntry } = present ? await import(path.join(SRC, "meow-models.js")) : {};
 const { writeModelCache } = present ? await import(path.join(SRC, "meow-openai-models.js")) : {};
 
 suite("the model catalog follows the account's list", () => {
@@ -31,5 +31,27 @@ suite("the model catalog follows the account's list", () => {
     writeModelCache(CLIENT, [ROWS[0]], { nowS: 2 });              // and a later one drops gpt-6-luna
     reloadForeignList();
     expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: false });
+  }, 120000);
+
+  test("a cached claude id leaves the real claude catalog entry intact across an add and a reload", async () => {
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "claude-opus-5-5", contextWindow: 777000 }, ROWS[1]] });   // a list naming a claude model
+    await freshCatalog();
+    const catalog = await import(path.join(SRC, CATALOG));
+    catalog.getModelCatalog();                                       // builds the index, which runs the add
+    const index = catalog.getModelCatalogState().bakedCatalog;
+    const real = index.entriesById.get("claude-opus-5-5");
+    expect(real).toBeDefined(); expect(real.provider_ids.first_party).toBe("claude-opus-5-5");
+    const snapshot = JSON.stringify(real);
+    const caps = (await engineLink()).get("getModelCapabilities");
+    for (const id of ["claude-opus-5-5", "Claude-Opus-5-5"]) { expect(foreignProviderOf(id)).toBeNull(); expect(registryEntry(id)).toBeNull(); }
+    expect(caps("claude-opus-5-5", [])).toMatchObject({ recognized: true });
+    expect(caps("claude-opus-5-5", []).modelContextWindow).not.toBe(777000);
+    expect(index.entriesById.has("gpt-6-luna")).toBe(true);          // the real gpt row was added beside it
+    writeModelCache(CLIENT, [{ ...ROWS[0], id: "claude-opus-5-5" }], { nowS: 3 });   // a refresh that lists only a claude id
+    reloadForeignList();
+    expect(index.entriesById.get("claude-opus-5-5")).toBe(real); expect(JSON.stringify(real)).toBe(snapshot);
+    expect(index.catalogIdByProviderId.get("claude-opus-5-5")).toBe(real.id);
+    expect(index.entriesById.has("gpt-6-luna")).toBe(false);
+    expect(caps("claude-opus-5-5", [])).toMatchObject({ recognized: true });
   }, 120000);
 });
