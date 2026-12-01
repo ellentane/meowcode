@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SUITE_INPUTS, reuseDecision, suiteHash } from "../tools/fork/lib/suite.js";
+import { customizeArgv } from "../tools/fork/stages/customize.js";
 import { suiteEnv } from "../tools/fork/stages/verify.js";
 
 const CUSTOMIZE = path.resolve(import.meta.dir, "../tools/fork/stages/customize.js");
@@ -122,3 +123,21 @@ test("a customize child whose parent is gone exits before it touches the tree", 
     parent.kill();
   }
 }, 20000);
+
+// A `bun` on PATH that is a shell script which does not exec the real one (a version manager's
+// shim) sits between this process and the child it starts as "bun": the child's parent is that
+// shell, so the parent check would end every customize child at once.
+test("the customize child runs on this process's own bun, so a non-exec bun shim can't become its parent", async () => {
+  const argv = customizeArgv("/n", "/o", "/r");
+  expect(argv[0]).toBe(process.execPath);
+  expect(argv.slice(1)).toEqual([CUSTOMIZE, "/n", "/o", "--result", "/r"]);
+  const shims = fs.mkdtempSync(path.join(temp, "shim-"));
+  fs.writeFileSync(path.join(shims, "bun"), `#!/bin/sh\n${process.execPath} "$@"\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${shims}:${process.env.PATH}` };
+  const parentOf = async (cmd) => {
+    const p = Bun.spawn([...cmd, "-e", "console.log(process.ppid)"], { stdout: "pipe", stderr: "inherit", env });
+    return Number((await new Response(p.stdout).text()).trim());
+  };
+  expect(await parentOf(["bun"])).not.toBe(process.pid); // what the shim does to a child started as "bun"
+  expect(await parentOf([argv[0]])).toBe(process.pid);
+});

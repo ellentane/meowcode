@@ -223,6 +223,14 @@ export function exitWithParent(parent, { everyMs = 250, exit = () => process.exi
   return timer;
 }
 
+// The child's command. It runs the interpreter this process runs on, by its own path, not
+// whatever `bun` is first on PATH: through a shim that is not exec'd (a shell wrapper around the
+// real binary) the child's parent would be the shim's shell, not this process, and the parent
+// check would end it at once.
+export function customizeArgv(named, out, result) {
+  return [process.execPath, import.meta.filename, named, out, "--result", result];
+}
+
 // customize() in a child process. Its rebrand workers, ASTs and in-memory tree peak at several
 // GB, and a process that ran it keeps 3-4 GB of RSS afterwards (the parse cache, and pages the
 // heap does not hand back), right through build and verify, where the test suite adds its own
@@ -233,7 +241,7 @@ export async function customizeApart(named, out) {
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const result = path.join(path.dirname(out), `.customize-${process.pid}.json`);
   fs.rmSync(result, { force: true });
-  const child = Bun.spawn(["bun", import.meta.filename, named, out, "--result", result], {
+  const child = Bun.spawn(customizeArgv(named, out, result), {
     cwd: REPO, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, MEOWCODE_FORK_LOG_T0: String(LOG_T0), MEOWCODE_FORK_PARENT: String(process.pid) },
   });
   const code = await child.exited;
