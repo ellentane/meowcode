@@ -1,0 +1,144 @@
+// Patch 78 (provider errors) on the files a build produced: a marked provider error (HTTP 422 or
+// an in-stream `error` event carrying `meow_provider`) is shown as its own message, is not sent
+// again from the stream-failure path, and upstream's fallback-model machinery never crosses from
+// a registry model to Claude or back (decision 6: no silent fallback). The binary cases run the
+// real query loop against the fake provider.
+// Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. Skipped only where there
+// is no tree at all.
+import "./support/provider-env.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import patch from "../customize/patches/78-provider-errors.js";
+import { isMarkedProviderError, markedErrorBody } from "../customize/added/src/meow-provider-seam.js";
+import { fail, startFakeProvider, text } from "./support/fake-provider.js";
+import { removeTrees, roundTrip } from "./support/patch-tree.js";
+import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
+import { CPC, ENGINE, SRC, cpcLink, engineLink, freshCatalog } from "./support/upstream.js";
+
+const present = fs.existsSync(`${SRC}/${ENGINE}`);
+const suite = present ? describe : describe.skip;
+
+const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+
+// The text of an API error message's content.
+const textOf = (message) => (message?.message?.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("");
+
+// The first statement of the top-level function holding `needle`: its first line after the
+// opening brace, trimmed (an inserted statement is one line).
+function firstStatement(text, needle) {
+  const at = text.indexOf(needle);
+  const head = text.lastIndexOf("\nfunction ", at);
+  const open = text.indexOf("{\n", head);
+  return text.slice(open + 2, text.indexOf("\n", open + 2)).trim();
+}
+
+// The config leaves buildAvailabilityFallbackChain and getFallbackModelConfig read, found by
+// running them: the session's model-access fallback state, a class instance per session host
+// (which the linker cannot build). A fresh session: no ladder registered, nothing refused or
+// configured.
+const freshFallbackState = () => ({
+  ladders: new Map(), rungIndex: new Map(), refused: new Map(), answeredAt: new Map(), formerHeads: new Set(), configured: new Set(),
+  sessionFallbacks: [], tierMoveListeners: new Set(), checks: new Map(), conversationSizes: new Map(), failedChecks: new Map(),
+});
+const FALLBACK_STANDS = { getModelAccessFallbackState: freshFallbackState };
+// formatApiErrorResult tests its error against this class, defined in the engine (the linker
+// takes functions and values, not classes)
+const FORMAT_STANDS = { DesignOauthLockContendedError: class extends Error {} };
+
+const FIRST_PARTY = { shouldUseFirstPartyBaseUrl: () => true };
+
+const E2E_ENV = (fake) => ({ MEOWCODE_FAKE_PROVIDER: fake.fakeUrl, ANTHROPIC_BASE_URL: fake.anthropicUrl, ANTHROPIC_API_KEY: "sk-ant-SEAMKEY", MEOWCODE_PROVIDER_TIME_SCALE: "0.01" });
+
+let fake;
+beforeAll(async () => {
+  fake = await startFakeProvider();
+  if (present) await freshCatalog();
+});
+beforeEach(() => fake.reset());
+afterAll(async () => {
+  await fake?.close();
+  removeTrees();
+});
+
+suite("provider errors (patch 78)", () => {
+  // parsing the engine and cpc takes tens of seconds on a loaded machine
+  test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: [ENGINE, CPC], patchId: "provider-errors" }), 180000);
+
+  test("a marked error prints verbatim, before the stream and in it", async () => {
+    const { APIError } = await import(path.join(SRC, "services/api/api-errors.js")); // the SDK's class; `this.error` holds the body
+    const format = (await engineLink(FORMAT_STANDS)).get("formatApiErrorResult");
+    const body = markedErrorBody("fake", { kind: "terminal", code: "x", message: "Fake provider is unavailable right now: upstream 503" });
+    const preStream = APIError.generate(422, body, undefined, new Headers());
+    const inStream = new APIError(undefined, body, undefined, new Headers(), "api_error"); // as session:1550 builds it; generate() would give a connection error
+    for (const err of [preStream, inStream]) expect(textOf(format(err, "fake-sol", {}))).toBe("Fake provider is unavailable right now: upstream 503");
+    const unmarked = APIError.generate(422, { type: "error", error: { type: "api_error", message: "plain" } }, undefined, new Headers());
+    expect(isMarkedProviderError(unmarked)).toBe(false);
+    expect(firstStatement(read(ENGINE), "A mod's http.fetch hook stopped this request")).toContain("// meowcode: provider-errors format");
+  }, 60000);
+
+  test("the stream stop sits right before the server-error test", () => {
+    const text = read(ENGINE), at = text.indexOf("let isServerError = isOverloadedError(error)");
+    const before = text.slice(text.lastIndexOf("\n", text.lastIndexOf("\n", at) - 1) + 1, at);
+    expect(before).toMatch(/if \(isMarkedProviderError\((\w+)\)\) \{ yield\* [\w$]+\(\{ responseUnfinished: true \}\); throw \1; \} \/\/ meowcode: provider-errors stream\n *$/);
+  });
+
+  test("no fallback crosses providers", async () => {
+    const cpc = await cpcLink({ isModelFallbackDisabled2: () => false, setConfiguredModels: () => {}, ...FALLBACK_STANDS });
+    expect(cpc.get("buildAvailabilityFallbackChain")("fake-sol", ["claude-sonnet-5"])).toEqual(["fake-sol"]);
+    expect(cpc.get("buildAvailabilityFallbackChain")("claude-opus-5-5", ["fake-sol", "claude-sonnet-5"])).not.toContain("fake-sol");
+    expect(cpc.get("getFallbackModelConfig")("fake-sol", "claude-sonnet-5")).toEqual({});
+    expect(cpc.get("getFallbackModelConfig")("claude-opus-5-5", "fake-sol")).toEqual({});
+    expect((await engineLink()).get("canFallbackToModel")("claude-opus-5-5", "fake-sol")).toBe(false);
+  }, 60000);
+
+  test("a Claude model's fallbacks are unchanged", async () => {
+    const cpc = await cpcLink({ isModelFallbackDisabled2: () => false, setConfiguredModels: () => {}, ...FALLBACK_STANDS });
+    const chain = cpc.get("buildAvailabilityFallbackChain")("claude-opus-5-5", ["claude-sonnet-5"]);
+    expect(chain[0]).toBe("claude-opus-5-5");
+    // the chain the lines leave for Claude ids is upstream's own: the patched function with the
+    // two lines made inert gives the same answer
+    const upstream = await cpcLink({ isModelFallbackDisabled2: () => false, setConfiguredModels: () => {}, ...FALLBACK_STANDS, foreignProviderOf: () => null });
+    expect(chain).toEqual(upstream.get("buildAvailabilityFallbackChain")("claude-opus-5-5", ["claude-sonnet-5"]));
+    expect(cpc.get("getFallbackModelConfig")("claude-opus-5-5", "claude-sonnet-5")).toEqual(upstream.get("getFallbackModelConfig")("claude-opus-5-5", "claude-sonnet-5"));
+    // a first-party session: whether its base URL is the default reads its API key (config)
+    const engine = await engineLink(FIRST_PARTY), plain = await engineLink({ ...FIRST_PARTY, foreignProviderOf: () => null });
+    expect(engine.get("canFallbackToModel")("claude-opus-5-5", "claude-sonnet-5")).toBe(plain.get("canFallbackToModel")("claude-opus-5-5", "claude-sonnet-5"));
+  }, 60000);
+
+  describe.skipIf(!BIN)("on the binary, against the fake provider", () => {
+    let home;
+    beforeEach(() => {
+      home = freshHome();
+    });
+    afterEach(() => home.cleanup());
+
+    test("terminal error before the stream: verbatim, one request", async () => {
+      fake.script("fake", { status: 429, json: { error: { kind: "terminal", message: "weekly cap reached" } } });
+      const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: E2E_ENV(fake), ...home });
+      expect(r.result).toMatchObject({ is_error: true, result: "weekly cap reached" });
+      expect(fake.requests("fake").length).toBe(1);
+    }, 60000);
+
+    test("retryable exhausted: four requests, then the unavailable line", async () => {
+      for (let i = 0; i < 4; i++) fake.script("fake", { status: 503, json: { error: { kind: "retryable", message: "upstream 503" } } });
+      const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: E2E_ENV(fake), ...home });
+      expect(r.result.result).toBe("Fake provider is unavailable right now: upstream 503");
+      expect(fake.requests("fake").length).toBe(4);
+    }, 60000);
+
+    test("a foreign 5xx with --fallback-model sonnet stays foreign and stops", async () => {
+      for (let i = 0; i < 4; i++) fake.script("fake", { status: 503, json: { error: { kind: "retryable", message: "upstream 503" } } });
+      const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol", "--fallback-model", "sonnet"], env: E2E_ENV(fake), ...home });
+      expect(r.result.result).toBe("Fake provider is unavailable right now: upstream 503");
+      expect(fake.requests("anthropic").some((q) => /sonnet/.test(q.body.model ?? ""))).toBe(false);
+    }, 60000);
+
+    test("a marked error mid-stream is not re-sent", async () => {
+      fake.script("fake", { events: [...text("a"), fail("terminal", "stop now")] });
+      const r = await runMeowcode({ args: ["-p", "hi", "--model", "fake-sol"], env: E2E_ENV(fake), ...home });
+      expect(r.result.result).toBe("stop now");
+      expect(fake.requests("fake").length).toBe(1);
+    }, 60000);
+  });
+});
