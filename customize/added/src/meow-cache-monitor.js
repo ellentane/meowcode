@@ -7,11 +7,18 @@
 // warning row, once per process. Requests the cache cannot be expected to serve (a model or effort
 // change, a tool connecting or dropping, compaction, a rewind) are exceptions: they never count
 // and reset the streak. The rows are display-only: the query loop takes them through
-// takeRouterRows() (meow-router-rows.js) and never adds them to a step's results. ASCII only.
-import { randomUUID } from "node:crypto";
+// takeRouterRows() (meow-router-rows.js) and never adds them to a step's results.
+//
+// Memory stays bounded: a stream keeps SHA-256 digests of its last request's items, tools and
+// instructions (never the text), and at most MAX_STREAMS streams are kept, the least recently
+// used going first (it restarts as a first request). ASCII only.
+import { createHash, randomUUID } from "node:crypto";
 
 export const MISS_WARNING = "GPT prompt cache missed twice in a row; this session is using more of your ChatGPT plan than it should.";
 
+export const MAX_STREAMS = 64;
+
+const digest = (text) => createHash("sha256").update(text).digest("hex");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const tokens = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 
@@ -29,7 +36,9 @@ function toolLabels(tools, out = []) {
   return out;
 }
 
-// What the monitor compares of one translated request body, or null for a body it cannot read.
+// What the monitor compares of one translated request body, or null for a body it cannot read:
+// the model, the effort and the tool names as they are, the tools, instructions and each input
+// item as SHA-256 digests of their JSON.
 export function requestView(body) {
   let parsed;
   try {
@@ -42,10 +51,10 @@ export function requestView(body) {
   return {
     model: parsed.model ?? null,
     effort: isObject(parsed.reasoning) ? parsed.reasoning.effort ?? null : null,
-    tools: JSON.stringify(parsed.tools ?? null),
+    tools: digest(JSON.stringify(parsed.tools ?? null)),
     toolNames: toolLabels(parsed.tools).sort(),
-    instructions: typeof parsed.instructions === "string" ? parsed.instructions : JSON.stringify(parsed.instructions ?? null),
-    items: input.map((item) => JSON.stringify(item)),
+    instructions: digest(JSON.stringify(parsed.instructions ?? null)),
+    items: input.map((item) => digest(JSON.stringify(item ?? null))),
   };
 }
 
@@ -79,7 +88,8 @@ function noticeRow() {
 }
 
 export function createCacheMonitor() {
-  let streams; // streamKey -> { view, input, streak }
+  let streams; // streamKey -> { view, input, streak }, least recently used first
+  let seen; // every stream key ever recorded, for summary().keys
   let notices;
   let warned;
   let requests;
@@ -88,6 +98,7 @@ export function createCacheMonitor() {
 
   function reset() {
     streams = new Map();
+    seen = new Set();
     notices = [];
     warned = false;
     requests = 0;
@@ -105,8 +116,11 @@ export function createCacheMonitor() {
       const prev = streams.get(key) ?? null;
       const cached = tokens(usage?.cache_read_input_tokens);
       const input = tokens(usage?.input_tokens) + cached;
-      const kind = classifyRequest(prev?.view ?? null, view);
       requests += 1;
+      seen.add(key);
+      streams.delete(key); // re-inserted below as the most recently used
+      if (streams.size >= MAX_STREAMS) streams.delete(streams.keys().next().value);
+      const kind = classifyRequest(prev?.view ?? null, view);
       if (prev) {
         inputTokens += input;
         cachedTokens += cached;
@@ -120,7 +134,7 @@ export function createCacheMonitor() {
       }
     },
     summary() {
-      return { requests, keys: streams.size, inputTokens, cachedTokens, hitRate: inputTokens > 0 ? cachedTokens / inputTokens : null };
+      return { requests, keys: seen.size, inputTokens, cachedTokens, hitRate: inputTokens > 0 ? cachedTokens / inputTokens : null };
     },
     // The queued warning rows, handed over once.
     takeNotices() {

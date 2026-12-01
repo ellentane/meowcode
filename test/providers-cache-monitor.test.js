@@ -6,6 +6,7 @@ import "./support/openai-env.js";
 // (test/support/fake-openai.js) with Task 7's set-up; nothing reaches the real OpenAI or the real
 // config directory.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { cleanProviders, configDir, dirLock, seedOpenAI } from "./support/openai-env.js";
@@ -17,7 +18,7 @@ import { createOpenAIAuth } from "../customize/added/src/meow-openai-auth.js";
 import { openaiTranslator } from "../customize/added/src/meow-openai-wire.js";
 import { _resetProviderState, createProviderFetch, registerProvider } from "../customize/added/src/meow-provider-fetch.js";
 import {
-  MISS_WARNING, cacheMonitor, cacheSummary, classifyRequest, createCacheMonitor, requestView, takeProviderNotices,
+  MAX_STREAMS, MISS_WARNING, cacheMonitor, cacheSummary, classifyRequest, createCacheMonitor, requestView, takeProviderNotices,
 } from "../customize/added/src/meow-cache-monitor.js";
 
 const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : null;
@@ -25,13 +26,14 @@ const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : 
 const B = (items, over = {}) => JSON.stringify({ model: "gpt-6.2-sol", instructions: "I", input: items, tools: [{ type: "namespace" }], reasoning: { effort: "medium", summary: "auto" }, ...over });
 const u = (input, cached) => ({ input_tokens: input - cached, cache_read_input_tokens: cached, output_tokens: 1, cache_creation_input_tokens: 0 });
 const v = (items, over) => requestView(B(items, over));
+const sha = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 describe("the monitor", () => {
   test("requestView", () => {
     const T = [{ type: "namespace", name: "meowcode", tools: [{ type: "function", name: "Read" }, { type: "function", name: "Bash" }] }, { type: "function", name: "Agent" }];
     expect(requestView(B(["a", { role: "user" }], { tools: T }))).toEqual({
-      model: "gpt-6.2-sol", effort: "medium", tools: JSON.stringify(T), toolNames: ["Agent", "Bash", "Read", "namespace:meowcode"].sort(),
-      instructions: "I", items: [JSON.stringify("a"), JSON.stringify({ role: "user" })],
+      model: "gpt-6.2-sol", effort: "medium", tools: sha(T), toolNames: ["Agent", "Bash", "Read", "namespace:meowcode"].sort(),
+      instructions: sha("I"), items: [sha("a"), sha({ role: "user" })],
     });
     for (const bad of ["not json", "", "[1]", "null", undefined, null, 42]) expect(requestView(bad)).toBeNull();
   });
@@ -87,6 +89,22 @@ describe("the monitor", () => {
     m.record({ cacheKey: "k", body: B(["s", "t"]), usage: u(3500, 0) });          // miss 1 only
     expect(m.takeNotices()).toEqual([]);
   });
+  test(`at most ${MAX_STREAMS} streams: the least recently used goes and restarts as first`, () => {
+    expect(MAX_STREAMS).toBe(64);
+    const m = createCacheMonitor();
+    for (let i = 0; i < 63; i++) m.record({ cacheKey: `s${i}`, body: B([`s${i}`]), usage: u(10000, 0) });
+    m.record({ cacheKey: "s0", body: B(["s0", "x"]), usage: u(11000, 0) });       // s0 used again: miss 1, now most recent
+    m.record({ cacheKey: "s63", body: B(["s63"]), usage: u(10000, 0) });          // the 64th: nothing evicted
+    m.record({ cacheKey: "s64", body: B(["s64"]), usage: u(10000, 0) });          // the 65th evicts s1, not s0
+    const before = m.summary();
+    m.record({ cacheKey: "s1", body: B(["s1", "x"]), usage: u(11000, 0) });       // first again: not counted
+    expect(m.summary()).toEqual({ ...before, requests: before.requests + 1, keys: 65 });
+    m.record({ cacheKey: "s1", body: B(["s1", "x", "y"]), usage: u(12000, 0) });  // miss 1 only
+    expect(m.takeNotices()).toEqual([]);
+    m.record({ cacheKey: "s0", body: B(["s0", "x", "y"]), usage: u(12000, 0) });  // s0 kept its streak: miss 2
+    expect(m.takeNotices().length).toBe(1);
+    expect(m.summary().keys).toBe(65);
+  });
   test("an exception resets a streak of one", () => {
     const m = createCacheMonitor();
     m.record({ cacheKey: "k", body: B(["a"]), usage: u(10000, 0) });
@@ -128,7 +146,7 @@ describe("the monitor", () => {
     for (const body of ["not json", undefined, "[]"]) expect(() => m.record({ cacheKey: "k", body, usage: u(10000, 0) })).not.toThrow();
     expect(() => m.record()).not.toThrow();
     expect(m.summary().requests).toBe(0);
-    m.record({ cacheKey: "k", body: B(["a"]), usage: undefined });
+    m.record({ cacheKey: "k", body: B(["a"]), usage: { input_tokens: 1000 } });
     m.record({ cacheKey: "k", body: B(["a", "b"]), usage: { input_tokens: 4000 } });
     m.record({ cacheKey: "k", body: B(["a", "b", "c"]), usage: { cache_read_input_tokens: 3000, input_tokens: "x" } });
     expect(m.summary()).toEqual({ requests: 3, keys: 1, inputTokens: 7000, cachedTokens: 3000, hitRate: 3000 / 7000 });
