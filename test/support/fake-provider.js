@@ -146,6 +146,7 @@ export async function startFakeProvider() {
     let wake = null;
     let gone = false;
     let dropped = false;
+    let flushed = Promise.resolve();
     res.on("close", () => {
       if (res.writableEnded || dropped) return;
       gone = true;
@@ -161,11 +162,14 @@ export async function startFakeProvider() {
           timer = setTimeout(resolve, step.sleep);
         });
       } else if (step && typeof step === "object" && step.drop) {
+        // Let what was written reach the client first; a destroy discards unflushed writes.
         dropped = true;
+        await flushed;
+        await new Promise((resolve) => setTimeout(resolve, 20));
         req.socket.destroy();
         return;
       } else {
-        res.write(typeof step === "string" ? step : `data: ${JSON.stringify(step)}\n\n`);
+        flushed = new Promise((resolve) => res.write(typeof step === "string" ? step : `data: ${JSON.stringify(step)}\n\n`, () => resolve()));
       }
     }
     if (!gone) res.end();
