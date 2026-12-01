@@ -215,3 +215,79 @@ test("a Uint8Array body", async () => {
   expect(res.status).toBe(200);
   await res.text();
 });
+
+// Fix round 1: a throwing translator or auth is a marked terminal error, never a fetch rejection.
+async function withFake({ translator = {}, auth = {} }, run) {
+  registerProvider("fake", { translator: { ...fakeTranslator, ...translator }, auth: { ...fakeAuth, ...auth } });
+  try {
+    return await run();
+  } finally {
+    registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth });
+  }
+}
+const boom = (what) => () => { throw new Error(`${what} broke`); };
+const terminal = (code, message) => ({ type: "api_error", message, meow_provider: { provider: "fake", kind: "terminal", code } });
+
+test("a throwing buildRequest is a marked 422, for messages and count_tokens, and nothing is sent", async () => {
+  await withFake({ translator: { buildRequest: boom("build") } }, async () => {
+    for (const res of [await send({ stream: true }), await send({ stream: false }),
+      await f(MSG_URL.replace("/messages", "/messages/count_tokens"), post({ model: "fake-sol", messages: [user("hi")] }))]) {
+      expect(res.status).toBe(422);
+      const { error } = await res.json();
+      expect(error).toEqual(terminal("translator_error", "Fake provider translator failed to build the request: build broke"));
+    }
+  });
+  expect(fake.requests("fake").length).toBe(0);
+});
+test("a throwing auth.token is a marked 422 and nothing is sent", async () => {
+  await withFake({ auth: { token: async () => { throw new Error("keyring locked"); } } }, async () => {
+    const res = await send({ stream: true });
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual(terminal("auth_error", "Fake provider sign-in could not be read: keyring locked"));
+  });
+  expect(fake.requests("fake").length).toBe(0);
+});
+test("a throwing classifyError is a marked 422 after one provider request", async () => {
+  fake.script("fake", { status: 503, json: { error: { kind: "retryable", message: "busy" } } });
+  await withFake({ translator: { classifyError: boom("classify") } }, async () => {
+    const res = await send({ stream: true });
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual(terminal("translator_error", "Fake provider translator failed to read an error reply: classify broke"));
+  });
+  expect(fake.requests("fake").length).toBe(1);
+});
+test("a throwing decoder() is a marked 422 and the provider body is cancelled", async () => {
+  fake.script("fake", { events: [...text("a"), { sleep: 5000 }, finish({ kind: "end_turn" })] });
+  await withFake({ translator: { decoder: boom("decoder") } }, async () => {
+    const res = await send({ stream: true });
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual(terminal("translator_error", "Fake provider translator failed to start a decoder: decoder broke"));
+  });
+  await Bun.sleep(100);
+  expect(fake.requests("fake").at(-1).closed).toBe(true);
+});
+test("a decoder that throws mid-stream ends it with the marked event, cancels the provider and stops the pings", async () => {
+  const rejections = []; const onRej = (e) => rejections.push(e); process.on("unhandledRejection", onRej);
+  const decoder = (ctx) => {
+    const inner = fakeTranslator.decoder(ctx);
+    return { push: (s) => { if (s.includes("boom")) throw new Error("bad record"); return inner.push(s); }, end: () => inner.end() };
+  };
+  fake.script("fake", { events: [...text("a"), { sleep: 200 }, ...text("boom"), { sleep: 5000 }, finish({ kind: "end_turn" })] });
+  fake.script("fake", { events: [...text("boom"), { sleep: 5000 }, finish({ kind: "end_turn" })] });
+  await withFake({ translator: { decoder } }, async () => {
+    const res = await send({ stream: true });
+    expect(res.status).toBe(200);
+    const events = await sseEvents(res);
+    expect(events.filter((e) => e.delta?.type === "text_delta").map((e) => e.delta.text)).toEqual(["a"]);
+    expect(events.at(-1)).toEqual({ type: "error", error: terminal("translator_error", "Fake provider translator failed to decode the reply: bad record") });
+    const at = res._chunkTimes.lastAt; await Bun.sleep(350);
+    expect(res._chunkTimes.lastAt).toBe(at);
+    expect(fake.requests("fake").at(-1).closed).toBe(true);
+    const folded = await send({ stream: false });
+    expect(folded.status).toBe(422);
+    expect((await folded.json()).error.meow_provider).toEqual({ provider: "fake", kind: "terminal", code: "translator_error" });
+  });
+  await Bun.sleep(100);
+  expect(fake.requests("fake").map((q) => q.closed)).toEqual([true, true]);
+  process.off("unhandledRejection", onRej); expect(rejections).toEqual([]);
+});

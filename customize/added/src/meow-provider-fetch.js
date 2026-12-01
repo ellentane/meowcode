@@ -53,6 +53,24 @@ const COUNT_TOKENS_PATH = "/v1/messages/count_tokens";
 const abortError = () => new DOMException("This operation was aborted", "AbortError");
 const textOf = (err) => (err instanceof Error ? err.message : String(err));
 
+// A throw from a translator, an auth or the reply writer. It is never a fetch rejection (the
+// SDK would retry that as a dropped connection): it becomes a marked terminal error, a 422
+// before the 200 and an error event after it. The message names what failed, never a stack.
+class SeamFault extends Error {
+  constructor(code, what, cause) {
+    super(`${what}: ${textOf(cause)}`);
+    this.code = code;
+  }
+}
+
+function guard(code, what, run) {
+  try {
+    return run();
+  } catch (err) {
+    throw new SeamFault(code, what, err);
+  }
+}
+
 function timeScaleOf(deps) {
   if (deps.timeScale !== undefined) return deps.timeScale;
   const scale = Number(process.env.MEOWCODE_PROVIDER_TIME_SCALE);
@@ -111,25 +129,33 @@ function linkAbort(signal) {
   return state;
 }
 
+const DECODE = ["translator_error", "translator failed to decode the reply"];
+const WRITE = ["seam_error", "reply could not be written"];
+
 // Feed one provider response's events to onEvent until the body ends or onEvent returns true.
-// A read error (an abort, a dropped connection) is thrown to the caller.
+// A read error (an abort, a dropped connection) is thrown to the caller as it is; a throw from
+// the decoder or onEvent cancels the provider body first and is thrown as a SeamFault.
 async function readEvents(response, decoder, onEvent) {
+  const take = (events) => events.some((event) => guard(...WRITE, () => onEvent(event)));
   if (!response.body) {
-    for (const event of decoder.end()) if (onEvent(event)) return;
+    take(guard(...DECODE, () => decoder.end()));
     return;
   }
   const reader = response.body.getReader();
   const utf8 = new TextDecoder();
   for (;;) {
     const { done, value } = await reader.read();
-    const events = done ? [...decoder.push(utf8.decode()), ...decoder.end()] : decoder.push(utf8.decode(value, { stream: true }));
-    for (const event of events) {
-      if (onEvent(event)) {
-        if (!done) reader.cancel().catch(() => {});
-        return;
-      }
+    let stop;
+    try {
+      const events = guard(...DECODE, () =>
+        done ? [...decoder.push(utf8.decode()), ...decoder.end()] : decoder.push(utf8.decode(value, { stream: true })));
+      stop = take(events);
+    } catch (err) {
+      if (!done) reader.cancel().catch(() => {});
+      throw err;
     }
-    if (done) return;
+    if (stop && !done) reader.cancel().catch(() => {});
+    if (stop || done) return;
   }
 }
 
@@ -258,23 +284,36 @@ export function createProviderFetch(ctx, deps = {}) {
 
   // A failure answered before any Response exists. Task 4 adds overflow and the retry rules.
   const refuse = (requestId, failure) => jsonResponse(422, markedErrorBody(provider, failure), requestId);
+  const faultFailure = (fault) => ({ kind: "terminal", code: fault.code, message: `${providerInfo(provider).name} ${fault.message}` });
 
-  // Send one provider request: a failure, or a 2xx response with its decoder.
+  // Send one provider request: a failure, or a 2xx response with its decoder. A translator
+  // throw is a terminal failure, with the provider body cancelled if one is open.
   async function open({ translator }, request, tctx, link) {
-    const built = translator.buildRequest(request, tctx);
-    let response;
     try {
-      response = await transport(built.url, { method: "POST", headers: built.headers, body: built.body, signal: link.signal });
+      const built = guard("translator_error", "translator failed to build the request", () => translator.buildRequest(request, tctx));
+      let response;
+      try {
+        response = await transport(built.url, { method: "POST", headers: built.headers, body: built.body, signal: link.signal });
+      } catch (err) {
+        if (link.aborted) throw abortError();
+        return { failure: { kind: "retryable", message: textOf(err) } };
+      }
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        if (link.aborted) throw abortError();
+        const classify = () => translator.classifyError({ status: response.status, headers: response.headers, text });
+        return { failure: guard("translator_error", "translator failed to read an error reply", classify) };
+      }
+      try {
+        return { response, decoder: guard("translator_error", "translator failed to start a decoder", () => translator.decoder(tctx)) };
+      } catch (err) {
+        response.body?.cancel().catch(() => {});
+        throw err;
+      }
     } catch (err) {
-      if (link.aborted) throw abortError();
-      return { failure: { kind: "retryable", message: textOf(err) } };
+      if (err instanceof SeamFault) return { failure: faultFailure(err) };
+      throw err;
     }
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      if (link.aborted) throw abortError();
-      return { failure: translator.classifyError({ status: response.status, headers: response.headers, text }) };
-    }
-    return { response, decoder: translator.decoder(tctx) };
   }
 
   // Write how a provider response ended. Task 4 turns this into the retry and follow-up loop.
@@ -311,9 +350,9 @@ export function createProviderFetch(ctx, deps = {}) {
       let outcome;
       try {
         outcome = await readResponse(first, reply);
-      } catch {
+      } catch (err) {
         if (link.aborted) throw abortError();
-        outcome = { type: "ended" };
+        outcome = err instanceof SeamFault ? { type: "failure", failure: faultFailure(err) } : { type: "ended" };
       } finally {
         link.detach();
       }
@@ -332,7 +371,8 @@ export function createProviderFetch(ctx, deps = {}) {
       try {
         settle(await readResponse(first, reply), reply, out.write);
       } catch (err) {
-        if (!link.aborted) out.write(streamErrorBody(`${ENDED_EARLY}: ${textOf(err)}`));
+        if (err instanceof SeamFault) out.write(markedErrorBody(provider, faultFailure(err)));
+        else if (!link.aborted) out.write(streamErrorBody(`${ENDED_EARLY}: ${textOf(err)}`));
       } finally {
         out.end();
       }
@@ -353,7 +393,12 @@ export function createProviderFetch(ctx, deps = {}) {
     }
 
     const registration = providerFor(provider);
-    const token = registration ? await registration.auth.token() : null;
+    let token = null;
+    try {
+      token = registration ? await registration.auth.token() : null;
+    } catch (err) {
+      return refuse(ids.requestId, faultFailure(new SeamFault("auth_error", "sign-in could not be read", err)));
+    }
     if (!token) return refuse(ids.requestId, { kind: "auth", message: providerInfo(provider).signedOut });
     if (!entry) return refuse(ids.requestId, { kind: "terminal", message: `${ctx.model} is not a ${providerInfo(provider).name} model` });
 
@@ -372,7 +417,12 @@ export function createProviderFetch(ctx, deps = {}) {
     };
 
     if (countTokens) {
-      const built = registration.translator.buildRequest(request, tctx);
+      let built;
+      try {
+        built = guard("translator_error", "translator failed to build the request", () => registration.translator.buildRequest(request, tctx));
+      } catch (err) {
+        return refuse(ids.requestId, faultFailure(err));
+      }
       const text = typeof built.body === "string" ? built.body : JSON.stringify(built.body);
       return jsonResponse(200, { input_tokens: estimateTokens(text) }, ids.requestId);
     }
