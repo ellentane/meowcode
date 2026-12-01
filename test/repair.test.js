@@ -1,10 +1,13 @@
 // repair: a failed customize is fixed by an agent, gated, reviewed and committed, or put back.
-import { describe, expect, test, beforeEach } from "bun:test";
+import { afterAll, describe, expect, test, beforeEach } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+// every temp directory (the store, repos, agents, named trees), removed once the file is done
+const made = [];
+const tmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); made.push(d); return d; };
+afterAll(() => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 process.env.MEOWCODE_FORK_STORE = tmp("fork-repair-store-");
 const { repair, cannotRepair, commitMessage, failingPatches } = await import("../tools/fork/stages/repair.js");
 

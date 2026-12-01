@@ -1,6 +1,6 @@
 // guide: the subagent guide's model entries, generated from Anthropic's docs. The docs are pages
 // recorded in test/fixtures/guide-docs (never the network), the model step a stand-in.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,7 +40,10 @@ function fakeAsk() {
   const ask = async (prompt, opts) => { prompts.push(prompt); expect(opts.schema.required).toEqual(["useFor", "notFor", "failureModes", "effort"]); return { answer: ADVICE, cost: 0.25 }; };
   return Object.assign(ask, { prompts });
 }
-const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+// every temp directory a test makes, removed once the file is done
+const made = [];
+const tmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); made.push(d); return d; };
+afterAll(() => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 const FABLE = { family: "fable", id: "claude-fable-5-2" };
 const HAIKU = { family: "haiku", id: "claude-haiku-5-5" };

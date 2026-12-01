@@ -1,13 +1,19 @@
 // customize: imports of the fork's added files follow upstream's layout from release to release.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openTree, fileWith, specifier, AnchorMissing } from "../tools/fork/lib/patch.js";
 import { resolveAddedImports, loadPatches, staleGuideModels, releaseModels } from "../tools/fork/stages/customize.js";
 
+// every temp directory a test makes, removed once the file is done
+const made = [];
+const removeAll = () => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); };
+afterAll(removeAll);
+
 const tree = (files) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-customize-"));
+  made.push(root);
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
@@ -78,6 +84,7 @@ describe("loading patches", () => {
   // cached module would hand the gate the patches from before the fix (every repair failed so)
   test("a patch edited since the last load is read afresh", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-patches-"));
+    made.push(dir);
     const file = path.join(dir, "50-x.js");
     fs.writeFileSync(file, 'export default { id: "x", description: "before" };\n');
     expect((await loadPatches(dir)).map((p) => p.description)).toEqual(["before"]);

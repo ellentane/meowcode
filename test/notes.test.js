@@ -1,5 +1,5 @@
 // notes: upstream's changelog between two releases, as /update's review dialog shows it.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { parseChangelog, classify, releaseNotes, summaryPrompt } from "../tools/
 
 // every call gets this directory: the store's own notes/ must never see a test's changelog
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fork-notes-"));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const CHANGELOG = `# Changelog
 

@@ -1,15 +1,21 @@
 // The rebrand transform and overlay helpers that every update replays. These pin the
 // exceptions down, because a rule that over-reaches breaks behaviour (a renamed path
 // segment, header or lock-file token) and one that under-reaches leaks the stock brand.
-import { test, expect, describe } from "bun:test";
+import { afterAll, test, expect, describe } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applyRebrand } from "../tools/fork/lib/rebrand.js";
 import { openTree, swapSnippets, setObjectStrings, objectStringsDiffer } from "../tools/fork/lib/patch.js";
 
+// every temp directory a test makes, removed once the file is done
+const made = [];
+const removeAll = () => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); };
+afterAll(removeAll);
+
 function tree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rebrand-test-"));
+  made.push(root);
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);

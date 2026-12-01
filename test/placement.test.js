@@ -1,13 +1,19 @@
 // Where the names stage puts each file of a new release (tools/fork/stages/names.js placement).
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { placement } from "../tools/fork/stages/names.js";
 
 // files: {rel: text} under a fresh dir; idx: {rel: statement count} as an idx dir next to it
+// every temp directory a test makes, removed once the file is done
+const made = [];
+const removeAll = () => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); };
+afterAll(removeAll);
+
 function tree(files, idx = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-place-"));
+  made.push(root, `${root}.idx`);
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
