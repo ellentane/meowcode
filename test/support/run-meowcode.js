@@ -1,0 +1,59 @@
+// Runs the built binary headless (`-p`, stream-json) in a fresh config directory. Async through
+// Bun.spawn, never spawnSync: the fake provider answers from the test's own event loop, which a
+// blocking spawn would stall. The binary sees none of this process's Anthropic, Meowcode, proxy
+// or session variables (a test run inside a Meowcode session would otherwise leak its own), only
+// what the caller passes.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const BIN = process.env.MEOWCODE_BIN;
+
+// A config directory with onboarding done and a working directory it trusts.
+export function freshHome() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-home-"));
+  const configDir = path.join(root, "config");
+  const cwd = path.join(root, "work");
+  fs.mkdirSync(configDir);
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(configDir, ".claude.json"), JSON.stringify({
+    hasCompletedOnboarding: true, hasSeenAutoDefaultNotice: true, theme: "dark", projects: { [cwd]: { hasTrustDialogAccepted: true } },
+  }));
+  return { root, configDir, cwd, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+const DROPPED = [
+  /^CLAUDE_CODE_/i, /^CLAUDECODE$/i, /^ANTHROPIC_/i, /^MEOWCODE_/i, /^(?:HTTP|HTTPS|ALL|NO)_PROXY$/i,
+  /^(?:KITTY_|WEZTERM_|GHOSTTY_|ITERM_|TMUX|TERM_PROGRAM)/,
+];
+
+export function baseEnv(configDir) {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) if (!DROPPED.some((re) => re.test(key))) env[key] = value;
+  return { ...env, CLAUDE_CONFIG_DIR: configDir, MEOWCODE_CAT: "off", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+}
+
+export async function runMeowcode({ args, env = {}, cwd, configDir, timeoutMs = 30000 }) {
+  if (!BIN) throw new Error("runMeowcode: MEOWCODE_BIN is not set");
+  const argv = [BIN, ...(args.includes("-p") || args.includes("--print") ? [] : ["-p"]), ...args, "--output-format", "stream-json", "--verbose"];
+  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGKILL");
+  }, timeoutMs);
+  try {
+    const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    const events = [];
+    for (const line of stdout.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch {}
+    }
+    const result = events.findLast((e) => e?.type === "result") ?? null;
+    return { status, events, result, stderr: timedOut ? `${stderr}\n[runMeowcode: killed after ${timeoutMs} ms]` : stderr };
+  } finally {
+    clearTimeout(timer);
+  }
+}

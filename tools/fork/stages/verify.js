@@ -147,7 +147,7 @@ export function verify(bin, { version, buildId, tree }) {
     });
     check("cat", () => (cells ? catOnScreen(cells) : [false, "no screen"]));
     check("tests", () => {
-      const r = sh("bun", ["test", "test/"], { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { MEOWCODE_SRC: tree, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() } });
+      const r = sh("bun", ["test", "test/"], { allowFail: true, cwd: REPO, timeout: 5 * 60_000, env: { MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() } });
       return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
     });
   } finally { fs.rmSync(empty, { recursive: true, force: true }); }

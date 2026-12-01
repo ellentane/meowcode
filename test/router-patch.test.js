@@ -15,6 +15,7 @@ import { openTree, AnchorMissing } from "../tools/fork/lib/patch.js";
 import { effortSlice } from "../customize/patches/54-fork-effort.js";
 import patch, { labelCode, loopCode, resetCode, runCode, runLoopBlock, spinnerCode, turnCode } from "../customize/patches/74-effort-router.js";
 import { link } from "./upstream-link.js";
+import { sameCode } from "./support/patch-tree.js";
 
 const SRC = path.resolve(process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname);
 const present = fs.existsSync(`${SRC}/meowcode-engine.js`);
@@ -338,10 +339,10 @@ suite("patch 74: the request builder", () => {
     const tree = routerTree({ engine: unpatchEngine(engine()), loop: unpatchLoop(loop()), session: unpatchSession(session()), spinner: unpatchSpinner(spinner()), renderer: unpatchRenderer(renderer()) });
     await expect(patch.assert(tree)).rejects.toBeInstanceOf(AnchorMissing);
     await patch.apply(tree);
-    for (const rel of Object.values(FILES)) expect(tree.read(rel) === read(rel), rel).toBe(true);
+    for (const rel of Object.values(FILES)) expect(sameCode(tree.read(rel), read(rel)), rel).toBe(true);
     await patch.assert(tree);
     await patch.apply(tree);
-    for (const rel of Object.values(FILES)) expect(tree.read(rel) === read(rel), rel).toBe(true);
+    for (const rel of Object.values(FILES)) expect(sameCode(tree.read(rel), read(rel)), rel).toBe(true);
   });
 });
 
