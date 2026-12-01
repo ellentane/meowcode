@@ -1,0 +1,40 @@
+{
+  "row": "22",
+  "case": "invalid-token",
+  "request": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/responses",
+    "body": {
+      "model": "gpt-6.2-sol",
+      "instructions": "You are a test harness. Follow the user's instruction exactly and keep replies minimal.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Reply with exactly: OK"
+            }
+          ]
+        }
+      ],
+      "stream": true,
+      "store": false,
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "reasoning": {
+        "effort": "low",
+        "summary": "auto"
+      },
+      "prompt_cache_key": "meowcode-live-20261126174308-21-parallel-6-ADytEA"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\n  \"error\": {\n    \"code\": \"invalid_api_key\",\n    \"message\": \"Incorrect API key provided: invalid-***************test. You can find your API key at https://platform.openai.com/account/api-keys.\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "row": "23",
+  "case": "gpt-6.2-sol-none",
+  "request": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/responses",
+    "body": {
+      "model": "gpt-6.2-sol",
+      "instructions": "You are a test harness. Follow the user's instruction exactly and keep replies minimal.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Reply with exactly: OK"
+            }
+          ]
+        }
+      ],
+      "stream": true,
+      "store": false,
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "reasoning": {
+        "effort": "none"
+      },
+      "prompt_cache_key": "meowcode-live-20261126174308-23-bogus-gpt-6-sol-iMTVSQ"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": "{\n  \"error\": {\n    \"code\": \"unsupported_value\",\n    \"message\": \"Unsupported value: 'none' is not supported with the 'gpt-6.2-sol' model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'.\",\n    \"param\": \"reasoning.effort\",\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "row": "22",
+  "case": "system-role-item",
+  "request": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/responses",
+    "body": {
+      "model": "gpt-6.2-sol",
+      "instructions": "You are a test harness. Follow the user's instruction exactly and keep replies minimal.",
+      "input": [
+        {
+          "type": "message",
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Reply with exactly: OK"
+            }
+          ]
+        }
+      ],
+      "stream": true,
+      "store": false,
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "reasoning": {
+        "effort": "low",
+        "summary": "auto"
+      },
+      "prompt_cache_key": "meowcode-live-20261126174308-22-route-chat-completions-GLWDlQ"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"detail\":\"System messages are not allowed\"}"
+  }
+}
