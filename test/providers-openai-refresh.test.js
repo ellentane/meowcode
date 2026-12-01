@@ -75,6 +75,34 @@ test("the token file is found where the config directory is now, not where it wa
   }
 });
 
+test("a refresh keeps the token file it started with when the config directory moves mid-POST", async () => {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-openai-moved-"));
+  const was = process.env.CLAUDE_CONFIG_DIR;
+  seedOpenAI(configDir, { expiresAt: s(clock) + 10 });
+  seedOpenAI(other, { accessToken: "at-B", refreshToken: "rt-B", expiresAt: s(clock) + 3600 });
+  const fileA = tokenFile(), fileB = path.join(other, "providers", "openai.json");
+  const bytesB = fs.readFileSync(fileB, "utf8");
+  fake.auth.refreshDelayMs(300);
+  const a = auth();
+  try {
+    const flightA = a.refresh();
+    await until(() => fake.requests("token").length === 1);               // A's POST is out
+    process.env.CLAUDE_CONFIG_DIR = other;
+    const flightB = a.refresh("at-elsewhere");                            // B's own flight: B's token is fresh, so no POST
+    expect(flightB).not.toBe(flightA);
+    expect(await flightB).toBe(true);
+    expect(await flightA).toBe(true);
+    process.env.CLAUDE_CONFIG_DIR = was;
+    expect(readStore(fileA).accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
+    expect(fs.readFileSync(fileB, "utf8")).toBe(bytesB);
+    expect(fake.requests("token").length).toBe(1);
+  } finally {
+    process.env.CLAUDE_CONFIG_DIR = was;
+    await a.settled();
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});
+
 test("token() keeps a fresh token and refreshes 5 minutes before expiry", async () => {
   seedOpenAI(configDir, { expiresAt: s(clock) + 301 }); expect(await auth().token()).toBe("at-1"); expect(fake.requests("token").length).toBe(0);
   clock += 2000; const t = await auth().token();                          // a new process's first due refresh

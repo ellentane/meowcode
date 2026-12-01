@@ -765,40 +765,42 @@ export function createOpenAIAuth(deps) {
   const { fetchImpl = fetch, lock, now = Date.now, log = () => {}, holdExit = () => () => {}, exiting = () => false } = deps;
   // The token file as of now, not as of creation: the process's auth is made when its module is
   // imported, and the config directory it lives in is read on every use, as providersDir() does.
+  // One refresh, and one token() call, resolve it once and use that file throughout, so a
+  // directory that changes meanwhile never splits a lock from its save.
   const fileOf = () => deps.file ?? tokenFile();
   const say = (m) => { try { log(m); } catch {} };
-  const read = () => readStore(fileOf());
+  const read = (file = fileOf()) => readStore(file);
   const postDeadlineMs = Math.max(1, Math.round(REFRESH_POST_DEADLINE_MS * timeScaleOf(deps)));
-  let inflight = null; // this process's refresh; a refresh() call while it runs joins it
-  let unsaved = null;  // { clientId, spent, fields }: a rotated pair whose save failed
+  const inflight = new Map(); // token file -> this process's refresh of it; a refresh() of the same file joins it
+  let unsaved = null;  // { file, clientId, spent, fields }: a rotated pair whose save failed
 
   // Under the lock: `fields` merged into the record of `clientId`, on the store re-read here.
   // `fallback` is the store read under the same lock before the POST, for a file gone meanwhile.
-  function saveRecord(clientId, fields, fallback) {
-    const base = read() ?? fallback;
+  function saveRecord(file, clientId, fields, fallback) {
+    const base = read(file) ?? fallback;
     const held = isObject(base.accounts[clientId]) ? base.accounts[clientId] : fallback.accounts[clientId];
-    writeStore({ ...base, accounts: { ...base.accounts, [clientId]: { ...held, ...fields } } }, fileOf());
+    writeStore({ ...base, accounts: { ...base.accounts, [clientId]: { ...held, ...fields } } }, file);
   }
 
   // Under the lock, after a terminal answer: clears the record's tokens (or, for invalid_client, the
   // record and active_client_id), only while the file still holds the refresh token that was sent.
   // A newer pair saved meanwhile (by a holder whose lock went stale) is left alone, and then the
   // refresh resolves true when the file holds a sign-in to use.
-  function condemn(clientId, sent, registration) {
-    const s = read();
+  function condemn(file, clientId, sent, registration) {
+    const s = read(file);
     const r = isObject(s?.accounts?.[clientId]) ? s.accounts[clientId] : null;
     if (!r || r.refresh_token !== sent) return { cleared: false, moved: isSignedIn(s) };
     if (registration) {
       const { [clientId]: _dropped, ...accounts } = s.accounts;
-      writeStore({ ...s, accounts, active_client_id: s.active_client_id === clientId ? null : s.active_client_id }, fileOf());
+      writeStore({ ...s, accounts, active_client_id: s.active_client_id === clientId ? null : s.active_client_id }, file);
     } else {
-      writeStore({ ...s, accounts: { ...s.accounts, [clientId]: { ...r, access_token: null, refresh_token: null, id_token: null } } }, fileOf());
+      writeStore({ ...s, accounts: { ...s.accounts, [clientId]: { ...r, access_token: null, refresh_token: null, id_token: null } } }, file);
     }
     return { cleared: true };
   }
 
   // The POST and what its reply does to the file; runs under the lock with the store read there.
-  async function exchange(disc, store, held) {
+  async function exchange(file, disc, store, held) {
     const clientId = store.active_client_id;
     const sent = activeRecord(store).refresh_token;
     const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: sent, resource: RESOURCE, client_id: clientId });
@@ -834,9 +836,9 @@ export function createOpenAIAuth(deps) {
       if (res.ok && isObject(json) && text(json.access_token)) {
         const fields = rotatedFields(json, secondsOf(now), new Date(now()).toISOString());
         try {
-          saveRecord(clientId, fields, store); // the first thing done with the reply
+          saveRecord(file, clientId, fields, store); // the first thing done with the reply
         } catch (e) {
-          if (text(json.refresh_token) && json.refresh_token !== sent) unsaved = { clientId, spent: sent, fields };
+          if (text(json.refresh_token) && json.refresh_token !== sent) unsaved = { file, clientId, spent: sent, fields };
           say(`openai refresh: the new tokens for client ${clientId} couldn't be saved (${fsReason(e)}); kept in memory to save before any new request`);
           throw couldntRefresh("retryable", `couldn't save it: ${fsReason(e)}`);
         }
@@ -846,7 +848,7 @@ export function createOpenAIAuth(deps) {
       const code = refreshErrorCode(json);
       if (res.status >= 400 && res.status < 500 && code && (code === "invalid_client" || TERMINAL_REFRESH_CODES.includes(code))) {
         const registration = code === "invalid_client";
-        const out = condemn(clientId, sent, registration);
+        const out = condemn(file, clientId, sent, registration);
         say(!out.cleared ? `openai refresh: OpenAI answered ${code}, but the token file already holds newer tokens; kept them`
           : registration ? `openai refresh: OpenAI answered invalid_client; the registration of client ${clientId} was cleared, so the next /openai login registers again`
           : `openai refresh: OpenAI answered ${code}; the ChatGPT sign-in was cleared`);
@@ -861,20 +863,20 @@ export function createOpenAIAuth(deps) {
     }
   }
 
-  async function run(observed, held) {
+  async function run(file, observed, held) {
     // Discovery starts before the lock (a cached success after the first), so the lock is not held through it.
     const discovery = discover({ fetchImpl }).then((d) => ({ d }), (e) => ({ e }));
     let entered = false;
     try {
-      return await withFileLock(lock, fileOf(), async () => {
+      return await withFileLock(lock, file, async () => {
         entered = true;
-        const store = read();
+        const store = read(file);
         const rec = activeRecord(store);
-        if (unsaved) {
+        if (unsaved?.file === file) {
           const kept = unsaved;
           unsaved = null;
           if (rec && store.active_client_id === kept.clientId && rec.refresh_token === kept.spent) {
-            try { saveRecord(kept.clientId, kept.fields, store); } catch (e) { unsaved = kept; throw couldntRefresh("retryable", `couldn't save it: ${fsReason(e)}`); }
+            try { saveRecord(file, kept.clientId, kept.fields, store); } catch (e) { unsaved = kept; throw couldntRefresh("retryable", `couldn't save it: ${fsReason(e)}`); }
             say(`openai refresh: new tokens saved for client ${kept.clientId}, from memory after a failed save`);
             return true;
           }
@@ -885,7 +887,7 @@ export function createOpenAIAuth(deps) {
         if (text(rec.access_token) && rec.access_token !== observed && hasExpiry(rec) && secondsOf(now) < rec.expires_at - REFRESH_AHEAD_S) return true;
         const found = await discovery;
         if (found.e) throw couldntRefresh("retryable", netReason(found.e));
-        return await exchange(found.d, store, held);
+        return await exchange(file, found.d, store, held);
       }, log);
     } catch (e) {
       const failure = e instanceof ProviderAuthError ? e
@@ -898,30 +900,34 @@ export function createOpenAIAuth(deps) {
 
   // observed: the access token the caller saw (token()'s read, or the one a 401 or the bare 400
   // answered); omitted, the active access token read now, before the lock.
-  function refresh(observed) {
-    if (inflight) return inflight;
-    const seen = observed !== undefined ? observed : text(activeRecord(read())?.access_token);
+  function refreshFile(file, observed) {
+    const joined = inflight.get(file);
+    if (joined) return joined;
+    const seen = observed !== undefined ? observed : text(activeRecord(read(file))?.access_token);
     let release;
     const held = new Promise((resolve) => { release = resolve; });
-    inflight = run(seen, held).finally(() => { inflight = null; release(); });
-    return inflight;
+    const flight = run(file, seen, held).finally(() => { inflight.delete(file); release(); });
+    inflight.set(file, flight);
+    return flight;
   }
+  const refresh = (observed) => refreshFile(fileOf(), observed);
 
   async function token() {
-    const store = read();
+    const file = fileOf();
+    const store = read(file);
     if (!isSignedIn(store)) return null;
     const rec = activeRecord(store);
     const before = text(rec.access_token);
     if (before && !refreshDue(rec, secondsOf(now))) return before;
     let outcome = null, error = null;
-    try { outcome = await waitAtMost(refresh(before), REFRESH_WAIT_MS); } catch (e) { error = e; }
+    try { outcome = await waitAtMost(refreshFile(file, before), REFRESH_WAIT_MS); } catch (e) { error = e; }
     if (outcome === true) {
-      const r = activeRecord(read());
+      const r = activeRecord(read(file));
       if (text(r?.access_token) && hasExpiry(r) && secondsOf(now) < r.expires_at) return r.access_token;
     }
     if (before && hasExpiry(rec) && secondsOf(now) < rec.expires_at) return before; // still valid: used
     if (error) throw error;
-    if (outcome === false || !isSignedIn(read())) return null;
+    if (outcome === false || !isSignedIn(read(file))) return null;
     throw couldntRefresh("retryable", "no usable token after the refresh");
   }
 
@@ -934,7 +940,7 @@ export function createOpenAIAuth(deps) {
   }
 
   async function settled() {
-    while (inflight) { try { await inflight; } catch {} }
+    while (inflight.size) await Promise.allSettled([...inflight.values()]);
   }
 
   return { token, refresh, expired, signedIn: () => isSignedIn(read()), settled };
