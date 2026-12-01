@@ -11,12 +11,16 @@
 //   routerBudget         dollars a month for the router, default 20
 //   routerAuditBudget    dollars a month for audits, default 5
 //   routerAuditModel     a key of AUDIT_MODELS, default opus-medium
+//   foreignClassifierModel  the auto-mode classifier's model while the main model is a registry
+//                        id: haiku | sonnet | opus | fable or a claude- id the registry does not
+//                        own, default haiku (patch 77-provider-helpers.js)
 // The router replaces self-routing: an old subagentSelfRouting true, with no routerMode saved
 // yet, reads as shadow, so the router watches without acting until the user turns it on.
 // Anything else in the file (an old build, a hand edit) reads as the default.
-import { getGlobalConfig } from "./services/api/cloud/cloud-provider-cache.js";
+import { getGlobalConfig, resolveModelAlias } from "./services/api/cloud/cloud-provider-cache.js";
 import { ROUTER_MODELS } from "./meow-router-client.js";
 import { AUDIT_MODELS } from "./meow-router-quality.js";
+import { foreignProviderOf } from "./meow-models.js";
 
 export const MAX_MODELS = ["haiku", "sonnet", "opus", "fable"];
 export const MAX_EFFORTS = ["low", "medium", "high", "xhigh"];
@@ -28,6 +32,10 @@ const pick = (list, value, fallback) => (list.includes(value) ? value : fallback
 // a dollar budget: a finite number, zero or more
 const budget = (value, fallback) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback);
 const on = (value) => value !== false && value !== "off";
+// a model the classifier may run on: one of the four aliases, or an id of that family
+const CLAUDE_ID = /^claude-[a-z0-9.-]+$/;
+const helperModel = (value, fallback) =>
+  MAX_MODELS.includes(value) || (typeof value === "string" && CLAUDE_ID.test(value) && foreignProviderOf(value) === null) ? value : fallback;
 
 // Pure: a raw global config object in, the typed settings out.
 export function normalizeSubagentSettings(raw) {
@@ -43,9 +51,16 @@ export function normalizeSubagentSettings(raw) {
     routerBudget: budget(c.routerBudget, 20),
     routerAuditBudget: budget(c.routerAuditBudget, 5),
     routerAuditModel: pick(Object.keys(AUDIT_MODELS), c.routerAuditModel, "opus-medium"),
+    foreignClassifierModel: helperModel(c.foreignClassifierModel, "haiku"),
   };
 }
 
 export function readSubagentSettings() {
   return normalizeSubagentSettings(getGlobalConfig());
+}
+
+// The full model id a foreignClassifierModel value names: an alias through upstream's own alias
+// resolver ("haiku" -> the current Haiku id), an id as it is.
+export function classifierModelId(model) {
+  return resolveModelAlias(model) ?? model;
 }

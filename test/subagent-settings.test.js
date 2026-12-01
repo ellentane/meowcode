@@ -12,6 +12,7 @@ const DEFAULTS = {
   maxModel: null, maxEffort: null, promptCheck: "on",
   routerMode: "off", routerModel: "haiku-high", routerTiming: "points", routerRows: true,
   routerBudget: 20, routerAuditBudget: 5, routerAuditModel: "opus-medium",
+  foreignClassifierModel: "haiku",
 };
 
 suite("subagent settings", () => {
@@ -30,6 +31,10 @@ suite("subagent settings", () => {
     const junk = normalizeSubagentSettings({ subagentMaxModel: "gpt", subagentMaxEffort: 3, subagentPromptCheck: "maybe" });
     expect(junk).toEqual(DEFAULTS);
     expect(normalizeSubagentSettings({ subagentMaxModel: {}, subagentPromptCheck: 1 })).toEqual(DEFAULTS);
+  });
+  test("foreignClassifierModel keeps Claude choices and drops anything else", () => {
+    for (const m of ["haiku", "sonnet", "opus", "fable", "claude-haiku-5-5"]) expect(normalizeSubagentSettings({ foreignClassifierModel: m }).foreignClassifierModel).toBe(m);
+    for (const m of ["gpt-6.1-sol", "fake-sol", "gpt", 3, "Haiku!"]) expect(normalizeSubagentSettings({ foreignClassifierModel: m }).foreignClassifierModel).toBe("haiku");
   });
   test("max is not a cap for effort", () => {
     expect(normalizeSubagentSettings({ subagentMaxEffort: "max" }).maxEffort).toBeNull();
