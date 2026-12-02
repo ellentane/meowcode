@@ -5,7 +5,8 @@ export const EFFORT_ONLY_RUNNING = "effort can only be changed on a running loca
 // Under CLAUDE_CODE_EFFORT_LEVEL every request's effort is the env's, so a change would not be in force.
 export const EFFORT_SET_BY_ENV = "effort is set by CLAUDE_CODE_EFFORT_LEVEL";
 
-// The task to record the effort on and the agent id its requests carry, for a resolved SendMessage
+// The task to record the effort on, the agent id its requests carry and the task's model (the
+// clamp fits the effort to it; undefined when the task has none), for a resolved SendMessage
 // recipient, or undefined when it can't take one: a local subagent that is running, or idle with
 // its own background work still going (a shell, an agent, a workflow: the message wakes it), by
 // its agent id; or a running in-process teammate, by its member id (its requests carry its
@@ -15,12 +16,12 @@ export function effortTarget(recipient, tasks, { isLocalAgent, isInProcessTeamma
   if (recipient.kind === "agent-live" || recipient.kind === "agent-stopped") {
     const task = tasks[recipient.agentId];
     const live = isLocalAgent(task) && (task.status === "running" || isWaitingOnBackgroundWork(task));
-    return live ? { taskId: recipient.agentId, agentId: recipient.agentId } : undefined;
+    return live ? { taskId: recipient.agentId, agentId: recipient.agentId, model: task.model } : undefined;
   }
   if (recipient.kind === "mailbox" && recipient.memberAgentId !== undefined) {
     for (const [taskId, task] of Object.entries(tasks)) {
       if (isInProcessTeammate(task) && task.status === "running" && task.identity?.agentId === recipient.memberAgentId) {
-        return { taskId, agentId: task.identity.resumableAgentId ?? task.identity.agentId };
+        return { taskId, agentId: task.identity.resumableAgentId ?? task.identity.agentId, model: task.model };
       }
     }
   }

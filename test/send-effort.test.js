@@ -35,6 +35,14 @@ suite("effortTarget", () => {
   test("a running in-process teammate without a resumable id, by its member id (what its requests carry)", () => {
     expect(effortTarget({ kind: "mailbox", memberAgentId: "m2" }, tasks, preds)).toEqual({ taskId: "t2", agentId: "m2" });
   });
+  test("the task's model rides along, for the clamp to fit the effort to", () => {
+    const withModels = { ...tasks, a5: { type: "local_agent", status: "running", model: "gpt-6.2-sol" }, t4: { type: "in_process_teammate", status: "running", model: "claude-sonnet-5-5", identity: { agentId: "m4", resumableAgentId: "r4" } } };
+    expect(effortTarget({ kind: "agent-live", agentId: "a5" }, withModels, preds).model).toBe("gpt-6.2-sol");
+    expect(effortTarget({ kind: "mailbox", memberAgentId: "m4" }, withModels, preds)).toEqual({ taskId: "t4", agentId: "r4", model: "claude-sonnet-5-5" });
+    // a task with no model gives none
+    expect(Object.hasOwn(effortTarget({ kind: "agent-live", agentId: "a1" }, tasks, preds), "model")).toBe(true);
+    expect(effortTarget({ kind: "agent-live", agentId: "a1" }, tasks, preds).model).toBeUndefined();
+  });
   test("nothing else", () => {
     expect(effortTarget({ kind: "agent-live", agentId: "a2" }, tasks, preds)).toBeUndefined();
     expect(effortTarget({ kind: "agent-stopped", agentId: "a2" }, tasks, preds)).toBeUndefined();
