@@ -352,7 +352,10 @@ export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, 
     if (!list.length) throw new Error("foreign-models.json names no model");
     const provider = list[0].provider;
     const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
-    const committed = parseFactsModule(old) ?? { DOCS_FACTS: {}, FOREIGN_DOCS: [] };
+    // a module that is there but can't be read holds rows this source can't keep (another
+    // provider's): leave it as it is rather than write it without them
+    const committed = old === null ? { DOCS_FACTS: {}, FOREIGN_DOCS: [] } : parseFactsModule(old);
+    if (!committed) throw new Error(`${file} can't be read as a facts module`);
     const docs = await readForeignDocs(list, { fetchImpl });
     if (!docs.models.length) throw new Error(`no model's page could be read (${docs.failed[0]?.why})`);
     if (!force && old && recordedForeignInputs(old) === foreignInputsHash(docs, claude)) return { status: "unchanged", cost: 0, file };

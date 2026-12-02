@@ -14,7 +14,7 @@ import { brandLeft } from "../tools/fork/stages/guide.js";
 import { brand } from "../tools/fork/stages/notes.js";
 import { getDoc, DOC_HEADERS } from "../tools/fork/lib/docs.js";
 import { MODEL_DOCS } from "../customize/added/src/meow-subagent-models.js";
-import { ADVICE, HAIKU, bothFetch, fakeAsk, gitLog, gitRepo, tmp } from "./support/guide-fixtures.js";
+import { ADVICE, HAIKU, PLACEHOLDER, bothFetch, fakeAsk, gitLog, gitRepo, tmp } from "./support/guide-fixtures.js";
 
 const page = (f) => fs.readFileSync(`test/fixtures/guide-docs/openai/${f}`, "utf8");
 const CLAUDE_DOCS = [
@@ -220,6 +220,13 @@ test("the source writes its own provider's rows and keeps the others' committed 
   expect(Object.keys(m.DOCS_FACTS)).toEqual(["gem-a", "gpt-6.2-sol", "gpt-6.1-sol"]); expect(m.DOCS_FACTS["gem-a"]).toEqual(google);
   expect(m.FOREIGN_DOCS.map((d) => d.id)).toEqual(["gem-a", "gpt-6.2-sol", "gpt-6.1-sol"]); expect(m.FOREIGN_DOCS[0]).toEqual(googleDoc);
 });
+test("a module that can't be read is left as it is, other providers' rows and all", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js");
+  const broken = renderFactsModule({ facts: { "gem-a": { provider: "google" } }, docs: [], inputs: "0000000000000000" }).replace('"gem-a": {', '"gem-a": {,');
+  fs.writeFileSync(file, broken);
+  const r = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: LIST });
+  expect(r).toMatchObject({ status: "failed", why: expect.stringMatching(/can't be read as a facts module/) }); expect(fs.readFileSync(file, "utf8")).toBe(broken);
+});
 test("a refresh that fails leaves the file and never throws", async () => {
   const file = path.join(tmp("gfacts-"), "facts.js"); fs.writeFileSync(file, "export const DOCS_FACTS = {};\n");
   const r = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: [] });
@@ -241,7 +248,7 @@ test("a failed build puts every written file back", async () => {
   const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js") };
   const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: LIST });
   expect(settleGuides(rs, { ok: false, version: "2.1.999", repo })).toEqual(["restored", "restored"]);
-  for (const f of Object.values(files)) expect(fs.readFileSync(f, "utf8")).toBe("// committed\n");
+  for (const f of Object.values(files)) expect(fs.readFileSync(f, "utf8")).toBe(PLACEHOLDER);
 });
 test("the GPT advice is condensed against the Claude lineup the same run just wrote", async () => {
   const ask = fakeAsk(), dir = tmp("gfacts-");

@@ -28,8 +28,10 @@ const git = (repo, ...args) => {
   if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   return r.stdout.toString().trim();
 };
-// A scratch repository on main holding `names` (paths inside it), each committed as a placeholder,
-// so a regenerated file written there afterwards has something to commit.
+// A scratch repository on main holding `names` (paths inside it), each committed as PLACEHOLDER,
+// so a regenerated file written there afterwards has something to commit. The placeholder reads
+// as an empty facts module (and the guide's module takes any text).
+export const PLACEHOLDER = "// committed\nexport const DOCS_FACTS = {};\n";
 export function gitRepo(names) {
   const repo = tmp("guide-repo-");
   git(repo, "init", "-q", "-b", "main");
@@ -37,7 +39,7 @@ export function gitRepo(names) {
   git(repo, "config", "user.email", "test@example.invalid");
   for (const n of names) {
     fs.mkdirSync(path.dirname(path.join(repo, n)), { recursive: true });
-    fs.writeFileSync(path.join(repo, n), "// committed\n");
+    fs.writeFileSync(path.join(repo, n), PLACEHOLDER);
   }
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
