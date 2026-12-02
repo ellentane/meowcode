@@ -574,8 +574,12 @@ suite("the launch clamp's call sites", () => {
   });
   test("every model clamp of a launch passes the allowlist answer and whether it inherits (B3)", () => {
     const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);
-    const modelClamps = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l));
-    expect(modelClamps).toHaveLength(4);                                         // 52 main and teammate, 53, 59
+    const all = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l));
+    // patch 53's is a prediction of the model for the context path: it caps, and refuses nothing
+    const predictions = all.filter((l) => l.includes("{ refuse: false })"));
+    expect(predictions).toHaveLength(1); expect(predictions[0]).toMatch(/^ *meowModel = clampSubagentChoice\(/);
+    const modelClamps = all.filter((l) => !predictions.includes(l));
+    expect(modelClamps).toHaveLength(3);                                         // 52 main and teammate, 59
     for (const l of modelClamps) {
       expect(l).toMatch(/allowed: isModelAllowed\((\w+)\)/);
       expect(l).toContain("inherited: ");
@@ -586,7 +590,8 @@ suite("the launch clamp's call sites", () => {
   });
   test("the launch's model clamps name the model asked for (B4)", () => {
     const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);
-    const modelClamps = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l));
+    const modelClamps = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l) && !l.includes("{ refuse: false })"));
+    expect(modelClamps).toHaveLength(3);
     for (const l of modelClamps) expect(l).toContain("requested: ");
   });
   test("under CLAUDE_CODE_SUBAGENT_MODEL_FORCE only maxModel is skipped (m18)", () => {
