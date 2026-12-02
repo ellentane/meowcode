@@ -12,7 +12,7 @@ const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
 const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader } = guide;
-const { registryEntry, _resetRegistry } = present ? await import(`${SRC}/meow-models.js`) : {};
+const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
 const { MODEL_DOCS } = present ? await import(`${SRC}/meow-subagent-models.js`) : {};
 const { normalizeSubagentSettings } = present ? await import(`${SRC}/meow-subagent-settings.js`) : {};
@@ -328,6 +328,33 @@ suite("the offered gpt alias", () => {
   test("no reader installed yet is not frozen either", () => {
     setSubagentSettingsReader(null); expect(agentModelEnum()).toEqual(["gpt"]);
     settingsStand({ subagentProviders: [] }); expect(agentModelEnum()).toEqual([]);
+  });
+  test("the guide never offers an alias the schema's enum was built without", () => {
+    const unreadable = () => { throw new Error("Config accessed before allowed"); };
+    const noGpt = () => {
+      expect(agentModelParamText()).not.toContain("gpt:"); expect(agentGuideText()).not.toContain("**gpt:");
+      expect(agentModelParamText()).toBe(MODEL_PARAM_TEXT); expect(agentGuideText()).toBe(GUIDE_TEXT); expect(offeredForeign()).toEqual([]);
+    };
+    // the enum is built while settings are unreadable and the list is empty; then both arrive
+    cleanProviders(); seedOpenAI(configDir, { rows: [] }); _resetRegistry(); _resetForeign();
+    settingsStand(unreadable);
+    expect(agentModelEnum()).toEqual([]);
+    seedOpenAI(configDir); reloadForeignList(); settingsStand({});
+    noGpt();
+    expect(agentModelEnum()).toEqual([]);
+    // the defaults pick a target without facts while gptDefault names one with facts
+    cleanProviders(); seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }, ROWS[0]] }); _resetRegistry(); _resetForeign();
+    settingsStand(unreadable);
+    try {
+      expect(agentModelEnum()).toEqual([]);
+      setForeignSettingsReader(() => ({ gptDefault: "gpt-6.2-sol" })); settingsStand({});
+      noGpt();
+    } finally { setForeignSettingsReader(null); }
+  });
+  test("an enum built with gpt keeps the offering as the settings give it", () => {
+    settingsStand(() => { throw new Error("Config accessed before allowed"); });
+    expect(agentModelEnum()).toEqual(["gpt"]);
+    settingsStand({}); expect(agentGuideText()).toContain("**gpt:");
   });
   test("fixed for the process", () => {                                      // Review Focus 2
     const enumAt = agentModelEnum(), text = agentGuideText(), param = agentModelParamText();

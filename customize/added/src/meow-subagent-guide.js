@@ -359,9 +359,14 @@ export function setSubagentSettingsReader(fn) {
 // whose settings read did not throw, so the Agent tool's schema and description never change
 // mid-session (the tool cache holds). No reader installed yet, or one that throws, gives
 // the defaults for that call only; the next call reads again.
+// Upstream builds the Agent schema once, so the aliases its enum took (the first agentModelEnum
+// call, whenever that was) bound the offering for good: an alias the enum lacks is never offered
+// later, or the guide would name a model the schema rejects.
 let fixedForeign = null;
+let enumAliases = null;
+const withinEnum = (offered) => (enumAliases === null ? offered : Object.freeze(offered.filter((o) => enumAliases.includes(o.alias))));
 export function offeredForeign() {
-  if (fixedForeign !== null) return fixedForeign;
+  if (fixedForeign !== null) return withinEnum(fixedForeign);
   let settings, read = false;
   if (subagentSettingsReader) {
     try {
@@ -379,19 +384,24 @@ export function offeredForeign() {
     if (!doc) continue;
     offered.push(Object.freeze({ alias, provider, id, doc: Object.freeze({ ...doc, alias }) }));
   }
-  Object.freeze(offered);
-  if (read) fixedForeign = offered;
-  return offered;
+  const kept = withinEnum(Object.freeze(offered));
+  if (read) fixedForeign = kept;
+  return kept;
 }
 
-// Tests only: forget the fixed offering.
+// Tests only: forget the fixed offering and the enum's aliases.
 export function _resetForeign() {
   fixedForeign = null;
+  enumAliases = null;
 }
 
 // The Agent tool's `model` enum additions, its parameter text and the guide, with the offered
 // aliases. With none offered they are the texts above, ours only.
-export const agentModelEnum = () => offeredForeign().map((o) => o.alias);
+export const agentModelEnum = () => {
+  const aliases = offeredForeign().map((o) => o.alias);
+  enumAliases ??= Object.freeze([...aliases]);
+  return aliases;
+};
 export const agentModelParamText = () => {
   const foreign = offeredForeign().map((o) => o.doc);
   return foreign.length ? modelParamText(MODEL_DOCS, MEASURED, foreign) : MODEL_PARAM_TEXT;
