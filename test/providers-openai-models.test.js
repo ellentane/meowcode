@@ -3,11 +3,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { activeRecord, isSignedIn, readStore, writeStore } from "../customize/added/src/meow-openai-auth.js";
+import { foreignPickerRows } from "../customize/added/src/meow-provider-choice.js";
 import {
   MODEL_LIST_MAX_AGE_S, fetchModelList, modelsFile, parseModelList, readModelCache, readOpenAIStart, writeModelCache,
 } from "../customize/added/src/meow-openai-models.js";
 import {
-  FOREIGN_ALIASES, addForeignEntries, aliasTarget, buildRegistry, foreignAnswer, foreignProviderOf, isForeignAlias, registryEntry,
+  FOREIGN_ALIASES, addForeignEntries, aliasTarget, buildRegistry, foreignAnswer, foreignProviderOf, isForeignAlias, listedEntries, registryEntry,
   reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
 
@@ -224,6 +225,15 @@ test("a list or cache never owns one of upstream's alias names", () => {
   for (const id of ["opus", "OPUS", "opus[1m]", "best", "Best"]) { expect(foreignProviderOf(id)).toBeNull(); expect(registryEntry(id)).toBeNull(); }
   expect(foreignProviderOf("gpt-6-luna")).toBe("openai");
   expect(aliasTarget("gpt")).toBe("gpt-6-luna");                                               // the alias skips the refused rows
+});
+test("a list or cache row lookups could never reach is refused, so the picker never meets it", () => {   // ruling 56
+  const r = buildRegistry({ facts: {}, handKept: {}, listed: { openai: [{ id: "gpt-x[1m]" }, { id: "opus[1m]" }, { id: " gpt-pad " }, { id: "GPT-OK" }] }, fakeEnabled: false });
+  expect([...r.keys()]).toEqual(["gpt-ok"]);
+  seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "opus[1m]" }, { ...ROWS[0], id: "gpt-x[1m]" }, ROWS[1]] });   // a cache edited by hand
+  for (const id of ["gpt-x[1m]", "gpt-x", "opus[1m]"]) { expect(registryEntry(id)).toBeNull(); expect(foreignProviderOf(id)).toBeNull(); }
+  expect(listedEntries().map((e) => e.id)).toEqual(["gpt-6-luna"]);
+  expect(foreignPickerRows([]).map((row) => row.value)).toEqual(["gpt-6-luna"]);
+  expect(registryEntry("gpt-6-luna[1m]").id).toBe("gpt-6-luna");                              // a normal listed id still works
 });
 test("the catalog re-sync leaves a key it did not add, even one that appeared under its own key", () => {
   seedOpenAI(configDir);

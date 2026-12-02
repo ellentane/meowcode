@@ -86,7 +86,9 @@ export function buildRegistry({ handKept, facts, listed, fakeEnabled }) {
   for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider] && !isRefusedKey(key)) owned.set(key, { provider: row.provider });
   for (const provider of Object.keys(CONSERVATIVE)) {
     for (const row of listed?.[provider] ?? []) {
-      if (typeof row?.id !== "string" || !row.id || isRefusedKey(row.id.toLowerCase())) continue;
+      // a key lookups can never reach (padded, or carrying [1m]) is refused too: registryEntry
+      // reads every id through keyOf, and a row it cannot find would still be listed
+      if (typeof row?.id !== "string" || !row.id || isRefusedKey(row.id.toLowerCase()) || keyOf(row.id) !== row.id.toLowerCase()) continue;
       owned.set(row.id.toLowerCase(), { provider, listedRow: row });
     }
   }
