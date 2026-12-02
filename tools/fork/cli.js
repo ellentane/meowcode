@@ -11,7 +11,7 @@
 //   dev [args...]          generate src/ and run it from source
 //   diff                   edits in src/ that the pipeline would not reproduce
 //   names                  name what carry-over left unnamed (LLM, background; slow)
-//   guide                  regenerate the subagent guide's model entries from Anthropic's docs
+//   guide                  regenerate the subagent guide's model entries and the gpt docs facts from the docs
 //   gc [--apply]           list (or delete) store data nothing needs anymore
 //   doctor                 launcher, updater, store health
 //   smoke providers        by hand: a live GPT tool turn, image, resume and the Codex cache parity check
@@ -34,7 +34,8 @@ import { repair } from "./stages/repair.js";
 import { install, rollback, buildBin, prune } from "./stages/install.js";
 import { normalize, BUNFS } from "./stages/normalize.js";
 import { releaseNotes, formatNotes } from "./stages/notes.js";
-import { guideForUpdate, settleGuide, refreshGuide, releaseModelsIn, MODULE as GUIDE_MODULE } from "./stages/guide.js";
+import { releaseModelsIn } from "./stages/guide.js";
+import { SOURCES as GUIDE_SOURCES, guidesForUpdate, settleGuides, refreshGuides } from "./stages/guides.js";
 
 const BRANCH = "upstream";
 const SRC = path.join(REPO, "src");
@@ -143,19 +144,19 @@ async function namedTree(version) {
 
 // `repair`: a customize that fails is handed to stages/repair.js, which fixes customize/, has
 // this build, verify and drill the fix, and commits it (update only: `build` is for your edits)
-// `guide`: regenerate the subagent guide's model entries for the release first (update only:
-// `build` stays offline), so the build describes the models the release knows; the file is
-// committed once the build is verified, and put back if it fails (settleGuide)
+// `guide`: regenerate the subagent guide's model entries and the GPT docs facts for the release
+// first (update only: `build` stays offline), so the build describes the models the release
+// knows; each file is committed once the build is verified, and put back if it fails (settleGuides)
 async function produce(version, { label, repair: mayRepair = false, guide = false }) {
   stage("names", label);
   const named = await namedTree(version);
-  const regenerated = guide ? await guideForUpdate(named.dir, version) : null;
+  const regenerated = guide ? await guidesForUpdate(named.dir, version) : null;
   try {
     const r = await make(version, named, label);
-    settleGuide(regenerated, { ok: true, version });
+    settleGuides(regenerated, { ok: true, version });
     return r;
   } catch (e) {
-    settleGuide(regenerated, { ok: false, version });
+    settleGuides(regenerated, { ok: false, version });
     if (!mayRepair || e.stage !== "customize") throw e;
     const { drill } = await import("./stages/drill.js");
     const gate = async () => {
@@ -261,16 +262,20 @@ async function cmdBuild() {
   console.log(`  install it with: bun fork update ${version} --force`);
 }
 
-// the guide's model entries for the release the upstream branch holds, from the docs; the
-// advice comes from the cache unless the docs changed
+// the guide's model entries for the release the upstream branch holds and the GPT docs facts,
+// from the docs, one line per source; the advice comes from the cache unless the docs changed
 async function cmdGuide() {
   const models = releaseModelsIn(await commitTree(BRANCH));
   log(`release models: ${models.map((m) => m.id).join(", ")}`);
-  const r = await refreshGuide(models, { force: true });
-  if (r.status === "failed") throw new Error(`guide: ${r.why} (${path.relative(REPO, GUIDE_MODULE)} kept as it was)`);
-  for (const u of r.urls ?? []) log(`  read ${u}`);
-  for (const e of r.entries ?? []) log(`  ${e.family}: ${e.name} (${e.id}) ${e.price}${e.advice ? "" : ", facts only (no prompting guide)"}`);
-  console.log(`${r.status === "written" ? "wrote" : "unchanged:"} ${path.relative(REPO, GUIDE_MODULE)} (model step $${r.cost.toFixed(2)})`);
+  const failed = [];
+  for (const r of await refreshGuides(models, { force: true })) {
+    const rel = path.relative(REPO, r.file), { label } = GUIDE_SOURCES.find((s) => s.provider === r.provider);
+    if (r.status === "failed") { failed.push(`${label}: ${r.why} (${rel} kept as it was)`); console.log(`${label}: failed, ${rel} kept as it was`); continue; }
+    for (const u of r.urls ?? []) log(`  read ${u}`);
+    for (const e of r.entries ?? []) log(`  ${e.family}: ${e.name} (${e.id}) ${e.price}${e.advice ? "" : ", facts only (no prompting guide)"}`);
+    console.log(`${label}: ${r.status === "written" ? "wrote" : "unchanged:"} ${rel} (model step $${r.cost.toFixed(2)})`);
+  }
+  if (failed.length) throw new Error(`guide: ${failed.join("; ")}`);
 }
 
 async function cmdLatest(args) {

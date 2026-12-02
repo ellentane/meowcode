@@ -1,14 +1,20 @@
 // guide-openai: the OpenAI side of the subagent guide. The pages are recorded in
 // test/fixtures/guide-docs/openai (never the network).
+import "./support/provider-env.js";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   parseOpenAIPage, knowledgeCutoffOf, sectionText, adviceSource, readForeignModels, openaiAdvicePrompt, foreignEntryProblems,
+  generateForeign, refreshForeignFacts, recordedForeignInputs, parseFactsModule, renderFactsModule, FACTS_MODULE,
 } from "../tools/fork/stages/guide-openai.js";
+import { refreshGuides, settleGuides, SOURCES } from "../tools/fork/stages/guides.js";
+import { brandLeft } from "../tools/fork/stages/guide.js";
+import { brand } from "../tools/fork/stages/notes.js";
 import { getDoc, DOC_HEADERS } from "../tools/fork/lib/docs.js";
 import { MODEL_DOCS } from "../customize/added/src/meow-subagent-models.js";
+import { ADVICE, HAIKU, bothFetch, fakeAsk, gitLog, gitRepo, tmp } from "./support/guide-fixtures.js";
 
 const page = (f) => fs.readFileSync(`test/fixtures/guide-docs/openai/${f}`, "utf8");
 const CLAUDE_DOCS = [
@@ -63,6 +69,16 @@ test("a model's own page and advice override the provider's", () => {
   expect(m2.page).toBe("https://y/m2"); expect(m2.advice).toEqual({ url: "https://y/m2-guide.md", sections: ["T"] });
   expect(() => readForeignModels("nope", file)).toThrow(/no provider nope/);
 });
+test("a provider or model without its page, advice or models names what is missing", () => {
+  const dir = tmp("fm-"), file = path.join(dir, "f.json");
+  const write = (p) => fs.writeFileSync(file, JSON.stringify({ p }));
+  write({ alias: "a", plan: "P", advice: { url: "u", sections: [] }, models: [{ id: "m1" }] });
+  expect(() => readForeignModels("p", file)).toThrow(/provider p, model m1 has no page/);
+  write({ alias: "a", plan: "P", page: "x/{id}", models: [{ id: "m1" }] });
+  expect(() => readForeignModels("p", file)).toThrow(/provider p, model m1 has no advice/);
+  write({ alias: "a", plan: "P", page: "x/{id}", advice: { url: "u", sections: [] } });
+  expect(() => readForeignModels("p", file)).toThrow(/provider p has no models/);
+});
 test("the advice prompt names the Claude lineup and this model as gpt", () => {
   const p = openaiAdvicePrompt({ id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "d" }, { claude: CLAUDE_DOCS, source: "## Limitations\nlim" });
   expect(p).toContain("gpt: GPT-6.1 Sol (gpt-6.1-sol)"); for (const d of CLAUDE_DOCS) expect(p).toContain(`${d.family}: ${d.name}`);
@@ -106,8 +122,119 @@ describe("getDoc", () => {
     let seen;
     const text = await getDoc("https://x/y.md", async (url, opts) => { seen = { url, opts }; return new Response("body"); });
     expect(text).toBe("body"); expect(seen.opts.headers).toEqual(DOC_HEADERS); expect(DOC_HEADERS["user-agent"]).not.toMatch(/meow|alice/i);
+    expect(seen.opts.signal).toBeInstanceOf(AbortSignal);                // the 20 s timeout
   });
   test("a non-2xx answer throws with the url and status", async () => {
     await expect(getDoc("https://x/y.md", async () => new Response("no", { status: 404 }))).rejects.toThrow("https://x/y.md: HTTP 404");
   });
+});
+
+// ---- the generation ---------------------------------------------------------------------------
+const OPENAI_PAGES = { "https://developers.openai.com/api/docs/models/gpt-6.1-sol.md": "gpt-6.1-sol.md", "https://developers.openai.com/api/docs/models/gpt-6.2-sol.md": "gpt-6.2-sol.md",
+  "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md": "gpt-6-astra-guide.md" };
+const docsFetch = (fail = []) => async (url) => {                     // the recorded pages; any other URL 404s
+  const name = OPENAI_PAGES[url];
+  return name && !fail.includes(name) ? new Response(page(name)) : new Response("missing", { status: 404 });
+};
+const LIST = readForeignModels().filter((m) => ["gpt-6.2-sol", "gpt-6.1-sol"].includes(m.id));
+const NONE = { DOCS_FACTS: {}, FOREIGN_DOCS: [] };
+
+test("generateForeign: facts from the pages, advice from the cached ask", async () => {
+  const r = await generateForeign(LIST, { fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), committed: NONE });
+  expect(r.facts["gpt-6.1-sol"]).toEqual({ provider: "openai", displayName: "GPT-6.1 Sol", contextWindow: 1050000, maxInput: 922000, maxOutput: 128000,
+    effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium", modalities: ["text", "image"], knowledgeCutoff: "April 2026" });
+  expect("effortLevels" in r.facts["gpt-6.2-sol"]).toBe(false); expect("defaultEffort" in r.facts["gpt-6.2-sol"]).toBe(false);
+  expect(r.docs.map((d) => [d.id, d.alias, d.plan, d.name])).toEqual([["gpt-6.2-sol", "gpt", "ChatGPT plan", "GPT-6.2 Sol"], ["gpt-6.1-sol", "gpt", "ChatGPT plan", "GPT-6.1 Sol"]]);
+  expect(r.docs[0].advice).toEqual(Object.fromEntries(Object.entries(ADVICE).map(([k, v]) => [k, brand(v)])));
+  expect(r.docs[1].page).toBe("https://developers.openai.com/api/docs/models/gpt-6.1-sol"); expect(r.kept).toEqual([]);
+});
+test("a page that can't be fetched keeps its committed entry and says why", async () => {
+  const committed = { DOCS_FACTS: { "gpt-6.2-astra": { provider: "openai", displayName: "GPT-6.2 Astra", modalities: ["text"] } },
+    FOREIGN_DOCS: [{ provider: "openai", alias: "gpt", id: "gpt-6.2-astra", name: "GPT-6.2 Astra", plan: "ChatGPT plan", description: "d", page: "p", advice: null }] };
+  const list = readForeignModels().filter((m) => ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"].includes(m.id));
+  const r = await generateForeign(list, { fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), committed });
+  expect(r.kept.map((k) => k.id)).toEqual(["gpt-6.2-astra", "gpt-6-luna"]); expect(r.facts["gpt-6.2-astra"]).toEqual(committed.DOCS_FACTS["gpt-6.2-astra"]);
+  expect(r.kept[0].why).toMatch(/HTTP 404/); expect(r.docs.map((d) => d.id)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra"]);   // the list's order
+  expect(Object.keys(r.facts)).not.toContain("gpt-6-luna");                         // never committed: left out
+});
+test("one bad entry or a failed advice page costs that model only", async () => {
+  const ask = async (p, o) => (/GPT-6\.1 Sol \(gpt-6\.1-sol\)/.test(p) ? { answer: { ...ADVICE, useFor: "x ".repeat(80) }, cost: 0 } : fakeAsk()(p, o));
+  const r = await generateForeign(LIST, { fetchImpl: docsFetch(), ask, dir: tmp("gfacts-"), committed: NONE });
+  expect(r.docs.map((d) => d.id)).toEqual(["gpt-6.2-sol"]); expect(r.kept).toEqual([{ id: "gpt-6.1-sol", why: expect.stringMatching(/useFor/) }]);
+  expect(Object.keys(r.facts)).toEqual(["gpt-6.2-sol"]);
+  const committed = { DOCS_FACTS: {}, FOREIGN_DOCS: [{ provider: "openai", alias: "gpt", id: "gpt-6.2-sol", name: "GPT-6.2 Sol", plan: "ChatGPT plan", description: "d", page: "p", advice: ADVICE }] };
+  const r2 = await generateForeign(LIST, { fetchImpl: docsFetch(["gpt-6-astra-guide.md"]), ask: fakeAsk(), dir: tmp("gfacts-"), committed });
+  expect(r2.docs.find((d) => d.id === "gpt-6.2-sol").advice).toEqual(ADVICE); expect(r2.docs.find((d) => d.id === "gpt-6.1-sol").advice).toBeNull();
+  expect(r2.kept.map((k) => k.why)).toEqual([expect.stringMatching(/^advice: .*HTTP 404/), expect.stringMatching(/^advice: /)]);
+  const thrown = async (p, o) => (/GPT-6\.1 Sol \(gpt-6\.1-sol\)/.test(p) ? (() => { throw new Error("no answer within 300s"); })() : fakeAsk()(p, o));
+  const r3 = await generateForeign(LIST, { fetchImpl: docsFetch(), ask: thrown, dir: tmp("gfacts-"), committed: NONE });
+  expect(r3.kept).toEqual([{ id: "gpt-6.1-sol", why: "advice: no answer within 300s" }]); expect(r3.docs.find((d) => d.id === "gpt-6.1-sol").advice).toBeNull();
+});
+test("the module round-trips its inputs; unchanged inputs ask no model", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js"); let asked = 0; const ask = async (...a) => (asked++, fakeAsk()(...a));
+  expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir: tmp("gfacts-"), listOverride: LIST })).status).toBe("written");
+  const text = fs.readFileSync(file, "utf8"); expect(recordedForeignInputs(text)).toMatch(/^[0-9a-f]{16}$/);
+  expect(brandLeft(text)).toEqual([]); const before = asked;
+  expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir: tmp("gfacts-"), listOverride: LIST })).status).toBe("unchanged"); expect(asked).toBe(before);
+  expect(Object.keys(parseFactsModule(text).DOCS_FACTS).sort()).toEqual(["gpt-6.1-sol", "gpt-6.2-sol"]);
+  expect(parseFactsModule(text).FOREIGN_DOCS.map((d) => d.id)).toEqual(["gpt-6.2-sol", "gpt-6.1-sol"]);
+  const other = (await refreshForeignFacts({ file, fetchImpl: docsFetch(["gpt-6.1-sol.md"]), ask, dir: tmp("gfacts-"), listOverride: LIST }));
+  expect(other).toMatchObject({ status: "unchanged", kept: [{ id: "gpt-6.1-sol" }] });   // a failed page keeps the committed rows: the same text
+});
+test("the module reads back as written, ASCII only, and 1a's module reads as empty", () => {
+  const text = renderFactsModule({ facts: { "gpt-a": { provider: "openai", displayName: "GPT A — café" } }, docs: [{ id: "gpt-a", description: "x; y\nz" }], inputs: "0123456789abcdef" });
+  expect(/[^\x00-\x7f]/.test(text)).toBe(false);
+  expect(parseFactsModule(text)).toEqual({ DOCS_FACTS: { "gpt-a": { provider: "openai", displayName: "GPT A — café" } }, FOREIGN_DOCS: [{ id: "gpt-a", description: "x; y\nz" }] });
+  expect(parseFactsModule("// 1a\nexport const DOCS_FACTS = {};\n")).toEqual({ DOCS_FACTS: {}, FOREIGN_DOCS: [] });
+  expect(parseFactsModule("// committed\n")).toBeNull(); expect(parseFactsModule("export const DOCS_FACTS = {nope;\n")).toBeNull(); expect(parseFactsModule(null)).toBeNull();
+});
+test("the source writes its own provider's rows and keeps the others' committed ones", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js");
+  const google = { provider: "google", displayName: "Gem A", contextWindow: 1000000, modalities: ["text"] };
+  const googleDoc = { provider: "google", alias: "gemini", id: "gem-a", name: "Gem A", plan: "Antigravity plan", description: "d", page: "p", advice: null };
+  const stale = { provider: "openai", displayName: "GPT Old" };
+  fs.writeFileSync(file, renderFactsModule({ facts: { "gem-a": google, "gpt-old": stale }, docs: [googleDoc, { ...googleDoc, provider: "openai", id: "gpt-old" }], inputs: "0000000000000000" }));
+  expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: LIST })).status).toBe("written");
+  const m = parseFactsModule(fs.readFileSync(file, "utf8"));
+  expect(Object.keys(m.DOCS_FACTS)).toEqual(["gem-a", "gpt-6.2-sol", "gpt-6.1-sol"]); expect(m.DOCS_FACTS["gem-a"]).toEqual(google);
+  expect(m.FOREIGN_DOCS.map((d) => d.id)).toEqual(["gem-a", "gpt-6.2-sol", "gpt-6.1-sol"]); expect(m.FOREIGN_DOCS[0]).toEqual(googleDoc);
+});
+test("a refresh that fails leaves the file and never throws", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js"); fs.writeFileSync(file, "export const DOCS_FACTS = {};\n");
+  const r = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: [] });
+  expect(r).toMatchObject({ status: "failed", why: expect.stringMatching(/names no model/), file }); expect(fs.readFileSync(file, "utf8")).toBe("export const DOCS_FACTS = {};\n");
+  expect(FACTS_MODULE.endsWith("customize/added/src/meow-models-facts.js")).toBe(true);
+});
+test("both sources run for bun fork guide and an update; each written file is settled", async () => {
+  const repo = gitRepo(["m.js", "f.js"]);                                         // placeholders committed on main first
+  const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js") };
+  const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: LIST });
+  expect(rs.map((r) => [r.provider, r.status, r.file])).toEqual([["anthropic", "written", files.anthropic], ["openai", "written", files.openai]]);
+  expect(SOURCES.map((s) => s.provider)).toEqual(["anthropic", "openai"]);
+  expect(settleGuides(rs, { ok: true, version: "2.1.999", repo })).toEqual(["committed", "committed"]);
+  expect(gitLog(repo, 2)).toEqual(["chore(customize): regenerate the gpt docs facts for 2.1.999", "chore(customize): regenerate the subagent guide's models for 2.1.999"]);
+  expect(settleGuides(null, { ok: true, version: "2.1.999", repo })).toEqual([]);
+});
+test("a failed build puts every written file back", async () => {
+  const repo = gitRepo(["m.js", "f.js"]);
+  const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js") };
+  const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: LIST });
+  expect(settleGuides(rs, { ok: false, version: "2.1.999", repo })).toEqual(["restored", "restored"]);
+  for (const f of Object.values(files)) expect(fs.readFileSync(f, "utf8")).toBe("// committed\n");
+});
+test("the GPT advice is condensed against the Claude lineup the same run just wrote", async () => {
+  const ask = fakeAsk(), dir = tmp("gfacts-");
+  await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask, dir, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js") }, listOverride: LIST });
+  const gptPrompt = ask.prompts.find((p) => p.includes("gpt: GPT-6.1 Sol"));
+  expect(gptPrompt).toContain("haiku: Claude Haiku 5.5");                          // the lineup the Anthropic source returned, HAIKU only
+  for (const d of MODEL_DOCS.filter((d) => d.family !== "haiku")) expect(gptPrompt).not.toContain(`${d.family}: ${d.name}`);
+});
+test("with the Claude guide unchanged, the committed lineup is used", async () => {
+  const ask = fakeAsk(), dir = tmp("gfacts-");
+  const rs = await refreshGuides([HAIKU], { fetchImpl: async () => new Response("no", { status: 503 }), ask, dir, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js") }, listOverride: LIST });
+  expect(rs.map((r) => r.status)).toEqual(["failed", "failed"]); expect(rs[1].why).toMatch(/no model's page could be read .*HTTP 503/);
+  const rs2 = await refreshGuides([HAIKU], { fetchImpl: (u, o) => (u.includes("openai") ? bothFetch()(u, o) : new Response("no", { status: 503 })), ask, dir, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js") }, listOverride: LIST });
+  expect(rs2.map((r) => r.status)).toEqual(["failed", "written"]);
+  const gptPrompt = ask.prompts.find((p) => p.includes("gpt: GPT-6.1 Sol"));
+  for (const d of MODEL_DOCS) expect(gptPrompt).toContain(`${d.family}: ${d.name}`);
 });

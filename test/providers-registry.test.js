@@ -7,6 +7,7 @@ import {
   FOREIGN_FORKS_OFF, addForeignEntries, buildRegistry, catalogEntryFor, contextWindowOf, foreignAnswer,
   effectiveSubagentProviders, foreignForkOff, foreignProviderOf, learnContextWindow, providerInfo, registryEntries, registryEntry, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
+import { DOCS_FACTS } from "../customize/added/src/meow-models-facts.js";
 
 const SRC = new URL("../customize/added/src", import.meta.url).pathname;
 // The existing read is not recursive, so the commands directory gets its own.
@@ -48,6 +49,16 @@ test("merge: window is min(docs, hand cap); listed-only ids get conservative def
   const live = buildRegistry({ handKept: { "gpt-x": { contextCap: 300000 } }, facts: { "gpt-x": { provider: "openai", contextWindow: 400000, effortLevels: ["low","medium","high"] } },
     listed: { openai: [{ id: "gpt-x", displayName: "GPT-X", contextWindow: 272000, effortLevels: ["low","medium","high","xhigh","max"], defaultEffort: "medium" }] }, fakeEnabled: false });
   expect(live.get("gpt-x")).toMatchObject({ contextWindow: 272000, effortLevels: ["low","medium","high","xhigh","max"], displayName: "GPT-X", hasFacts: true });   // the live list wins
+});
+test("facts' modalities give image and PDF input; empty facts fields don't override; the provider's plan cap", () => {
+  const r = buildRegistry({ handKept: {}, listed: {}, fakeEnabled: false,
+    facts: { "gpt-a": { provider: "openai", displayName: "GPT A", contextWindow: 1050000, effortLevels: [], defaultEffort: null, modalities: ["text", "image"] } } });
+  expect(r.get("gpt-a")).toMatchObject({ imageInput: true, pdfInput: true, contextWindow: 272000, effortLevels: ["low", "medium", "high"], defaultEffort: "medium", hasFacts: true });
+  expect(buildRegistry({ handKept: { "gpt-a": { contextCap: 200000 } }, listed: {}, fakeEnabled: false, facts: { "gpt-a": { provider: "openai", contextWindow: 1050000 } } }).get("gpt-a").contextWindow).toBe(200000);
+  expect(buildRegistry({ handKept: {}, listed: {}, fakeEnabled: false, facts: { "gpt-a": { provider: "openai", modalities: [] } } }).get("gpt-a")).toMatchObject({ imageInput: false, pdfInput: false });
+  expect(buildRegistry({ handKept: {}, listed: {}, fakeEnabled: false, facts: { "gem-c": { provider: "google", contextWindow: 1000000 } } }).get("gem-c").contextWindow).toBe(1000000);   // no cap for google
+  const listed = buildRegistry({ handKept: {}, fakeEnabled: false, facts: { "gpt-a": { provider: "openai", contextWindow: 1050000 } }, listed: { openai: [{ id: "gpt-a", contextWindow: 400000 }] } });
+  expect(listed.get("gpt-a").contextWindow).toBe(400000);                                  // the account's window is not cut
 });
 test("merge: modalities, cutoff, parallel calls and wire map", () => {
   const r = buildRegistry({
@@ -97,8 +108,12 @@ test("guard answers", () => {
   expect(() => foreignAnswer("nope", "fake-sol")).toThrow();
 });
 test("registry accessors", () => {
-  expect(registryEntries().map((e) => e.id).sort()).toEqual(["fake-luna", "fake-sol"]);
-  expect(registryEntries("openai")).toEqual([]);
+  // the docs facts' ids are owned at every build, signed in or not; with no list, nothing else
+  const factsIds = (provider) => Object.keys(DOCS_FACTS).filter((id) => DOCS_FACTS[id].provider === provider).sort();
+  expect(factsIds("openai")).toContain("gpt-6.2-sol");
+  expect(registryEntries().map((e) => e.id).sort()).toEqual(["fake-luna", "fake-sol", ...Object.keys(DOCS_FACTS)].sort());
+  expect(registryEntries("openai").map((e) => e.id).sort()).toEqual(factsIds("openai"));
+  expect(registryEntries("openai").every((e) => e.hasFacts && !e.listed)).toBe(true);
   expect(registryEntry("claude-opus-5-5")).toBeNull();
   expect(providerInfo("fake").idTag).toBe("fk");
   expect(providerInfo("openai").login).toBe("/openai login");

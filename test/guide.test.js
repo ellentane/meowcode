@@ -1,8 +1,7 @@
 // guide: the subagent guide's model entries, generated from Anthropic's docs. The docs are pages
 // recorded in test/fixtures/guide-docs (never the network), the model step a stand-in.
-import { afterAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
@@ -12,6 +11,7 @@ import {
 import { askClaude, cachedAsk, askHash, promptHash } from "../tools/fork/lib/ask.js";
 import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
 import { modelsSection } from "../customize/added/src/meow-subagent-guide.js";
+import { ADVICE, HAIKU, fakeAsk, tmp } from "./support/guide-fixtures.js";
 
 const FIXTURES = new URL("./fixtures/guide-docs", import.meta.url).pathname;
 const page = (name) => fs.readFileSync(path.join(FIXTURES, name), "utf8");
@@ -34,19 +34,7 @@ function docsFetch() {
   return Object.assign(impl, { fetched });
 }
 
-const ADVICE = { useFor: "hard multistep work", notFor: "routine edits, which go to a cheaper model", failureModes: "it may stop early; say to finish", effort: "high for hard coding" };
-function fakeAsk() {
-  const prompts = [];
-  const ask = async (prompt, opts) => { prompts.push(prompt); expect(opts.schema.required).toEqual(["useFor", "notFor", "failureModes", "effort"]); return { answer: ADVICE, cost: 0.25 }; };
-  return Object.assign(ask, { prompts });
-}
-// every temp directory a test makes, removed once the file is done
-const made = [];
-const tmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); made.push(d); return d; };
-afterAll(() => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
-
 const FABLE = { family: "fable", id: "claude-fable-5-2" };
-const HAIKU = { family: "haiku", id: "claude-haiku-5-5" };
 const SONNET_46 = { family: "sonnet", id: "claude-sonnet-4-6" };
 
 describe("a model's page", () => {

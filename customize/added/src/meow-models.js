@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONSERVATIVE, FAKE_MODELS, HAND_KEPT, PROVIDERS } from "./meow-models-hand.js";
+import { CONSERVATIVE, FAKE_MODELS, HAND_KEPT, PLAN_CONTEXT_CAP, PROVIDERS } from "./meow-models-hand.js";
 import { DOCS_FACTS } from "./meow-models-facts.js";
 import { fsyncDir, isSignedIn, providersDir, readStore } from "./meow-openai-auth.js";
 import { readOpenAIStart } from "./meow-openai-models.js";
@@ -52,24 +52,29 @@ function finishEntry(id, fields) {
   });
 }
 
+// A docs facts field that is null or [] says nothing: the next source gives it.
+const given = (v) => (v == null || (Array.isArray(v) && v.length === 0) ? undefined : v);
+
 function fromSources(id, provider, facts, listedRow, hand, listed = !!listedRow) {
   const base = CONSERVATIVE[provider];
-  const modalities = Array.isArray(facts?.modalities) ? facts.modalities : null;
+  const f = facts ? Object.fromEntries(Object.entries(facts).map(([k, v]) => [k, given(v)])) : undefined;
+  const modalities = Array.isArray(f?.modalities) ? f.modalities : null;
   return finishEntry(id, {
     provider,
-    displayName: listedRow?.displayName ?? facts?.displayName ?? hand?.displayName ?? id,
+    displayName: listedRow?.displayName ?? f?.displayName ?? hand?.displayName ?? id,
     hasFacts: !!facts,
     listed,
-    contextWindow: listedRow?.contextWindow ?? Math.min(facts?.contextWindow ?? base.contextWindow, hand?.contextCap ?? Infinity),
-    maxOutput: facts?.maxOutput ?? base.maxOutput,
-    effortLevels: listedRow?.effortLevels?.length ? listedRow.effortLevels : facts?.effortLevels ?? base.effortLevels,
-    defaultEffort: listedRow?.effortLevels?.length ? listedRow.defaultEffort : facts?.defaultEffort ?? base.defaultEffort,
+    contextWindow: listedRow?.contextWindow ?? Math.min(f?.contextWindow ?? base.contextWindow, hand?.contextCap ?? PLAN_CONTEXT_CAP[provider] ?? Infinity),
+    maxOutput: f?.maxOutput ?? base.maxOutput,
+    effortLevels: listedRow?.effortLevels?.length ? listedRow.effortLevels : f?.effortLevels ?? base.effortLevels,
+    defaultEffort: listedRow?.effortLevels?.length ? listedRow.defaultEffort : f?.defaultEffort ?? base.defaultEffort,
     effortForm: base.effortForm,
     effortPerRequest: base.effortPerRequest,
     imageInput: listedRow?.imageInput ?? (modalities ? modalities.includes("image") : base.imageInput),
-    pdfInput: listedRow?.pdfInput ?? (modalities ? modalities.includes("pdf") : base.pdfInput),
+    // a provider's PDF input rides on its image input (OpenAI's does), so either kind gives it
+    pdfInput: listedRow?.pdfInput ?? (modalities ? modalities.includes("pdf") || modalities.includes("image") : base.pdfInput),
     imageLimits: base.imageLimits,
-    knowledgeCutoff: facts?.knowledgeCutoff ?? hand?.knowledgeCutoff ?? null,
+    knowledgeCutoff: f?.knowledgeCutoff ?? hand?.knowledgeCutoff ?? null,
     forcedToolChoice: base.forcedToolChoice,
     parallelToolCalls: listedRow?.parallelToolCalls ?? base.parallelToolCalls,
   });
@@ -128,7 +133,9 @@ const openaiCache = () => cachedOpenAI ?? openaiStart();
 
 // Every entry the registry has owned in this process, as it was first built: a later list changes
 // only whether it is listed, never its fields, so a reload never changes the request an in-use
-// model sends (its effort, its parallel tool calls) and never costs a cache miss.
+// model sends (its effort, its parallel tool calls) and never costs a cache miss. An entry never
+// listed yet was never sent (the fetch refuses an unlisted id), so the first list that lists it
+// gives its fields: a docs-facts entry built before any list takes the account's levels and window.
 const everOwned = new Map();
 const withListed = (entry, listed) => (entry.listed === listed ? entry : freezeEntry({ ...entry, listed }));
 
@@ -143,7 +150,8 @@ function registry() {
     recordListOwned(built, { openai: [...rows, ...(dropped ?? [])] }, ledger);
     memo = new Map();
     for (const [key, entry] of built) {
-      const kept = everOwned.get(key);
+      let kept = everOwned.get(key);
+      if (kept && !kept.listed && entry.listed) kept = undefined; // never listed until now
       if (!kept) everOwned.set(key, entry);
       memo.set(key, kept ? withListed(kept, entry.listed) : entry);
     }

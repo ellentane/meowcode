@@ -75,6 +75,11 @@ export const CONSERVATIVE = {
   },
 };
 
+// The plan-route window ceiling per provider (spec section 5): a docs window above it is cut to it, so a
+// model added to the docs list later is capped without a row of its own. A listed row's window
+// is the account's and is not cut; HAND_KEPT[id].contextCap overrides it for one id.
+export const PLAN_CONTEXT_CAP = { openai: 272000 };
+
 // Per-model extras, keyed by id: { contextCap?, knowledgeCutoff?, displayName? }.
 // contextCap is the plan-route window ceiling. A row here never makes a model exist.
 export const HAND_KEPT = {};

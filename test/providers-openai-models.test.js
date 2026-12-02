@@ -135,14 +135,14 @@ test("reloadForeignList: a refreshed list adds rows and unlists dropped ones, an
   const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };
   addForeignEntries(index);
   expect(index.entriesById.get("gpt-6-luna").context.window).toBe(272000);
-  expect(index.entriesById.has("gpt-6.2-sol")).toBe(false);
-  writeModelCache(CLIENT, [{ ...ROWS[0], id: "GPT-6.2-Sol" }, { ...ROWS[1], contextWindow: 300000 }], { nowS: 9 });
+  expect(index.entriesById.has("gpt-7-nova")).toBe(false);                                  // no docs facts: not owned until a list names it
+  writeModelCache(CLIENT, [{ ...ROWS[0], id: "GPT-7-Nova", displayName: "GPT-7-Nova" }, { ...ROWS[1], contextWindow: 300000 }], { nowS: 9 });
   reloadForeignList();
-  expect(index.entriesById.get("gpt-6.2-sol").display_name).toBe("GPT-6.2-Sol");           // a model the refresh added
-  expect(index.entriesById.get("gpt-6.2-sol[1m]")).toBe(index.entriesById.get("gpt-6.2-sol"));
-  expect(index.catalogIdByProviderId.get("gpt-6.2-sol")).toBe("gpt-6.2-sol");
+  expect(index.entriesById.get("gpt-7-nova").display_name).toBe("GPT-7-Nova");             // a model the refresh added
+  expect(index.entriesById.get("gpt-7-nova[1m]")).toBe(index.entriesById.get("gpt-7-nova"));
+  expect(index.catalogIdByProviderId.get("gpt-7-nova")).toBe("gpt-7-nova");
   expect(index.entriesById.get("gpt-6-luna").context.window).toBe(272000);                  // one already owned keeps its fields (ruling 68)
-  expect(registryEntry("gpt-6.2-sol").contextWindow).toBe(500000);
+  expect(registryEntry("gpt-7-nova").contextWindow).toBe(500000);
   writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
   expect(index.entriesById.get("gpt-6-luna").context.window).toBe(272000);                  // one it dropped stays owned, unlisted
   expect(registryEntry("gpt-6-luna")).toMatchObject({ provider: "openai", listed: false, contextWindow: 272000 });
@@ -414,11 +414,24 @@ test("the cache keeps a dropped row as dropped, so a restart still owns it unlis
 });
 // Ruling 68 (b): gpt and every gpt-* id are OpenAI's; the refusals of rulings 33, 54 and 56 still hold.
 test("every gpt-* id is owned by openai, unlisted and conservative when no list names it", () => {
-  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ id: "gpt-6.2-sol", provider: "openai", listed: false, hasFacts: false, contextWindow: 128000, defaultEffort: "medium" });
-  for (const id of ["GPT-6.2-Sol", "gpt-6.2-sol[1m]", { model: "gpt-6.2-sol" }]) expect(foreignProviderOf(id)).toBe("openai");
+  expect(registryEntry("gpt-7-nova")).toMatchObject({ id: "gpt-7-nova", provider: "openai", listed: false, hasFacts: false, contextWindow: 128000, defaultEffort: "medium" });
+  for (const id of ["GPT-7-Nova", "gpt-7-nova[1m]", { model: "gpt-7-nova" }]) expect(foreignProviderOf(id)).toBe("openai");
   expect(foreignProviderOf("gpt")).toBe("openai");
   for (const id of ["gpt5", "gptx", "claude-gpt-1", "opus", "sonnet[1m]"]) expect(foreignProviderOf(id)).toBeNull();
   expect(listedEntries()).toEqual([]);
   seedOpenAI(configDir); reloadForeignList();
   expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: true, contextWindow: 500000, defaultEffort: "low" });   // a stray is never frozen
+});
+// Preflight I4: an entry the registry owned before any list listed it (a docs-facts one, with no
+// model cache yet) was never sent, so the first list that lists it gives its fields; from then on
+// ruling 68 freezes them.
+test("a docs-facts entry takes its fields from the first list that lists it, then keeps them", () => {
+  seedOpenAI(configDir, { rows: [] });
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ hasFacts: true, listed: false, contextWindow: 272000, effortLevels: ["low", "medium", "high"] });
+  writeModelCache(CLIENT, [{ ...ROWS[0], effortLevels: ["low", "high"], defaultEffort: "high" }], { nowS: 9 }); reloadForeignList();
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: true, hasFacts: true, contextWindow: 500000, effortLevels: ["low", "high"], defaultEffort: "high", displayName: "GPT-6.2-Sol" });
+  writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: true, effortLevels: ["low", "high"], defaultEffort: "high" });   // listed once: frozen
+  writeModelCache(CLIENT, [], { nowS: 11 }); reloadForeignList(); writeModelCache(CLIENT, [ROWS[0]], { nowS: 12 }); reloadForeignList();
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: true, effortLevels: ["low", "high"] });                          // dropped and listed again: still frozen
 });

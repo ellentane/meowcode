@@ -1,12 +1,22 @@
 // guide-openai: the OpenAI side of the subagent guide. A GPT model's facts come from its page on
 // developers.openai.com (parseOpenAIPage), its advice is condensed by a model from the sections of
 // OpenAI's GPT-6 guide that foreign-models.json names (adviceSource, openaiAdvicePrompt), and the
-// result is held to the same limits as the Claude entries (foreignEntryProblems). Fetching and
-// writing are the caller's: this module reads text and returns text.
+// result is held to the same limits as the Claude entries (foreignEntryProblems).
+//
+// The generation (readForeignDocs, generateForeign, refreshForeignFacts) writes the one generated
+// facts module, customize/added/src/meow-models-facts.js: the registry's DOCS_FACTS and the subagent
+// guide's FOREIGN_DOCS. As the Claude guide's file it is committed, records a hash of what it was
+// made from, and is kept as it is when the docs or the model fail. A failure costs one model, never
+// the file: that model keeps its committed facts and entry.
 import fs from "node:fs";
 import path from "node:path";
-import { REPO } from "../lib/run.js";
-import { LIMITS, PLAIN } from "./guide.js";
+import crypto from "node:crypto";
+import { REPO, log } from "../lib/run.js";
+import { at } from "../lib/store.js";
+import { cachedAsk } from "../lib/ask.js";
+import { getDoc } from "../lib/docs.js";
+import { brand } from "./notes.js";
+import { LIMITS, PLAIN, ADVICE_MODEL, ADVICE_SCHEMA, isAdvice, ASK_TIMEOUT, BUDGET, MIN_ASK, brandLeft } from "./guide.js";
 import { MODEL_DOCS } from "../../../customize/added/src/meow-subagent-models.js";
 
 export const FOREIGN_MODELS_FILE = path.join(REPO, "tools/fork/foreign-models.json");
@@ -16,9 +26,12 @@ export const FOREIGN_MODELS_FILE = path.join(REPO, "tools/fork/foreign-models.js
 export function readForeignModels(provider = "openai", file = FOREIGN_MODELS_FILE) {
   const p = JSON.parse(fs.readFileSync(file, "utf8"))[provider];
   if (!p) throw new Error(`${file} has no provider ${provider}`);
+  if (!Array.isArray(p.models)) throw new Error(`${file}: provider ${provider} has no models`);
   const fill = (s, id) => s.replaceAll("{id}", id);
   return p.models.map((m) => {
     const advice = m.advice ?? p.advice;
+    const missing = typeof (m.page ?? p.page) !== "string" ? "page" : typeof advice?.url !== "string" || !Array.isArray(advice.sections) ? "advice" : null;
+    if (missing) throw new Error(`${file}: provider ${provider}, model ${m.id ?? "(no id)"} has no ${missing}`);
     return {
       provider, alias: p.alias, plan: p.plan, id: m.id,
       page: fill(m.page ?? p.page, m.id),
@@ -169,4 +182,194 @@ export function foreignEntryProblems(entry, { claude = MODEL_DOCS } = {}) {
     prose(k, v);
   }
   return [...new Set(out)].map((p) => `${entry.id}: ${p}`);
+}
+
+// ---- the generation --------------------------------------------------------------------------
+export const FACTS_MODULE = path.join(REPO, "customize/added/src/meow-models-facts.js");
+// bump when the prompt or what the module holds changes, so the next update regenerates
+export const FACTS_FORMAT = 1;
+
+// The pages of `list` (readForeignModels): each model's page facts and its advice source, the text
+// of its guide's sections (null when that failed). One fetch per advice URL. A model whose page
+// can't be read or isn't its model's page is left out of `models` and listed in `failed`; one
+// whose advice source failed is in both, the reason starting "advice: ".
+export async function readForeignDocs(list, { fetchImpl = fetch } = {}) {
+  const models = [], failed = [], guides = new Map();
+  for (const m of list) {
+    let facts;
+    try {
+      facts = parseOpenAIPage(await getDoc(m.page, fetchImpl));
+      if (!facts) throw new Error(`${m.page} is not a model page`);
+      if (facts.id !== m.id) throw new Error(`${m.page} names ${facts.id}, not ${m.id}`);
+    } catch (e) {
+      failed.push({ id: m.id, why: e.message });
+      continue;
+    }
+    if (!guides.has(m.advice.url)) {
+      try { guides.set(m.advice.url, { md: await getDoc(m.advice.url, fetchImpl) }); }
+      catch (e) { guides.set(m.advice.url, { why: e.message }); }
+    }
+    const g = guides.get(m.advice.url);
+    const source = g.md === undefined ? null : adviceSource(g.md, m.advice.sections);
+    if (source === null) failed.push({ id: m.id, why: `advice: ${g.why ?? `${m.advice.url} has none of the sections ${m.advice.sections.join(", ")}`}` });
+    models.push({ ...facts, provider: m.provider, alias: m.alias, plan: m.plan, page: m.page, source });
+  }
+  return { models, failed };
+}
+
+// A model's DOCS_FACTS row: the page's facts, a field the page lacks (null, []) left out.
+const FACT_FIELDS = ["contextWindow", "maxInput", "maxOutput", "effortLevels", "defaultEffort", "modalities", "knowledgeCutoff"];
+const absent = (v) => v == null || (Array.isArray(v) && v.length === 0);
+function factsRow(m) {
+  const row = { provider: m.provider, displayName: m.name };
+  for (const k of FACT_FIELDS) if (!absent(m[k])) row[k] = m[k];
+  return row;
+}
+
+// What the module is made from, as one hash: the format, the advice model, each model's facts
+// and prompt, and the Claude lineup's ids (the prompt names them).
+export function foreignInputsHash(docs, claude = MODEL_DOCS) {
+  const h = crypto.createHash("sha256").update(`${FACTS_FORMAT}\0${ADVICE_MODEL}\0${claude.map((d) => d.id).join(",")}\0`);
+  for (const m of docs.models) {
+    h.update(JSON.stringify({ ...factsRow(m), id: m.id, description: m.description, page: m.page })).update("\0")
+      .update(m.source === null ? "" : openaiAdvicePrompt(m, { claude, source: m.source })).update("\0");
+  }
+  for (const f of docs.failed) h.update(`${f.id}\0`);
+  return h.digest("hex").slice(0, 16);
+}
+
+// The facts and guide entries for `list`, model by model. `committed` is the current module's
+// { DOCS_FACTS, FOREIGN_DOCS }: a model whose page failed, or whose entry fails its checks, keeps
+// its committed facts and entry (left out when it has none); one whose advice failed keeps its
+// committed advice (null when none). Each is listed in `kept` with the reason.
+export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("guide"), deadline = Infinity, committed = { DOCS_FACTS: {}, FOREIGN_DOCS: [] }, claude = MODEL_DOCS, docs: given } = {}) {
+  const docs = given ?? await readForeignDocs(list, { fetchImpl });
+  const read = new Map(docs.models.map((m) => [m.id, m]));
+  const why = new Map(docs.failed.map((f) => [f.id, f.why]));
+  const oldEntry = (id) => committed.FOREIGN_DOCS.find((d) => d.id === id) ?? null;
+  const facts = {}, entries = [], kept = [];
+  let cost = 0;
+  const keepCommitted = (id) => {
+    if (Object.hasOwn(committed.DOCS_FACTS, id)) facts[id] = committed.DOCS_FACTS[id];
+    if (oldEntry(id)) entries.push(oldEntry(id));
+  };
+  for (const { id } of list) {
+    const m = read.get(id);
+    if (!m) { kept.push({ id, why: why.get(id) }); keepCommitted(id); continue; }
+    let advice = null;
+    if (m.source !== null) {
+      try {
+        const left = deadline - Date.now();
+        if (left < MIN_ASK) throw new Error("the guide step ran out of time");
+        const r = await cachedAsk(openaiAdvicePrompt(m, { claude, source: m.source }), { model: ADVICE_MODEL, dir, ask, schema: ADVICE_SCHEMA, effort: "medium", timeout: Math.min(ASK_TIMEOUT, left), check: isAdvice });
+        if (!isAdvice(r.answer)) throw new Error("the advice came back incomplete");
+        if (!r.cached) cost += r.cost;
+        // in the fork's words, as generate (guide.js) does; model names are left as they are
+        advice = Object.fromEntries(Object.entries(r.answer).map(([k, v]) => [k, brand(v.replace(/\s+/g, " ").trim())]));
+      } catch (e) {
+        why.set(id, `advice: ${e.message}`);
+      }
+    }
+    if (advice === null) {
+      advice = oldEntry(id)?.advice ?? null;
+      if (why.has(id)) kept.push({ id, why: why.get(id) });
+    }
+    const entry = { provider: m.provider, alias: m.alias, id, name: m.name, plan: m.plan, description: m.description, page: m.page.replace(/\.md$/, ""), advice };
+    const problems = foreignEntryProblems(entry, { claude });
+    if (problems.length) {
+      if (kept.at(-1)?.id === id) kept.pop();
+      kept.push({ id, why: problems.join("; ") });
+      keepCommitted(id);
+      continue;
+    }
+    facts[id] = factsRow(m);
+    entries.push(entry);
+  }
+  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude), cost, kept };
+}
+
+// JSON with every character past ASCII escaped: the module is an added source, which is ASCII.
+const asciiJSON = (v) => JSON.stringify(v, null, 2).replace(/[\u0080-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+export function renderFactsModule({ facts, docs, inputs }) {
+  return `// Generated by \`bun fork guide\` (tools/fork/stages/guide-openai.js) from the vendors' docs; don't edit it, regenerate it.
+// DOCS_FACTS: each model's facts as its page states them (absent fields left out; modalities is the list of input
+// kinds). FOREIGN_DOCS: the subagent guide's entries, advice condensed from the vendor's prompting guide (null when it
+// has none).
+export const FOREIGN_DOCS_INPUTS = ${JSON.stringify(inputs)};
+export const DOCS_FACTS = ${asciiJSON(facts)};
+export const FOREIGN_DOCS = ${asciiJSON(docs)};
+`;
+}
+
+// the inputs hash a generated module records
+export const recordedForeignInputs = (text) => /^export const FOREIGN_DOCS_INPUTS = "([0-9a-f]+)";$/m.exec(text ?? "")?.[1] ?? null;
+
+// The committed values, read from the module's text (an import() would be cached for the process,
+// and a second refresh would see the first one's values). A constant the text lacks is empty (1a's
+// module has DOCS_FACTS only); null when neither is there or one isn't readable.
+export function parseFactsModule(text) {
+  const value = (name) => {
+    const head = `\nexport const ${name} = `;
+    const at = `\n${text ?? ""}`.indexOf(head);
+    if (at < 0) return undefined;
+    const from = at + head.length - 1, to = (text ?? "").indexOf(";\n", from);
+    try { return JSON.parse((text ?? "").slice(from, to < 0 ? undefined : to)); } catch { return null; }
+  };
+  const facts = value("DOCS_FACTS"), docs = value("FOREIGN_DOCS");
+  if (facts === null || docs === null || (facts === undefined && docs === undefined)) return null;
+  const ok = (facts === undefined || (typeof facts === "object" && !Array.isArray(facts))) && (docs === undefined || Array.isArray(docs));
+  return ok ? { DOCS_FACTS: facts ?? {}, FOREIGN_DOCS: docs ?? [] } : null;
+}
+
+// The module holds every provider's rows; this source writes only its own provider's and keeps the
+// others' committed rows as they are (spec section 13: each provider's source writes the one module, keeping the
+// rest; Plan 2's Google source relies on it). Providers stay in the order the module has them.
+function mergeProvider(committed, provider, facts, docs) {
+  const order = [];
+  for (const p of [...Object.values(committed.DOCS_FACTS).map((r) => r?.provider), ...committed.FOREIGN_DOCS.map((d) => d?.provider)]) if (!order.includes(p)) order.push(p);
+  if (!order.includes(provider)) order.push(provider);
+  const outFacts = {}, outDocs = [];
+  for (const p of order) {
+    if (p === provider) { Object.assign(outFacts, facts); outDocs.push(...docs); continue; }
+    for (const [id, row] of Object.entries(committed.DOCS_FACTS)) if (row?.provider === p) outFacts[id] = row;
+    outDocs.push(...committed.FOREIGN_DOCS.filter((d) => d?.provider === p));
+  }
+  return { facts: outFacts, docs: outDocs };
+}
+
+// Regenerate `file` for the provider's models (foreign-models.json, or `listOverride`). `force`:
+// regenerate even when the inputs are unchanged (the advice still comes from the cache). Never
+// throws: a failure leaves the file as it was.
+//   -> {status: "written" | "unchanged" | "failed", why?, cost, kept?, file}
+export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide"), budget = BUDGET, claude = MODEL_DOCS, listOverride } = {}) {
+  try {
+    const deadline = Date.now() + budget;
+    const list = listOverride ?? readForeignModels();
+    if (!list.length) throw new Error("foreign-models.json names no model");
+    const provider = list[0].provider;
+    const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    const committed = parseFactsModule(old) ?? { DOCS_FACTS: {}, FOREIGN_DOCS: [] };
+    const docs = await readForeignDocs(list, { fetchImpl });
+    if (!docs.models.length) throw new Error(`no model's page could be read (${docs.failed[0]?.why})`);
+    if (!force && old && recordedForeignInputs(old) === foreignInputsHash(docs, claude)) return { status: "unchanged", cost: 0, file };
+    const r = await generateForeign(list, { ask, dir, deadline, committed, claude, docs });
+    for (const k of r.kept) {
+      const what = k.why.startsWith("advice: ") ? (r.docs.find((d) => d.id === k.id)?.advice ? "kept its committed advice" : "no advice")
+        : Object.hasOwn(r.facts, k.id) ? "kept its committed entry" : "left out";
+      log(`gpt docs facts: ${k.id}: ${what} (${k.why})`);
+    }
+    const merged = mergeProvider(committed, provider, r.facts, r.docs);
+    const text = renderFactsModule({ ...merged, inputs: r.inputs });
+    const left = brandLeft(text);
+    if (left.length) throw new Error(`the facts would fail customize's brand gate: ${left.join(", ")}`);
+    // the same rows under another hash (a page failed, its committed rows kept) aren't worth a commit
+    const body = (t) => t?.replace(/^export const FOREIGN_DOCS_INPUTS = .*$/m, "");
+    if (body(text) === body(old)) return { status: "unchanged", cost: r.cost, kept: r.kept, file };
+    fs.writeFileSync(`${file}.tmp`, text);
+    fs.renameSync(`${file}.tmp`, file);
+    return { status: "written", cost: r.cost, kept: r.kept, file };
+  } catch (e) {
+    return { status: "failed", why: e.message, cost: 0, file };
+  }
 }

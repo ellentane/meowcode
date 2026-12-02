@@ -38,7 +38,7 @@ export const ADVICE_MODEL = "claude-opus-5-5";
 const FORMAT = 1;
 // time: one model step at most ASK_TIMEOUT, the whole guide step at most BUDGET (a model step
 // isn't started with less than MIN_ASK left); each fetch has its own 20 s timeout
-const ASK_TIMEOUT = 300_000, BUDGET = 10 * 60_000, MIN_ASK = 30_000;
+export const ASK_TIMEOUT = 300_000, BUDGET = 10 * 60_000, MIN_ASK = 30_000;
 
 // ---- the release's models ------------------------------------------------------------
 // releaseModels over a tree on disk, reading only the files that name a model
@@ -308,8 +308,9 @@ export async function guideForUpdate(dir, version, { file = MODULE, ...opts } = 
 // After the update's build: a regenerated file is committed only once its build is verified, and
 // only on main (a worktree's branch is someone's work in progress); a build that failed puts the
 // committed file back, so nothing unverified stays behind and a repair starts from a clean
-// customize/. The next update regenerates it again.
-export function settleGuide(r, { ok, version, repo = REPO }) {
+// customize/. The next update regenerates it again. `subject`: the commit's subject, for a file
+// other than the guide's model entries (guides.js gives each docs source its own).
+export function settleGuide(r, { ok, version, repo = REPO, subject = `chore(customize): regenerate the subagent guide's models for ${version}` }) {
   if (r?.status !== "written") return null;
   const rel = path.relative(repo, r.file);
   const git = (args) => sh("git", ["-C", repo, ...args], { allowFail: true });
@@ -320,7 +321,7 @@ export function settleGuide(r, { ok, version, repo = REPO }) {
   }
   const branch = git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim();
   if (branch !== "main") { log(`subagent guide: left ${rel} uncommitted (on ${branch || "a detached HEAD"}, not main)`); return "uncommitted"; }
-  const c = git(["commit", "-q", "-m", `chore(customize): regenerate the subagent guide's models for ${version}`, "--", rel]);
+  const c = git(["commit", "-q", "-m", subject, "--", rel]);
   log(c.status === 0 ? `subagent guide: committed ${rel}` : `subagent guide: left ${rel} uncommitted (${(c.stderr || c.stdout).trim().split("\n").pop()})`);
   return c.status === 0 ? "committed" : "uncommitted";
 }

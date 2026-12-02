@@ -14,6 +14,9 @@ const suite = present ? describe : describe.skip;
 const { foreignProviderOf, reloadForeignList, registryEntry } = present ? await import(path.join(SRC, "meow-models.js")) : {};
 const { writeModelCache } = present ? await import(path.join(SRC, "meow-openai-models.js")) : {};
 
+// a model outside the committed docs facts, so only a list makes it exist
+const NOVA = { ...ROWS[0], id: "gpt-7-nova", displayName: "GPT-7-Nova" };
+
 suite("the model catalog follows the account's list", () => {
   beforeAll(() => seedOpenAI(configDir, { rows: [ROWS[1]] }));
   afterAll(() => { cleanProviders(); return freshCatalog(); });
@@ -22,13 +25,13 @@ suite("the model catalog follows the account's list", () => {
     await freshCatalog();                                         // the registry as this config has it: gpt-6-luna only
     const caps = (await engineLink()).get("getModelCapabilities");
     expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });
-    expect(caps("gpt-6.2-sol", [])).toMatchObject({ recognized: false });
-    writeModelCache(CLIENT, ROWS, { nowS: 1 });                   // a refresh brings gpt-6.2-sol
+    expect(caps("gpt-7-nova", [])).toMatchObject({ recognized: false });   // no docs facts: no entry until a list names it
+    writeModelCache(CLIENT, [NOVA, ROWS[1]], { nowS: 1 });       // a refresh brings gpt-7-nova
     reloadForeignList();
-    expect(registryEntry("gpt-6.2-sol").contextWindow).toBe(500000);
-    expect(caps("gpt-6.2-sol", [])).toMatchObject({ recognized: true, modelContextWindow: 500000, maxOutputTokens: 32000 });
+    expect(registryEntry("gpt-7-nova").contextWindow).toBe(500000);
+    expect(caps("gpt-7-nova", [])).toMatchObject({ recognized: true, modelContextWindow: 500000, maxOutputTokens: 32000 });
     expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });
-    writeModelCache(CLIENT, [ROWS[0]], { nowS: 2 });              // and a later one drops gpt-6-luna
+    writeModelCache(CLIENT, [NOVA], { nowS: 2 });                 // and a later one drops gpt-6-luna
     reloadForeignList();
     expect(registryEntry("gpt-6-luna")).toMatchObject({ provider: "openai", listed: false });   // ruling 68: still owned, unlisted
     expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });   // so its catalog entry stays
