@@ -30,14 +30,17 @@ export const SOURCES = [
 // Each source's result, in SOURCES order, with its `provider` and `file`. `files` puts a source's
 // module elsewhere (tests); the other options go to every source. `budget` is the whole step's,
 // shared: each source gets what the ones before it left, so an update holding the run lock is held
-// up by the docs and the model for `budget` at most, not once per source. Never throws.
+// up by the docs and the model for `budget` at most, not once per source. A forced run (`bun fork
+// guide`, by hand) gives each source the whole budget, so a slow first source can't starve the
+// next. Never throws.
 export async function refreshGuides(models, { files = {}, budget = BUDGET, ...opts } = {}) {
-  const deadline = Date.now() + budget;
+  let deadline = Date.now() + budget;
   const results = [];
   // the committed lineup as this process imported it; a fresher one when the anthropic source wrote it
   let claude = MODEL_DOCS;
   for (const s of SOURCES) {
     const file = files[s.provider] ?? s.file;
+    if (opts.force) deadline = Date.now() + budget;
     let r;
     try { r = await s.refresh({ ...opts, models, file, claude, budget: Math.max(0, deadline - Date.now()) }); }
     catch (e) { r = { status: "failed", why: e.message, cost: 0 }; }

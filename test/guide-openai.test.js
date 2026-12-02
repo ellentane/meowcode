@@ -291,6 +291,15 @@ test("the sources share one time budget: the second gets what the first left", a
     expect(rs[1].kept.map((k) => k.why)).toEqual(["advice: the guide step ran out of time", "advice: the guide step ran out of time"]);
   } finally { clock.mockRestore(); }
 });
+test("a forced run gives each source its own budget", async () => {
+  const dir = tmp("gfacts-"), start = Date.now(); let offset = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => start + offset);
+  const ask = async (p, o) => { if (!p.includes("gpt: ")) offset += 30_000; return fakeAsk()(p, o); };
+  try {
+    const rs = await refreshGuides([HAIKU], { force: true, fetchImpl: bothFetch(), ask, dir, budget: 50_000, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js") }, listOverride: LIST });
+    expect(rs.map((r) => r.status)).toEqual(["written", "written"]); expect(rs[1].kept).toEqual([]);
+  } finally { clock.mockRestore(); }
+});
 test("a failed build puts every written file back", async () => {
   const repo = gitRepo(["m.js", "f.js"]);
   const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js") };
