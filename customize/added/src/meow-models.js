@@ -273,16 +273,31 @@ const LEDGER_VERSION = 1;
 export const ownedLedgerFile = () => path.join(providersDir(), "owned.json");
 const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
-// The ledger's { id: provider } pairs, or {} when the file is missing, unreadable, not JSON or
-// another version. Never throws.
-export function readOwnedLedger(file = ownedLedgerFile()) {
+// The ledger file as it is on disk: { state: "missing" } (no file), { state: "valid", owned } (a
+// version 1 file; `owned` exactly as written, entries this code would refuse included) or
+// { state: "other", why } (unreadable, not JSON, another version, another shape). Never throws.
+function readLedgerFile(file) {
+  let text;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!isPlainObject(raw) || raw.version !== LEDGER_VERSION || !isPlainObject(raw.owned)) return {};
-    return Object.fromEntries(Object.entries(raw.owned).filter(([, provider]) => typeof provider === "string"));
-  } catch {
-    return {};
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    return e?.code === "ENOENT" ? { state: "missing" } : { state: "other", why: String(e?.code ?? e?.message ?? e).slice(0, 60) };
   }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { state: "other", why: "not JSON" };
+  }
+  if (!isPlainObject(raw) || raw.version !== LEDGER_VERSION || !isPlainObject(raw.owned)) return { state: "other", why: `not a version ${LEDGER_VERSION} ledger` };
+  return { state: "valid", owned: raw.owned };
+}
+
+// The ledger's { id: provider } pairs with a string provider, or {} when the file is missing or
+// not a version 1 ledger this code can read. Never throws.
+export function readOwnedLedger(file = ownedLedgerFile()) {
+  const read = readLedgerFile(file);
+  return read.state === "valid" ? Object.fromEntries(Object.entries(read.owned).filter(([, provider]) => typeof provider === "string")) : {};
 }
 
 // Owner-only, atomic and durable, as the token file: a temp file in the same directory, fsync,
@@ -308,21 +323,35 @@ function writeOwnedLedger(owned, file = ownedLedgerFile()) {
   fsyncDir(dir);
 }
 
-// Every id the build owns from a provider's list rows that `ledger` (the file as the build read
-// it) does not hold yet goes into the file, merged into it as it is now: an entry already there,
-// written by another process meanwhile, is kept as it is. A failure is logged, never thrown: the
-// ids are tried again at the next build, and the model cache still owns them meanwhile.
+// Every id the build owns from a provider's list rows (listed, or dropped from an earlier list of
+// the same account) that the ledger lacks is recorded for that provider. `ledger` is the file as
+// the build read it; when it already agrees, nothing is read or written. Otherwise the file is
+// read again and the changes merged into it as it is now, raw: an entry another process wrote meanwhile, or one this code
+// cannot interpret (a refused id, a provider it does not know), is kept. Only a missing file or a
+// valid version 1 one is written: anything else (unreadable, not JSON, a newer version) is left as
+// it is, never replaced by what this process knows, and logged once. A failure is logged, never
+// thrown: the ids are tried again at the next build, and the model cache still owns them.
+let ledgerSkipLogged = false;
 function recordListOwned(built, lists, ledger) {
-  const fresh = [];
+  const wanted = [];
   for (const [provider, rows] of Object.entries(lists)) {
     for (const row of rows) {
       const key = typeof row?.id === "string" ? row.id.toLowerCase() : null;
-      if (key !== null && built.get(key)?.provider === provider && !Object.hasOwn(ledger, key)) fresh.push([key, provider]);
+      if (key !== null && built.get(key)?.provider === provider) wanted.push([key, provider]);
     }
   }
-  if (!fresh.length) return;
+  const changes = (owned) => wanted.filter(([key]) => !Object.hasOwn(owned, key));
+  if (!changes(ledger).length) return;
   try {
-    writeOwnedLedger({ ...Object.fromEntries(fresh), ...readOwnedLedger() });
+    const read = readLedgerFile(ownedLedgerFile());
+    if (read.state === "other") {
+      if (!ledgerSkipLogged) foreignLog(`[meow-provider] the model ownership ledger was left as it is (${read.why})`);
+      ledgerSkipLogged = true;
+      return;
+    }
+    const owned = read.state === "valid" ? read.owned : {};
+    const todo = changes(owned);
+    if (todo.length) writeOwnedLedger({ ...owned, ...Object.fromEntries(todo) });
   } catch (e) {
     try { foreignLog(`[meow-provider] the model ownership ledger was not written (${String(e?.code ?? e?.message ?? e).slice(0, 120)})`); } catch {}
   }
@@ -522,9 +551,9 @@ export function foreignForkOff(forkLabel, model) {
   return FOREIGN_FORKS_OFF.includes(forkLabel) && foreignProviderOf(model) !== null;
 }
 
-// Tests only: drop the memo, the learned map, the alias targets, the ids ever owned and the start
-// snapshot so env and file changes apply. The catalog index is upstream's and is kept; the next
-// addForeignEntries or reloadForeignList brings it up to date.
+// Tests only: drop the memo, the learned map, the alias targets, the ids ever owned, the start
+// snapshot and the ledger's skip note so env and file changes apply. The catalog index is
+// upstream's and is kept; the next addForeignEntries or reloadForeignList brings it up to date.
 export function _resetRegistry() {
   memo = null;
   learned = null;
@@ -533,4 +562,5 @@ export function _resetRegistry() {
   everOwned.clear();
   strays.clear();
   frozenTargets.clear();
+  ledgerSkipLogged = false;
 }
