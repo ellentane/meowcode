@@ -56,6 +56,11 @@ function ageText(seconds) {
 
 // ---- the texts ---------------------------------------------------------------------------------
 
+// The gpt alias keeps its target for the whole process (aliasTarget), even once a refresh drops
+// it from the list: /model gpt is then refused until a restart picks the target again.
+const RE_PICK = "restart Meowcode to re-pick";
+const dropped = (target, rows) => typeof target === "string" && Array.isArray(rows) && !rows.some((row) => row?.id === target);
+
 // store: the token file as readStore gives it (or null); now: ms; summary: cacheSummary();
 // target: what the gpt alias resolves to (or null); modelCache: readModelCache's { fetchedAt, rows }.
 export function statusText({ store = null, now = Date.now(), summary = null, target = null, modelCache = null } = {}) {
@@ -65,7 +70,8 @@ export function statusText({ store = null, now = Date.now(), summary = null, tar
   const lines = [`Signed in to ChatGPT${record.email ? ` as ${record.email}` : ""}`, `Using ChatGPT plan. Manage usage: ${USAGE_URL}`];
   const left = Number.isFinite(record.expires_at) && typeof record.access_token === "string" && record.access_token !== "" ? record.expires_at - nowS : -1;
   lines.push(left > EXPIRY_SKEW_S ? `Access token valid for ${Math.floor(left / 60)} min (refreshed automatically)` : "Access token expired; the next GPT request refreshes it");
-  lines.push(target ? `gpt: ${target}` : "gpt: no model yet (run /openai models)");
+  lines.push(!target ? "gpt: no model yet (run /openai models)"
+    : dropped(target, modelCache?.rows) ? `gpt: ${target} (no longer on your plan's list; ${RE_PICK})` : `gpt: ${target}`);
   lines.push(modelCache ? `Models: ${modelCache.rows.length} on your plan, listed ${ageText(nowS - modelCache.fetchedAt)} ago` : "Models: none listed yet (run /openai models)");
   if (!summary || !summary.requests) lines.push("This session: no GPT requests yet");
   else {
@@ -87,6 +93,7 @@ export function modelsText({ rows = [], target = null, refreshed = true, why = "
     const levels = row.effortLevels.map((level) => (level === row.defaultEffort ? `${level}*` : level)).join(" ");
     lines.push(`${row.id}  ${row.displayName}  ${Math.round(row.contextWindow / 1000)}k  ${levels}${row.id === target ? "  (gpt)" : ""}`);
   }
+  if (rows.length && dropped(target, rows)) lines.push(`gpt: ${target} is no longer on your plan's list; ${RE_PICK}.`);
   if (refreshed) lines.push("Listed now.");
   else if (typeof fetchedAt === "number") lines.push(`Couldn't refresh the list (${why}); showing the one from ${ageText(Math.floor(now / 1000) - fetchedAt)} ago.`);
   else lines.push(`Couldn't refresh the list (${why}); no list is saved yet.`);

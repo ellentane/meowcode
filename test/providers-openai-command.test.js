@@ -8,7 +8,7 @@ import "./support/openai-env.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { CLIENT, ROWS, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
+import { CLIENT, MODELS_JSON, ROWS, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
 import { startFakeOpenAI } from "./support/fake-openai.js";
 import { oaStream, oaText } from "./support/openai-stream.js";
 import { MSG_URL, post, sseEvents, user } from "./support/fake-provider.js";
@@ -27,7 +27,7 @@ function unpatchOpenai(text) {
 }
 
 const saved = Object.fromEntries(["MEOWCODE_OPENAI_API_BASE", "MEOWCODE_OPENAI_AUTH_BASE"].map((key) => [key, process.env[key]]));
-let fake = null, cmd = null, models = null, auth = null, registry = null, fetchMod = null, seam = null;
+let fake = null, cmd = null, models = null, auth = null, registry = null, fetchMod = null, seam = null, settings = null;
 if (present) {
   cmd = await import(path.join(SRC, "commands/openai-command.js")).catch(() => null);
   models = await import(path.join(SRC, "meow-openai-models.js"));
@@ -35,6 +35,7 @@ if (present) {
   registry = await import(path.join(SRC, "meow-models.js"));
   fetchMod = await import(path.join(SRC, "meow-provider-fetch.js"));
   seam = await import(path.join(SRC, "meow-provider-seam.js"));
+  settings = await import(path.join(SRC, "meow-subagent-settings.js"));
 }
 const s = (ms) => Math.floor(ms / 1000);
 const FIXED_NOW = 1_800_000_000_000;
@@ -277,6 +278,30 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     said = (await tell("models"))[0];
     expect(said.split("\n").at(-1)).toBe("Couldn't refresh the list (the list came back empty); showing the one from 10 min ago.");
     expect(models.readModelCache(CLIENT).rows.length).toBe(2);
+  });
+
+  test("a gpt target a refresh dropped is marked, with the way to re-pick it", async () => {
+    // the texts: status and models name the kept target and say a restart picks again
+    expect(cmd.statusText({ store: (seedOpenAI(configDir), auth.readStore()), now: FIXED_NOW, target: "gpt-6.2-sol", modelCache: { fetchedAt: s(FIXED_NOW) - 600, rows: ROWS.slice(1) } }).split("\n"))
+      .toContain("gpt: gpt-6.2-sol (no longer on your plan's list; restart Meowcode to re-pick)");
+    expect(cmd.modelsText({ rows: ROWS.slice(1), target: "gpt-6.2-sol", refreshed: true }).split("\n")).toEqual(["GPT models on your ChatGPT plan",
+      "gpt-6-luna  GPT-6-Luna  272k  low medium* high xhigh max", "gpt: gpt-6.2-sol is no longer on your plan's list; restart Meowcode to re-pick.", "Listed now."]);
+    // a listed target is not marked
+    expect(cmd.modelsText({ rows: ROWS, target: "gpt-6.2-sol", refreshed: true })).not.toContain("re-pick");
+    // through the commands: the target is frozen (a settings read that works), then a refresh drops it
+    cleanProviders(); seedOpenAI(configDir, { accessToken: fake.auth.tokens().access }); registry._resetRegistry();
+    registry.setForeignSettingsReader(() => ({}));
+    try {
+      expect(registry.aliasTarget("gpt")).toBe("gpt-6.2-sol");
+      fake.setModels({ models: MODELS_JSON.models.slice(1) });
+      const listed = (await tell("models"))[0].split("\n");
+      expect(listed).toContain("gpt: gpt-6.2-sol is no longer on your plan's list; restart Meowcode to re-pick.");
+      expect(listed.at(-1)).toBe("Listed now.");
+      expect((await tell("status"))[0].split("\n")).toContain("gpt: gpt-6.2-sol (no longer on your plan's list; restart Meowcode to re-pick)");
+    } finally {
+      registry.setForeignSettingsReader(() => settings.readSubagentSettings());
+      fake.setModels(MODELS_JSON);
+    }
   });
 
   test("models: no cached list and a failed refresh says so; signed out says to sign in", async () => {
