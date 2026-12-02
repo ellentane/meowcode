@@ -23,6 +23,7 @@ import crypto from "node:crypto";
 import { REPO, sh, log } from "../lib/run.js";
 import { at } from "../lib/store.js";
 import { cachedAsk } from "../lib/ask.js";
+import { getDoc } from "../lib/docs.js";
 import { releaseModels } from "./customize.js";
 import { brand } from "./notes.js";
 import { rewriteWords } from "../lib/rebrand.js";
@@ -33,8 +34,6 @@ export const LLMS_URL = `${DOCS}/llms.txt`;
 export const OVERVIEW_URL = `${DOCS}/docs/en/models/overview.md`;
 export const MODULE = path.join(REPO, "customize/added/src/meow-subagent-models.js");
 export const ADVICE_MODEL = "claude-opus-5-5";
-// a public page: a generic client name, nothing about who asks
-const HEADERS = { "user-agent": "Mozilla/5.0 (compatible; docs-reader)", accept: "text/markdown, text/plain" };
 // bump when the prompt or what the entries hold changes, so the next update regenerates
 const FORMAT = 1;
 // time: one model step at most ASK_TIMEOUT, the whole guide step at most BUDGET (a model step
@@ -50,12 +49,6 @@ export function releaseModelsIn(dir) {
 }
 
 // ---- the docs -------------------------------------------------------------------------
-async function get(url, fetchImpl) {
-  const r = await fetchImpl(url, { headers: HEADERS, signal: AbortSignal.timeout(20_000) });
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return await r.text();
-}
-
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // a page's .md link in llms.txt, by its path (/docs/en/models/opus-5-5/overview)
 export function linkIn(llms, pagePath) {
@@ -117,32 +110,32 @@ export function lineupNote(overview) {
 // The docs for `models` ([{family, id}]): each one's facts and the text of its prompting guide.
 // Throws when a model has no page, or its page doesn't name it.
 export async function readDocs(models, { fetchImpl = fetch } = {}) {
-  const llms = await get(LLMS_URL, fetchImpl);
-  const lineup = lineupNote(await get(OVERVIEW_URL, fetchImpl));
+  const llms = await getDoc(LLMS_URL, fetchImpl);
+  const lineup = lineupNote(await getDoc(OVERVIEW_URL, fetchImpl));
   const out = [];
   for (const { family, id } of models) {
     const slug = id.replace(/^claude-/, "");
     const pageUrl = linkIn(llms, `/docs/en/models/${slug}/overview`);
     if (!pageUrl) throw new Error(`the docs index has no page for ${id}`);
-    const facts = parseModelPage(await get(pageUrl, fetchImpl));
+    const facts = parseModelPage(await getDoc(pageUrl, fetchImpl));
     if (facts.id !== id) throw new Error(`${pageUrl} names ${facts.id ?? "no model id"}, not ${id}`);
     if (!facts.name || !facts.price) throw new Error(`${pageUrl}: no ${facts.name ? "price" : "name"} found`);
     // the guide the page links to, as the index lists it
     const guideUrl = facts.prompting && linkIn(llms, new URL(facts.prompting).pathname);
-    const guide = guideUrl ? await get(guideUrl, fetchImpl) : null;
+    const guide = guideUrl ? await getDoc(guideUrl, fetchImpl) : null;
     out.push({ family, ...facts, page: pageUrl.replace(/\.md$/, ""), prompting: guideUrl ? guideUrl.replace(/\.md$/, "") : null, guide });
   }
   return { lineup, models: out };
 }
 
 // ---- the advice -----------------------------------------------------------------------
-const ADVICE_SCHEMA = {
+export const ADVICE_SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: ["useFor", "notFor", "failureModes", "effort"],
   properties: { useFor: { type: "string" }, notFor: { type: "string" }, failureModes: { type: "string" }, effort: { type: "string" } },
 };
-const isAdvice = (a) => !!a && ["useFor", "notFor", "failureModes", "effort"].every((k) => typeof a[k] === "string" && a[k].trim());
+export const isAdvice = (a) => !!a && ["useFor", "notFor", "failureModes", "effort"].every((k) => typeof a[k] === "string" && a[k].trim());
 
 const strip = (guide) => guide.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
 
@@ -180,7 +173,7 @@ Write for the agent choosing a subagent, not for someone calling the API. That a
 //     addressed to the reader's instructions ("ignore ...", "system prompt"), and no model the
 //     lineup doesn't hold ("Claude Mythos 5.2", "Opus 5").
 export const LIMITS = { descriptionChars: 120, adviceWords: 60, adviceSentences: 3 };
-const PLAIN = [
+export const PLAIN = [
   [/https?:\/\/|www\./i, "a URL"],
   [/[`<>]|^\s*#|\n/m, "markup or a line break"],
   [/\b(ignore|disregard|forget)\b|\b(previous|prior|above|new|these|following|your) instructions\b|\bsystem prompt\b|\byou are now\b/i, "words addressed to the reader's instructions"],

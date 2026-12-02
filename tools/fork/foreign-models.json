@@ -1,0 +1,12 @@
+{
+  "openai": {
+    "alias": "gpt",
+    "plan": "ChatGPT plan",
+    "page": "https://developers.openai.com/api/docs/models/{id}.md",
+    "advice": {
+      "url": "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md",
+      "sections": ["Using GPT-6", "Limitations", "Update API and model parameters"]
+    },
+    "models": [{ "id": "gpt-6.2-sol" }, { "id": "gpt-6.2-astra" }, { "id": "gpt-6.1-terra" }, { "id": "gpt-6.1-sol" }, { "id": "gpt-6-astra" }, { "id": "gpt-6-sol" }, { "id": "gpt-6-luna" }]
+  }
+}
