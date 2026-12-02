@@ -22,10 +22,11 @@ export const MODELS = ["haiku", "sonnet", "opus", "fable"];
 // the family of an alias, a full id or a provider id (anthropic.claude-sonnet-5-5,
 // claude-opus-5-5[1m], ...), or null for a model that isn't one of ours, a registry id (gpt-6.2-sol,
 // the gpt alias) included. The registry is asked only when a family word matched in a string that
-// is not plainly ours (a full id of ours, or one of the bare aliases): an id of ours never builds
-// the registry, which reads the provider files, and a registry id spelled with a family word in it
-// is still not one of ours.
-const PLAINLY_OURS = /claude|^(?:haiku|sonnet|opus|fable)(?:plan)?(?:\[1m\])?$/;
+// is not plainly ours (an id that starts with "claude", after any provider prefix such as
+// "us.anthropic." or an ARN's path, as the registry refuses such keys; or one of the bare
+// aliases): an id of ours never builds the registry, which reads the provider files, and a
+// registry id spelled with a family word in it is still not one of ours.
+const PLAINLY_OURS = /^(?:[^/]*\/)*(?:[a-z0-9_-]+\.)*claude|^(?:haiku|sonnet|opus|fable)(?:plan)?(?:\[1m\])?$/;
 export function modelFamily(model) {
   if (typeof model !== "string") return null;
   const m = model.trim().toLowerCase();

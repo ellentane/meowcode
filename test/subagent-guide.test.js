@@ -280,12 +280,15 @@ suite("the offered gpt alias", () => {
     expect(modelFamily("gpt-6.2-sol")).toBeNull(); expect(modelFamily("gpt")).toBeNull(); expect(modelFamily("claude-opus-5-5")).toBe("opus");
     // a registry id spelled with a family word is still not one of ours
     expect(modelFamily("gpt-opus-mini")).toBeNull();
+    expect(modelFamily("gpt-claude-opus")).toBeNull();      // "claude" inside a registry id is not ours
+
     expect(modelFamily("my-opus-proxy")).toBe("opus");
   });
   test("a Claude id never builds the registry (no provider file is read)", () => {
     const read = spyOn(fs, "readFileSync");
     try {
-      for (const m of ["claude-opus-5-5", "claude-opus-5-5[1m]", "anthropic.claude-sonnet-5-5", "us.anthropic.claude-haiku-5-5", "opus", "Sonnet[1m]", "opusplan", "fable"]) expect(modelFamily(m)).not.toBeNull();
+      for (const m of ["claude-opus-5-5", "claude-opus-5-5[1m]", "anthropic.claude-sonnet-5-5", "us.anthropic.claude-haiku-5-5", "claude-opus-5-5@20261101",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-5-5", "opus", "Sonnet[1m]", "opusplan", "fable"]) expect(modelFamily(m)).not.toBeNull();
       expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
     } finally { read.mockRestore(); }
   });
