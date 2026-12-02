@@ -233,7 +233,7 @@ function factsRow(m) {
 export function foreignInputsHash(docs, claude = MODEL_DOCS, kept = []) {
   const h = crypto.createHash("sha256").update(`${FACTS_FORMAT}\0${ADVICE_MODEL}\0${claude.map((d) => d.id).join(",")}\0`);
   for (const m of docs.models) {
-    h.update(JSON.stringify({ ...factsRow(m), id: m.id, description: m.description, page: m.page })).update("\0")
+    h.update(JSON.stringify({ ...factsRow(m), id: m.id, alias: m.alias, plan: m.plan, description: m.description, page: m.page })).update("\0")
       .update(m.source === null ? "" : openaiAdvicePrompt(m, { claude, source: m.source })).update("\0");
   }
   for (const f of docs.failed) h.update(`${f.id}\0`);

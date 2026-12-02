@@ -194,6 +194,14 @@ test("an ask that failed is asked again by the next update, not taken as done", 
   expect(parseFactsModule(fs.readFileSync(file, "utf8")).FOREIGN_DOCS.find((d) => d.id === "gpt-6.1-sol").advice).not.toBeNull();
   expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: LIST })).status).toBe("unchanged");
 });
+test("a new alias or plan name changes the inputs, so the module is rewritten", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
+  expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST })).status).toBe("written");
+  for (const over of [{ alias: "gpt2" }, { plan: "ChatGPT Pro plan" }]) {
+    const r = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST.map((m) => ({ ...m, ...over })) });
+    expect(r.status).toBe("written"); expect(parseFactsModule(fs.readFileSync(file, "utf8")).FOREIGN_DOCS[0]).toMatchObject(over);
+  }
+});
 test("the module reads back as written, ASCII only, and 1a's module reads as empty", () => {
   const text = renderFactsModule({ facts: { "gpt-a": { provider: "openai", displayName: "GPT A — café" } }, docs: [{ id: "gpt-a", description: "x; y\nz" }], inputs: "0123456789abcdef" });
   expect(/[^\x00-\x7f]/.test(text)).toBe(false);
