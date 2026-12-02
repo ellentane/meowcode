@@ -224,6 +224,13 @@ export function registryEntries(provider) {
   return ids.map((id) => registryEntry(id)).filter((entry) => !provider || entry.provider === provider);
 }
 
+// The listed entries the registry owns, provider by provider, each in its list's order (docs facts
+// come first in the registry's own order, so registryEntries cannot give it).
+export function listedEntries(provider) {
+  const providers = provider ? [provider] : Object.keys(CONSERVATIVE);
+  return providers.flatMap((p) => listedIds(p).map((id) => registryEntry(id)));
+}
+
 // An alias name is owned by its provider whether or not it has a target, and without reading the
 // settings: this is asked of every model string upstream handles.
 export function foreignProviderOf(model) {
