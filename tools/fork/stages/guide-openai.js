@@ -227,14 +227,17 @@ function factsRow(m) {
 }
 
 // What the module is made from, as one hash: the format, the advice model, each model's facts
-// and prompt, and the Claude lineup's ids (the prompt names them).
-export function foreignInputsHash(docs, claude = MODEL_DOCS) {
+// and prompt, and the Claude lineup's ids (the prompt names them). `kept`: the models a run kept
+// from the committed module (a failed page, ask or check); folded in, they make the recorded hash
+// one no later run's inputs can match, so the next update tries them again.
+export function foreignInputsHash(docs, claude = MODEL_DOCS, kept = []) {
   const h = crypto.createHash("sha256").update(`${FACTS_FORMAT}\0${ADVICE_MODEL}\0${claude.map((d) => d.id).join(",")}\0`);
   for (const m of docs.models) {
     h.update(JSON.stringify({ ...factsRow(m), id: m.id, description: m.description, page: m.page })).update("\0")
       .update(m.source === null ? "" : openaiAdvicePrompt(m, { claude, source: m.source })).update("\0");
   }
   for (const f of docs.failed) h.update(`${f.id}\0`);
+  for (const k of kept) h.update(`kept\0${k.id}\0`);
   return h.digest("hex").slice(0, 16);
 }
 
@@ -285,7 +288,7 @@ export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("
     facts[id] = factsRow(m);
     entries.push(entry);
   }
-  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude), cost, kept };
+  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude, kept), cost, kept };
 }
 
 // JSON with every character past ASCII escaped: the module is an added source, which is ASCII.

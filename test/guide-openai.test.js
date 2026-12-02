@@ -181,6 +181,19 @@ test("the module round-trips its inputs; unchanged inputs ask no model", async (
   const other = (await refreshForeignFacts({ file, fetchImpl: docsFetch(["gpt-6.1-sol.md"]), ask, dir: tmp("gfacts-"), listOverride: LIST }));
   expect(other).toMatchObject({ status: "unchanged", kept: [{ id: "gpt-6.1-sol" }] });   // a failed page keeps the committed rows: the same text
 });
+test("an ask that failed is asked again by the next update, not taken as done", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
+  let fail = true, asked = 0;
+  const ask = async (p, o) => { asked++; if (fail && p.includes("gpt: GPT-6.1 Sol")) throw new Error("no answer within 300s"); return fakeAsk()(p, o); };
+  const r1 = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: LIST });
+  expect(r1).toMatchObject({ status: "written", kept: [{ id: "gpt-6.1-sol", why: "advice: no answer within 300s" }] });
+  expect(parseFactsModule(fs.readFileSync(file, "utf8")).FOREIGN_DOCS.find((d) => d.id === "gpt-6.1-sol").advice).toBeNull();
+  fail = false; const before = asked;
+  const r2 = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: LIST });
+  expect(r2).toMatchObject({ status: "written", kept: [] }); expect(asked).toBe(before + 1);   // 6.2 Sol's answer is cached
+  expect(parseFactsModule(fs.readFileSync(file, "utf8")).FOREIGN_DOCS.find((d) => d.id === "gpt-6.1-sol").advice).not.toBeNull();
+  expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: LIST })).status).toBe("unchanged");
+});
 test("the module reads back as written, ASCII only, and 1a's module reads as empty", () => {
   const text = renderFactsModule({ facts: { "gpt-a": { provider: "openai", displayName: "GPT A — café" } }, docs: [{ id: "gpt-a", description: "x; y\nz" }], inputs: "0123456789abcdef" });
   expect(/[^\x00-\x7f]/.test(text)).toBe(false);
