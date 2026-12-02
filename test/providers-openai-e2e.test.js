@@ -161,10 +161,10 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     oa.script({ events: oaStream(oaText("first"), oaCompleted()) });
     const r0 = await runMeowcode({ args: ["-p", "turn one", "--model", "gpt-6.2-sol"], env: ENV, ...home });
     expect(r0.result, r0.stderr).toMatchObject({ is_error: false, result: "first" });
-    const overflow = () => oa.script({ raw: [loadFixture("22-context-overflow").response.stream] });
+    // One overflow only: a re-send of the overflowing request would take the continued turn's reply and end the run
+    // without compacting.
+    oa.script({ raw: [loadFixture("22-context-overflow").response.stream] });
     const summary = () => oa.script({ events: oaStream(oaText(summaryText), oaCompleted()) }, { match: "<summary> block" });
-    overflow();
-    overflow();
     summary();
     summary();
     oa.script({ events: oaStream(oaText("after compaction"), oaCompleted()) });
@@ -174,28 +174,29 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     const key = providerKey(home, r.result.session_id);
     expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(qs.length).fill(key)); // spec §6 (a): the compaction fork inherits
     expect(new Set(qs.map((q) => JSON.stringify(openaiView(q).head))).size).toBe(1); // instructions, tools, effort and model kept
-    // An in-stream error with nothing emitted makes upstream send the request again without streaming (spec §11); the
-    // fold's overflow is then a 400, which compacts. So the overflowing request goes out twice, byte for byte.
-    expect(qs[2].body).toEqual(qs[1].body);
+    // Ruling 63: the in-stream overflow reaches upstream as an error event with the overflow marker, which patch 78
+    // stops, so upstream compacts at once: the overflowing request goes out once, never again without streaming.
+    expect(qs.filter((q) => JSON.stringify(q.body) === JSON.stringify(qs[1].body)).length).toBe(1);
     const summarizing = qs.flatMap((q, i) => (JSON.stringify(q.body.input.at(-1)).includes("<summary> block") ? [i] : []));
     return { qs, summarizing, breaks: appendOnlyBreaks(qs, openaiView) };
   }
 
   test.skipIf(!BIN)("an in-stream context_length_exceeded compacts, and the compaction keys on the session", async () => {
     const { qs, summarizing, breaks } = await compaction("<summary>SUMMARY</summary>");
-    expect(qs.length).toBe(5); // turn one, the overflow, its re-send without streaming, the compaction request, the continued turn
-    expect(summarizing).toEqual([3]);
-    expect(breaks).toEqual([3, 4]); // only the compaction request and the turn after it
+    expect(qs.length).toBe(4); // turn one, the overflow, the compaction request, the continued turn
+    expect(summarizing).toEqual([2]);
+    expect(breaks).toEqual([2, 3]); // only the compaction request and the turn after it
   }, 60000);
 
   test.skipIf(!BIN)("a summary without <summary> tags is asked for once more", async () => {
     // Ruling 60's finding: upstream's reactive compaction (summarizeConversation) asks again when the reply has no
-    // <summary> block (hasSummaryBlock) and no line starting <summary>: a second request with the whole history.
+    // <summary> block (hasSummaryBlock) and no line starting <summary>: a second request with the whole history. Ruling
+    // 62: no guard until Task 12's live smoke shows whether GPT leaves the tags out.
     const { qs, summarizing, breaks } = await compaction("SUMMARY");
-    expect(qs.length).toBe(6);
-    expect(summarizing).toEqual([3, 4]);
-    expect(JSON.stringify(qs[4].body.input.at(-1))).toContain("with the summary inside <summary></summary> tags");
-    expect(breaks).toEqual([3, 4, 5]);
+    expect(qs.length).toBe(5);
+    expect(summarizing).toEqual([2, 3]);
+    expect(JSON.stringify(qs[3].body.input.at(-1))).toContain("with the summary inside <summary></summary> tags");
+    expect(breaks).toEqual([2, 3, 4]);
   }, 60000);
 
   test.skipIf(!BIN)("--model gpt runs gptDefault", async () => {
