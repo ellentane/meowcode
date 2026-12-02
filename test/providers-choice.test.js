@@ -4,7 +4,7 @@
 // main model, /cost shows a registry id as plan-billed, a refused registry subagent model is
 // kept rather than swapped, and the accessFallbackModels flag setting never crosses providers.
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
-import { CLIENT, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
+import { CLIENT, ROWS, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
@@ -76,8 +76,15 @@ suite("model choice answers from the registry", () => {
     expect(foreignValidation("gpt-6.2-sol")).toEqual({ valid: false, error: "GPT models need `/openai login`" });
     seedOpenAI(configDir); expect(foreignValidation("gpt").valid).toBe(true);
     expect(foreignValidation("fake-sol")).toEqual({ valid: true });                               // the fake keeps no list
-    seedOpenAI(configDir, { rows: [] }); _resetRegistry();                                        // signed in, nothing listed yet
-    expect(foreignValidation("gpt")).toEqual({ valid: false, error: "gpt is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
+    // ruling 72 (b): a refused id gets the fetch's words (unlistedRefusal), and the login line first when signed out
+    const NO_LIST = "OpenAI is unavailable right now: the ChatGPT model list hasn't been fetched yet; run /openai models";
+    seedOpenAI(configDir, { rows: [ROWS[1]] }); _resetRegistry();                                // a list without the id
+    expect(foreignValidation("gpt-6.2-sol")).toEqual({ valid: false, error: "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
+    cleanProviders(); seedOpenAI(configDir, { rows: null }); _resetRegistry();                   // signed in, no list fetched yet
+    expect(foreignValidation("gpt-6.2-sol")).toEqual({ valid: false, error: NO_LIST });
+    expect(foreignValidation("gpt")).toEqual({ valid: false, error: NO_LIST });
+    signOut(); expect(foreignValidation("gpt-6.2-sol")).toEqual({ valid: false, error: "GPT models need `/openai login`" });
+    seedOpenAI(configDir, { rows: [] }); _resetRegistry();
     expect(foreignCostLabel("gpt")).toBe("plan-billed, ChatGPT plan");
   });
 

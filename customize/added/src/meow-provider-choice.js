@@ -1,17 +1,19 @@
 // What upstream's model choice says about a registry id (patch 80): /model's validation, the
 // /model picker's rows and /cost's price column. Pure: every answer is read from the registry and
 // the sign-in state on each call, so nothing here outlives a refresh or a sign-out.
-import { listedEntries, notListedText, providerInfo, registryEntry, signedInAtStart, signedInNow } from "./meow-models.js";
+import { listedEntries, providerInfo, registryEntry, signedInAtStart, signedInNow, unlistedRefusal } from "./meow-models.js";
 
 const DOT = " \u00b7 ";
 
 // A registry id (or an alias) can be chosen when its provider is signed in now and the account's
-// list holds it. The fake provider keeps no list: its models are its whole list. Asked only of a
-// model foreignProviderOf owns.
+// list holds it. The fake provider keeps no list: its models are its whole list. A refused id gets
+// the provider fetch's own words (unlistedRefusal): with no list yet, that the list hasn't been
+// fetched; with one, that the id is not on it. Asked only of a model foreignProviderOf owns.
 export function foreignValidation(model) {
   const entry = registryEntry(model); // an alias gives its target, or its placeholder when it has none
   if (!signedInNow(entry.provider)) return { valid: false, error: providerInfo(entry.provider).signedOut };
-  if (!entry.listed && entry.provider !== "fake") return { valid: false, error: notListedText(entry) };
+  const refusal = unlistedRefusal(entry);
+  if (refusal) return { valid: false, error: refusal.message };
   return { valid: true };
 }
 
