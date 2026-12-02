@@ -9,7 +9,7 @@
 // written file is settled on its own, with its own commit. Plan 2 appends a google source.
 // guide-openai.js imports guide.js, so guide.js must never import this module or guide-openai.js.
 import { log } from "../lib/run.js";
-import { refreshGuide, settleGuide, releaseModelsIn, MODULE } from "./guide.js";
+import { refreshGuide, settleGuide, releaseModelsIn, MODULE, BUDGET } from "./guide.js";
 import { refreshForeignFacts, FACTS_MODULE } from "./guide-openai.js";
 import { MODEL_DOCS } from "../../../customize/added/src/meow-subagent-models.js";
 
@@ -28,15 +28,18 @@ export const SOURCES = [
 ];
 
 // Each source's result, in SOURCES order, with its `provider` and `file`. `files` puts a source's
-// module elsewhere (tests); the other options go to every source. Never throws.
-export async function refreshGuides(models, { files = {}, ...opts } = {}) {
+// module elsewhere (tests); the other options go to every source. `budget` is the whole step's,
+// shared: each source gets what the ones before it left, so an update holding the run lock is held
+// up by the docs and the model for `budget` at most, not once per source. Never throws.
+export async function refreshGuides(models, { files = {}, budget = BUDGET, ...opts } = {}) {
+  const deadline = Date.now() + budget;
   const results = [];
   // the committed lineup as this process imported it; a fresher one when the anthropic source wrote it
   let claude = MODEL_DOCS;
   for (const s of SOURCES) {
     const file = files[s.provider] ?? s.file;
     let r;
-    try { r = await s.refresh({ ...opts, models, file, claude }); }
+    try { r = await s.refresh({ ...opts, models, file, claude, budget: Math.max(0, deadline - Date.now()) }); }
     catch (e) { r = { status: "failed", why: e.message, cost: 0 }; }
     r = { ...r, provider: s.provider, file };
     if (s.provider === "anthropic" && r.status === "written" && r.entries) claude = r.entries;

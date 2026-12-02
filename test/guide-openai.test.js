@@ -1,7 +1,7 @@
 // guide-openai: the OpenAI side of the subagent guide. The pages are recorded in
 // test/fixtures/guide-docs/openai (never the network).
 import "./support/provider-env.js";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -250,6 +250,17 @@ test("each source's refresh returns its file, as the DocsSource contract says", 
     const r = await s.refresh({ models: [HAIKU], file, fetchImpl: bothFetch(), ask: fakeAsk(), dir, listOverride: LIST });
     expect(r).toMatchObject({ status: "written", file });
   }
+});
+test("the sources share one time budget: the second gets what the first left", async () => {
+  const dir = tmp("gfacts-"), start = Date.now(); let offset = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => start + offset);
+  // the Claude model step takes 30 s of a 50 s budget, leaving the GPT source less than one ask needs
+  const ask = async (p, o) => { if (!p.includes("gpt: ")) offset += 30_000; return fakeAsk()(p, o); };
+  try {
+    const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask, dir, budget: 50_000, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js") }, listOverride: LIST });
+    expect(rs[0].status).toBe("written");
+    expect(rs[1].kept.map((k) => k.why)).toEqual(["advice: the guide step ran out of time", "advice: the guide step ran out of time"]);
+  } finally { clock.mockRestore(); }
 });
 test("a failed build puts every written file back", async () => {
   const repo = gitRepo(["m.js", "f.js"]);
