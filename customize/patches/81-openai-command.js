@@ -52,6 +52,8 @@ export default {
     const fn = await functionContaining(tree, NEEDLE);
     const text = tree.read(fn.file);
     if (!text.includes(DEF(fn.file))) throw new AnchorMissing("openaiCommand definition missing (or importing the command from the wrong path)");
+    const defs = text.split("var openaiCommand = {").length - 1;
+    if (defs !== 1) throw new AnchorMissing(`openaiCommand is defined ${defs} times, not once`);
     const { l, s, inList, inSet } = locate(text, fn);
     if (!inList || !text.startsWith("openaiCommand, ", l + inList[0].length)) throw new AnchorMissing("openaiCommand not in the command list after /cat");
     if (!inSet || !text.startsWith("openaiCommand, ", s + inSet[0].length)) throw new AnchorMissing("openaiCommand not in the interactive commands set after /cat");

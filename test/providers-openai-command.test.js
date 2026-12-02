@@ -68,8 +68,12 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     const { AnchorMissing } = await import("../tools/fork/lib/patch.js");
     const text = fs.readFileSync(path.join(SRC, ENGINE), "utf8");
     const trees = [treeFrom(SRC, { [ENGINE]: unpatchOpenai(text) }), treeFrom(SRC, { [ENGINE]: text.replace("catCommand, openaiCommand, ", "openaiCommand, catCommand, ") })];
+    // a second definition (a patch applied twice some other way) is refused too
+    const block = /^var openaiCommand = \{\n(?:  [^\n]*\n)*\};\n/m.exec(text)[0];
+    trees.push(treeFrom(SRC, { [ENGINE]: text.replace(block, block + block) }));
     try {
       for (const tree of trees) await expect(patch.assert(tree)).rejects.toBeInstanceOf(AnchorMissing);
+      await expect(patch.assert(trees.at(-1))).rejects.toThrow(/defined 2 times/);
     } finally { removeTrees(trees); }
   }, 120000);
 
