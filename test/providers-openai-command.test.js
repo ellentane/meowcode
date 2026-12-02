@@ -129,17 +129,22 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     expect(auth.activeRecord(auth.readStore()).refresh_token).toBe("rt-1");
   });
 
-  test("call: login returns the panel, and the notice is for the first sign-in only", async () => {
+  test("call: login returns the panel with --new and the first-sign-in notice as props", async () => {
     const said = [];
-    expect(await cmd.call((v) => said.push(v), {}, "login")).not.toBeNull();   // a panel (nothing starts until it mounts)
-    expect(await cmd.call((v) => said.push(v), {}, "login --new")).not.toBeNull();
-    expect(said).toEqual([]);
+    const panel = async (args) => { const el = await cmd.call((v) => said.push(v), {}, args); return el?.props ?? null; };
+    // an empty store: the first sign-in, so the notice comes first
+    expect(await panel("login")).toMatchObject({ fresh: false, notice: true, onDone: expect.any(Function) });
+    expect(await panel("login --new")).toMatchObject({ fresh: true, notice: true });
+    // a seeded store: a later sign-in starts at once
+    seedOpenAI(configDir);
+    expect(await panel("login")).toMatchObject({ fresh: false, notice: false });
+    expect(await panel("login --new")).toMatchObject({ fresh: true, notice: false });
+    // signed out, the registration kept: still not the first sign-in
+    cleanProviders(); seedOpenAI(configDir, { signedIn: false });
+    expect(await panel("login")).toMatchObject({ fresh: false, notice: false });
+    expect(said).toEqual([]);   // nothing starts until the panel mounts
     expect(cmd.isFirstSignIn(null)).toBe(true);
     expect(cmd.isFirstSignIn({ accounts: {} })).toBe(true);
-    seedOpenAI(configDir);
-    expect(cmd.isFirstSignIn(auth.readStore())).toBe(false);
-    cleanProviders(); seedOpenAI(configDir, { signedIn: false });
-    expect(cmd.isFirstSignIn(auth.readStore())).toBe(false);   // signed out, but not the first sign-in
   });
 
   test("models: asks for a token (refreshing a due one), lists, writes the cache and reloads the registry", async () => {
