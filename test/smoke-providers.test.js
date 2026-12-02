@@ -44,25 +44,29 @@ test("the relay maps paths, drops hop headers both ways and records", async () =
   const seen = [];
   const upstream = http.createServer((req, res) => { seen.push({ url: req.url, headers: req.headers }); res.writeHead(200, { "content-encoding": "identity", "x-kept": "1" }); res.end(loadFixture("1-first-inference").response.stream); });
   await new Promise((ok) => upstream.listen(0, "127.0.0.1", ok));
-  const relay = await startRelay({ upstream: `http://127.0.0.1:${upstream.address().port}/v1` });
-  const res = await fetch(`${relay.url}/v1/responses`, { method: "POST", headers: { "session-id": "s1", "content-type": "application/json", connection: "keep-alive" }, body: JSON.stringify({ model: "m", reasoning: { effort: "low" }, prompt_cache_key: "s1" }) });
-  expect(await res.text()).toBe(loadFixture("1-first-inference").response.stream);
-  expect(res.headers.get("content-encoding")).toBeNull(); expect(res.headers.get("x-kept")).toBe("1");
-  expect(seen[0].url).toBe("/v1/responses"); expect(seen[0].headers.host).toBe(`127.0.0.1:${upstream.address().port}`); expect(seen[0].headers["session-id"]).toBe("s1");
-  // cacheKey, summarizes and summaryTagged extend the brief's record (the compaction check and the key check read them)
-  expect(relay.records).toEqual([{ sessionId: "s1", cacheKey: "s1", model: "m", effort: "low", inputTokens: 33, cachedTokens: 0, cacheWriteTokens: 0, status: 200, summarizes: false, summaryTagged: null }]);
-  relay.close(); upstream.close();
+  let relay;
+  try {
+    relay = await startRelay({ upstream: `http://127.0.0.1:${upstream.address().port}/v1` });
+    const res = await fetch(`${relay.url}/v1/responses`, { method: "POST", headers: { "session-id": "s1", "content-type": "application/json", connection: "keep-alive" }, body: JSON.stringify({ model: "m", reasoning: { effort: "low" }, prompt_cache_key: "s1" }) });
+    expect(await res.text()).toBe(loadFixture("1-first-inference").response.stream);
+    expect(res.headers.get("content-encoding")).toBeNull(); expect(res.headers.get("x-kept")).toBe("1");
+    expect(seen[0].url).toBe("/v1/responses"); expect(seen[0].headers.host).toBe(`127.0.0.1:${upstream.address().port}`); expect(seen[0].headers["session-id"]).toBe("s1");
+    // cacheKey, summarizes and summaryTagged extend the brief's record (the compaction check and the key check read them)
+    expect(relay.records).toEqual([{ sessionId: "s1", cacheKey: "s1", model: "m", effort: "low", inputTokens: 33, cachedTokens: 0, cacheWriteTokens: 0, status: 200, summarizes: false, summaryTagged: null }]);
+  } finally { relay?.close(); upstream.close(); }
 });
 
 test("the relay stops at its cap and forwards nothing more", async () => {
   let hits = 0;
   const upstream = http.createServer((req, res) => { hits++; res.end(oaStream(oaText("x"), oaCompleted({ input: 10, cached: 0 }))); });
   await new Promise((ok) => upstream.listen(0, "127.0.0.1", ok));
-  const relay = await startRelay({ upstream: `http://127.0.0.1:${upstream.address().port}/v1`, caps: { requests: 2, inputTokens: 1e9 } });
-  const post = () => fetch(`${relay.url}/v1/responses`, { method: "POST", headers: { "session-id": "s" }, body: "{}" });
-  for (const want of [200, 200, 429, 429]) expect((await post()).status).toBe(want);
-  expect(hits).toBe(2); expect(relay.capped).toBe(true);
-  relay.close(); upstream.close();
+  let relay;
+  try {
+    relay = await startRelay({ upstream: `http://127.0.0.1:${upstream.address().port}/v1`, caps: { requests: 2, inputTokens: 1e9 } });
+    const post = () => fetch(`${relay.url}/v1/responses`, { method: "POST", headers: { "session-id": "s" }, body: "{}" });
+    for (const want of [200, 200, 429, 429]) { const res = await post(); expect(res.status).toBe(want); await res.text(); }
+    expect(hits).toBe(2); expect(relay.capped).toBe(true);
+  } finally { relay?.close(); upstream.close(); }
 });
 
 describe("the relay's other duties", () => {
@@ -95,7 +99,8 @@ describe("the relay's other duties", () => {
     const relay = await serve((req, res) => { res.writeHead(400, { "content-type": "application/json", "x-secret-header": "HEADERSECRET" }); res.end(JSON.stringify({ error: { message: "bad thing", code: "x" }, echo: "BODYSECRET" })); });
     const lines = [], real = console.error;
     console.error = (...a) => lines.push(a.join(" "));
-    try { expect((await post(relay, { model: "m" })).status).toBe(400); } finally { console.error = real; }
+    // read to the end: the relay prints and records after the last chunk, which fetch's status does not wait for
+    try { const res = await post(relay, { model: "m" }); expect(res.status).toBe(400); await res.text(); } finally { console.error = real; }
     expect(lines).toEqual(["relay: OpenAI answered 400: bad thing"]);
     expect(relay.records[0]).toMatchObject({ status: 400, inputTokens: 0 });
   });
@@ -103,7 +108,7 @@ describe("the relay's other duties", () => {
   test("the input-token cap also stops the relay", async () => {
     let hits = 0;
     const relay = await serve((req, res) => { hits++; res.end(oaStream(oaText("x"), oaCompleted({ input: 600 }))); }, { requests: 99, inputTokens: 1000 });
-    for (const want of [200, 200, 429]) expect((await post(relay, {})).status).toBe(want);
+    for (const want of [200, 200, 429]) { const res = await post(relay, {}); expect(res.status).toBe(want); await res.text(); }
     expect(hits).toBe(2); expect(relay.capped).toBe(true);
     expect(SMOKE_CAPS).toEqual({ requests: 40, inputTokens: 600000 });
   });
@@ -115,6 +120,29 @@ describe("the relay's other duties", () => {
     expect(relay.records).toEqual([]);
   });
 
+  test("hop-by-hop request headers and a reply's content-length are dropped", async () => {
+    let seen;
+    const stream = oaStream(oaText("x"), oaCompleted({ input: 7 }));
+    const gz = zlib.gzipSync(stream);
+    const relay = await serve((req, res) => {
+      seen = req.headers;
+      req.resume(); req.on("end", () => { res.writeHead(200, { "content-encoding": "gzip", "content-length": gz.length, "proxy-authenticate": "Basic", "x-kept": "1" }); res.end(gz); });
+    });
+    const body = '{"model":"m","note":"\u00e9"}';
+    const reply = await new Promise((ok, fail) => {
+      const req = http.request(`${relay.url}/v1/responses`, { method: "POST", headers: { "session-id": "s", "keep-alive": "timeout=5", "proxy-authorization": "Basic x", te: "trailers", "content-length": Buffer.byteLength(body) } }, (res) => {
+        let text = ""; res.setEncoding("utf8"); res.on("data", (c) => { text += c; }); res.on("end", () => ok({ headers: res.headers, text }));
+      });
+      req.on("error", fail); req.end(body);
+    });
+    for (const name of ["keep-alive", "proxy-authorization", "te"]) expect(seen[name]).toBeUndefined();
+    expect(seen["content-length"]).toBe(String(Buffer.byteLength(body)));
+    expect(seen["session-id"]).toBe("s");
+    expect(reply.text).toBe(stream);
+    expect(reply.headers["content-length"]).toBeUndefined(); expect(reply.headers["content-encoding"]).toBeUndefined();
+    expect(reply.headers["proxy-authenticate"]).toBeUndefined(); expect(reply.headers["x-kept"]).toBe("1");
+  });
+
   test("a compaction request and its reply are told apart from the rest", async () => {
     const summary = "<analysis>a</analysis><summary>s</summary>";
     const relay = await serve((req, res) => {
@@ -123,8 +151,8 @@ describe("the relay's other duties", () => {
         res.end(oaStream(oaText(asked ? summary : "plain"), oaCompleted({ input: 5 })));
       });
     });
-    await post(relay, { input: "hello" });
-    await post(relay, { input: "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools." });
+    await (await post(relay, { input: "hello" })).text();
+    await (await post(relay, { input: "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools." })).text();
     expect(relay.records.map((r) => [r.summarizes, r.summaryTagged])).toEqual([[false, null], [true, true]]);
   });
 });
@@ -157,6 +185,13 @@ describe("compaction", () => {
   });
 });
 
+// CRC-32 (the PNG one), written out here so the check does not lean on the code it checks
+const crc32 = (buf) => {
+  let c = 0xffffffff;
+  for (const b of buf) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; }
+  return (c ^ 0xffffffff) >>> 0;
+};
+
 test("solidPng is a valid 32x32 red PNG", () => {
   const png = solidPng(32, [255, 0, 0]);
   expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -164,10 +199,11 @@ test("solidPng is a valid 32x32 red PNG", () => {
   for (let at = 8; at < png.length;) {
     const len = png.readUInt32BE(at), type = png.toString("latin1", at + 4, at + 8);
     const data = png.subarray(at + 8, at + 8 + len);
-    expect(png.readUInt32BE(at + 8 + len)).toBe(zlib.crc32 ? zlib.crc32(png.subarray(at + 4, at + 8 + len)) : png.readUInt32BE(at + 8 + len));
+    expect(png.readUInt32BE(at + 8 + len)).toBe(crc32(png.subarray(at + 4, at + 8 + len)));
     chunks.push([type, data]); at += 12 + len;
   }
   expect(chunks.map(([t]) => t)).toEqual(["IHDR", "IDAT", "IEND"]);
+  expect(png.readUInt32BE(png.length - 4)).toBe(0xae426082); // every PNG's IEND chunk ends with this CRC
   expect([chunks[0][1].readUInt32BE(0), chunks[0][1].readUInt32BE(4), chunks[0][1][8], chunks[0][1][9]]).toEqual([32, 32, 8, 2]);
   const raw = zlib.inflateSync(chunks[1][1]);
   expect(raw.length).toBe(32 * (1 + 96));
@@ -203,11 +239,11 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 const prompt = args[args.indexOf("-p") + 1];
 const resume = args.includes("--resume") ? args[args.indexOf("--resume") + 1] : null;
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ who: "meowcode", args, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null, nested: process.env.CLAUDECODE ?? null }) + "\\n");
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ who: "meowcode", args, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null, nested: process.env.CLAUDECODE ?? null, siwc: process.env.MEOW_SIWC_TOKEN ?? null }) + "\\n");
 const session = resume ?? crypto.randomUUID();
 const send = async (n, text) => {
   for (let i = 0; i < n; i++) {
-    const res = await fetch(process.env.MEOWCODE_OPENAI_API_BASE + "/responses", { method: "POST", headers: { "session-id": process.env.FAKE_BAD_KEY ? "other" : session }, body: JSON.stringify({ model: args[args.indexOf("--model") + 1], prompt_cache_key: session, reasoning: { effort: "medium" }, input: text }) });
+    const res = await fetch(process.env.MEOWCODE_OPENAI_API_BASE + "/responses", { method: "POST", headers: process.env.FAKE_UNDERSCORE ? { session_id: session } : { "session-id": process.env.FAKE_BAD_KEY ? "other" : session }, body: JSON.stringify({ model: args[args.indexOf("--model") + 1], prompt_cache_key: session, reasoning: { effort: "medium" }, input: text }) });
     await res.text();
   }
 };
@@ -217,7 +253,7 @@ if (prompt === "/compact") { await send(1, "CRITICAL: Respond with TEXT ONLY. su
 else if (prompt.includes("red.png")) { await send(2, "image"); result = "It is red."; }
 else if (prompt.startsWith("Read a.txt")) { await send(4, "parity"); result = ["a", "b", "c"].map((f) => read(f + ".txt")).join(" "); }
 else { await send(2, "note"); result = read("note.txt"); }
-console.log(JSON.stringify({ type: "result", is_error: false, result, session_id: session }));
+console.log(process.env.FAKE_NO_JSON ? "not json" : JSON.stringify({ type: "result", is_error: false, result, session_id: session }));
 `;
   const FAKE_CODEX = `#!/usr/bin/env bun
 import fs from "node:fs";
