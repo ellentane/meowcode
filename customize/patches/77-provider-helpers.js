@@ -14,7 +14,7 @@
 //                       while the classifier judges a call a registry model made (a subagent's)
 //   classifier-setting  CLAUDE_CODE_AUTO_MODE_MODEL (and the server-configured classifier model)
 //                       ignore a registry id
-// The call's own model (meow-acting-model.js; controller ruling 23): the switch is
+// The call's own model (meow-acting-model.js; controller rulings 23 and 24): the switch is
 // session-wide and the classifier's model choice sees no call, so the permission check names the
 // call's model to the classifier and the classifier judges inside a scope that holds it:
 //   acting-gate         the permission check adds the model of the loop that made the call
@@ -22,6 +22,13 @@
 //   acting-scope        the classifier runs a call a registry model made inside that scope; the
 //                       classifier and local-check lines read it (judgesForeignCall), so the call
 //                       is judged on foreignClassifierModel by the local classifier
+//   delegated-check     a delegated session's classifier picks from its allowed check models: a
+//                       registry id is never one, so a registry default is passed over
+//   delegated-default   where any model may check as long as it is the session default (a
+//   delegated-any       self-hosted delegated session), that default goes through the
+//                       foreignClassifierModel rule (classifierDefault) and the swapped default is
+//                       the model that may check; elsewhere the default stays as it is, since it
+//                       also tells upstream whether to take the check models' 1M variants
 //   small-fast-model    ANTHROPIC_SMALL_FAST_MODEL ignores a registry id
 //   forks               prompt_suggestion, resume_cache_warm, auto_dream and away_summary return
 //                       nothing, before their first request (foreignForkOff in meow-models.js)
@@ -47,6 +54,8 @@ const LOCAL_SWITCH_NEEDLE = 'others: ["direct", "all", "direct_and_handoffs", "a
 const MAIN_MODEL_NEEDLE = "\nfunction getMainLoopModel() {\n";
 // the permission check's local classifier call names its site
 const GATE_NEEDLE = 'localClassifierSite: "gate",';
+// a delegated session's classifier model: the first allowed check model not cooling down
+const DELEGATED_NEEDLE = ">= MODEL_NOT_SERVED_COOLDOWN_MS";
 const ACTING = "meow-acting-model.js";
 const ACTING_KEY = "meowActingModel"; // ACTING_KEY in meow-acting-model.js
 
@@ -60,6 +69,9 @@ const IMPORTS = {
   "local-check": [["readsForeignModel", "meow-models.js"], ["judgesForeignCall", ACTING]],
   "acting-gate": [["actingModelOf", ACTING]],
   "acting-scope": [["needsJudgingScope", ACTING], ["judgeInScope", ACTING]],
+  "delegated-default": [["classifierDefault", ACTING]],
+  "delegated-check": [["foreignProviderOf", "meow-models.js"]],
+  "delegated-any": [["swapsClassifierDefault", ACTING], ["classifierDefault", ACTING]],
   "classifier-setting": [["foreignProviderOf", "meow-models.js"]],
   "small-fast-model": [["foreignProviderOf", "meow-models.js"]],
   forks: [["foreignForkOff", "meow-models.js"]],
@@ -370,6 +382,71 @@ async function localCheckShape(tree) {
   return { ...shape, extraImports: [`import { getMainLoopModel } from "${specifier(fn.file, getter)}";`] };
 }
 
+// A top-level function declaration of `file` by name.
+async function declarationNamed(tree, file, name, what) {
+  const ast = await parseModule(tree, file);
+  const decls = ast.program.body.filter((n) => n.type === "FunctionDeclaration" && id(n.id, name));
+  if (decls.length !== 1) throw new AnchorMissing(`${file}: ${decls.length} top-level declarations of ${name} (${what}), not one`);
+  return { file, node: decls[0], text: tree.read(file), name, where: `${file}: ${name} (${what})` };
+}
+
+// Whether `statement` is the line this patch inserted under `key` (the marker trails it).
+const marked = (text, statement, key) => text.slice(statement.end, text.indexOf("\n", statement.end)) === ` ${mark(key)}`;
+
+// `return <callee>(<args>);` as a function's only statement: the call, or null.
+const onlyReturn = (node) => (node.body.body.length === 1 && node.body.body[0].type === "ReturnStatement" && node.body.body[0].argument?.type === "CallExpression" ? node.body.body[0].argument : null);
+const callOf = (n, args) => n?.type === "CallExpression" && n.callee.type === "Identifier" && n.arguments.length === args;
+
+// A delegated session's classifier model and the check behind it, each name read from the one
+// before: `function <pick>() { let <dm> = getDefaultModel(); ... return [..., <dm>, ...].find(c =>
+// ... && <sel>(c)); }`, `function <sel>(<m>) { return <isCheck>(<m>) && isModelSelectable(<m>); }`,
+// `function <isCheck>(<m>) { return <named>(<norm>(<m>)); }` and `function <named>(<n>) { if
+// (<any>() && <strip>(<n>) === <strip>(<norm>(getDefaultModel()))) return true; ... }`.
+async function delegatedShapes(tree) {
+  const pick = await declarationOf(tree, DELEGATED_NEEDLE);
+  const dmDecl = statementOf(pick, (n) => {
+    const d = letOf(n);
+    return !!d && callOf(d.init, 0) && id(d.init.callee, "getDefaultModel");
+  }, "let <dm> = getDefaultModel();");
+  const dm = dmDecl.declarations[0].id.name;
+  const last = pick.node.body.body.at(-1);
+  const find = last?.type === "ReturnStatement" ? last.argument : null;
+  const arrow = find?.type === "CallExpression" && find.callee.type === "MemberExpression" && id(find.callee.property, "find") && find.callee.object.type === "ArrayExpression" ? find.arguments[0] : null;
+  const c = arrow?.type === "ArrowFunctionExpression" && arrow.params.length === 1 ? plainParam(arrow.params[0]) : null;
+  const test = arrow?.body.type === "LogicalExpression" && arrow.body.operator === "&&" ? arrow.body.right : null;
+  if (!c || !callOf(test, 1) || !id(test.arguments[0], c) || !find.callee.object.elements.some((e) => id(e, dm)))
+    throw new AnchorMissing(`${pick.where} no longer ends with \`return [..., ${dm}, ...].find(<c> => ... && <sel>(<c>));\``);
+  const sel = await declarationNamed(tree, pick.file, test.callee.name, "whether a model may check a delegated session's actions");
+  const m = plainParam(sel.node.params[0]);
+  const selBody = sel.node.body.body.filter((s) => !marked(sel.text, s, "delegated-check"));
+  const both = selBody.length === 1 && selBody[0].type === "ReturnStatement" ? selBody[0].argument : null;
+  if (!m || sel.node.params.length !== 1 || both?.type !== "LogicalExpression" || both.operator !== "&&" || !callOf(both.left, 1) || !id(both.left.arguments[0], m) || !callOf(both.right, 1) || !id(both.right.callee, "isModelSelectable") || !id(both.right.arguments[0], m))
+    throw new AnchorMissing(`${sel.where} no longer reads \`return <isCheck>(<m>) && isModelSelectable(<m>);\``);
+  const isCheck = await declarationNamed(tree, pick.file, both.left.callee.name, "whether a model is an allowed check model");
+  const outer = onlyReturn(isCheck.node);
+  const im = plainParam(isCheck.node.params[0]);
+  if (!im || !callOf(outer, 1) || !callOf(outer.arguments[0], 1) || !id(outer.arguments[0].arguments[0], im))
+    throw new AnchorMissing(`${isCheck.where} no longer reads \`return <named>(<norm>(<m>));\``);
+  const norm = outer.arguments[0].callee.name;
+  const named = await declarationNamed(tree, pick.file, outer.callee.name, "whether a normalized model name is an allowed check model");
+  const n = plainParam(named.node.params[0]);
+  // upstream's own first statement (the line goes in before it)
+  const [anyIf] = named.node.body.body.filter((s) => !marked(named.text, s, "delegated-any"));
+  const t = anyIf?.type === "IfStatement" ? anyIf.test : null;
+  const eq = t?.type === "LogicalExpression" && t.operator === "&&" ? t.right : null;
+  const strip = callOf(eq?.left, 1) ? eq.left.callee.name : null;
+  const ok = !!n && callOf(t?.left, 0) && eq?.type === "BinaryExpression" && eq.operator === "===" && !!strip && id(eq.left.arguments[0], n)
+    && callOf(eq.right, 1) && id(eq.right.callee, strip) && callOf(eq.right.arguments[0], 1) && id(eq.right.arguments[0].callee, norm)
+    && callOf(eq.right.arguments[0].arguments[0], 0) && id(eq.right.arguments[0].arguments[0].callee, "getDefaultModel");
+  if (!ok) throw new AnchorMissing(`${named.where} no longer starts with \`if (<any>() && <strip>(<n>) === <strip>(${norm}(getDefaultModel())))\``);
+  const any = t.left.callee.name;
+  return [
+    after("delegated-default", pick, dmDecl, `if (${any}()) ${dm} = classifierDefault(${dm});`),
+    first("delegated-check", sel, `if (foreignProviderOf(${m})) return false;`),
+    first("delegated-any", named, `if (${any}() && swapsClassifierDefault(getDefaultModel()) && ${strip}(${n}) === ${strip}(${norm}(classifierDefault(getDefaultModel())))) return true;`),
+  ];
+}
+
 async function shapes(tree) {
   // grouped by file (patch.js keeps only the last few parses)
   const role = await roleShape(tree);
@@ -377,7 +454,7 @@ async function shapes(tree) {
   const gate = gateShape(check);
   return [
     webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(check, role.refiner), gate, await scopeShape(tree, gate),
-    await smallFastShape(tree), await localCheckShape(tree),
+    await smallFastShape(tree), await localCheckShape(tree), ...(await delegatedShapes(tree)),
   ];
 }
 

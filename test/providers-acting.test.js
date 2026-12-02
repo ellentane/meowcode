@@ -1,9 +1,10 @@
 // The model of the call the auto-mode classifier judges (meow-acting-model.js and patch 77's
-// acting-gate, acting-scope, local-check and classifier lines; controller ruling 23). A call a
-// registry model made, a subagent's under a first-party main loop included, is judged by the
-// local classifier on foreignClassifierModel even when upstream's session-wide switch has the
-// local classifier off. A first-party call is judged as before. Run against a built tree:
-// MEOWCODE_SRC=<tree>. Skipped only where there is no tree.
+// acting-gate, acting-scope, local-check, classifier and delegated-* lines; controller rulings
+// 23 and 24). A call a registry model made, a subagent's under a first-party main loop included,
+// is judged by the local classifier on foreignClassifierModel even when upstream's session-wide
+// switch has the local classifier off; a delegated session never picks a registry id to check
+// with, and its session default goes through the same rule. A first-party call is judged as
+// before. Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree.
 import "./support/provider-env.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -27,6 +28,8 @@ const FOREIGN = "fake-sol";
 const HAIKU = /^claude-haiku-/;
 // upstream's switch that turns its own local classifier off in favour of the API-side one
 const LOCAL_SWITCH_NEEDLE = 'others: ["direct", "all", "direct_and_handoffs", "all_and_handoffs"]';
+// a delegated session's classifier model
+const DELEGATED_NEEDLE = ">= MODEL_NOT_SERVED_COOLDOWN_MS";
 
 // A first-party session with telemetry off, as in the binary tests: upstream's switch is on (its
 // local classifier off) there, so an answer a line changed shows.
@@ -123,6 +126,19 @@ suite("the acting model (meow-acting-model.js)", () => {
     });
     expect(judgedModel()).toBeUndefined();
   });
+
+  test("the classifier's default: swapped for a registry default or a registry call, kept otherwise", async () => {
+    const { classifierDefault, swapsClassifierDefault, judgeInScope, ACTING_KEY } = acting;
+    expect(swapsClassifierDefault(MAIN)).toBe(false);
+    expect(classifierDefault(MAIN)).toBe(MAIN);
+    expect(swapsClassifierDefault(FOREIGN)).toBe(true);
+    expect(classifierDefault(FOREIGN)).toMatch(HAIKU);
+    await judgeInScope({ [ACTING_KEY]: FOREIGN }, async () => {
+      expect(swapsClassifierDefault(MAIN)).toBe(true);
+      expect(classifierDefault(MAIN)).toMatch(HAIKU);
+    });
+    await judgeInScope({ [ACTING_KEY]: MAIN }, async () => expect(classifierDefault(MAIN)).toBe(MAIN));
+  });
 });
 
 suite("the auto-mode classifier judges a registry model's call (patch 77)", () => {
@@ -193,14 +209,59 @@ suite("the auto-mode classifier judges a registry model's call (patch 77)", () =
   }, 60000);
 });
 
-suite("patch 77's acting lines: names from the shape", () => {
+suite("a delegated session never checks on a registry model (patch 77)", () => {
+  // upstream's delegated check-model pick, linked from its own module; `any` stands in for the
+  // self-hosted "any check model" switch (its name read from the delegated-any line)
+  async function pick({ defaultModel, any, overrides = {}, inert = false }) {
+    const anyName = /^if \(([\w$]+)\(\) && /.exec(insertedLine(read(ROLE_FILE), "delegated-any"))[1];
+    const off = inert ? { classifierDefault: (m) => m, swapsClassifierDefault: () => false, foreignProviderOf: () => null } : {};
+    return linked(DELEGATED_NEEDLE, {
+      getDefaultModel: () => defaultModel, getAutoModeConfig: () => ({}), getVouchedAdminTier: () => ({ modelOverrides: overrides }),
+      isModelSelectable: () => true, getConfiguredProvider: () => "firstParty", [anyName]: () => any, ...off,
+    });
+  }
+
+  test("any check model allowed, a registry default: the classifier runs on foreignClassifierModel, never the registry model", async () => {
+    // upstream picks the registry default itself
+    expect((await pick({ defaultModel: FOREIGN, any: true, inert: true }))()).toBe(FOREIGN);
+    const chosen = (await pick({ defaultModel: FOREIGN, any: true }))();
+    expect(chosen).toMatch(HAIKU);
+    // and the classifier's model getter returns that pick in a delegated session
+    const model = (await engineLink({ LK: () => true, Qfe: await pick({ defaultModel: FOREIGN, any: true }), ...CLASSIFIER_STANDS })).get("getAutoModeClassifierModel");
+    expect(model().value).toBe(chosen);
+  }, 60000);
+
+  test("the allowed check models only: a registry default is never picked, as upstream", async () => {
+    const upstream = (await pick({ defaultModel: FOREIGN, any: false, inert: true }))();
+    expect(upstream).not.toBe(FOREIGN);
+    expect((await pick({ defaultModel: FOREIGN, any: false }))()).toBe(upstream);
+  }, 60000);
+
+  test("a registry id an admin override names is never an allowed check model", async () => {
+    const overrides = { "claude-opus-5": FOREIGN };
+    expect((await pick({ defaultModel: "claude-sonnet-5", any: false, overrides, inert: true }))()).toBe(FOREIGN);
+    expect((await pick({ defaultModel: "claude-sonnet-5", any: false, overrides }))()).not.toBe(FOREIGN);
+  }, 60000);
+
+  test("a registry subagent in a delegated session with a first-party default: its call is checked on foreignClassifierModel", async () => {
+    const { judgeInScope, ACTING_KEY } = acting;
+    const any = await pick({ defaultModel: MAIN, any: true });
+    expect(any()).toBe(MAIN);
+    expect(await judgeInScope({ [ACTING_KEY]: FOREIGN }, async () => any())).toMatch(HAIKU);
+    expect(await judgeInScope({ [ACTING_KEY]: MAIN }, async () => any())).toBe(MAIN);
+    // first-party default, no registry call: unchanged
+    for (const allowed of [true, false]) expect((await pick({ defaultModel: MAIN, any: allowed }))()).toBe((await pick({ defaultModel: MAIN, any: allowed, inert: true }))());
+  }, 60000);
+});
+
+suite("patch 77's acting and delegated lines: names from the shape", () => {
   const FILES = [ENGINE, ROLE_FILE, CPC, "agent/tasks/task-registry.js", "app/meowcode.js"];
 
   test("each line names what its shape reads, whatever upstream calls it", async () => {
     const tree = treeFrom(SRC, FILES);
     unpatch(tree, FILES, "provider-helpers");
-    const engine = tree.read(ENGINE);
-    const built = read(ENGINE);
+    const engine = tree.read(ENGINE), role = tree.read(ROLE_FILE);
+    const built = read(ENGINE), builtRole = read(ROLE_FILE);
     // the gate's context, the classifier's options parameter
     const ctx = /actingModelOf\(([\w$]+)\)/.exec(insertedLine(built, "acting-gate"))[1];
     const judge = /=> ([\w$]+)\(/.exec(insertedLine(built, "acting-scope"))[1];
@@ -211,11 +272,27 @@ suite("patch 77's acting lines: names from the shape", () => {
     const agentAt = engine.indexOf(gateAgent, gateAt);
     let e = engine.slice(0, agentAt) + "agentId: zCtx.agentId," + engine.slice(agentAt + gateAgent.length);
     e = e.replace(decl[0], `\nasync function ${judge}(${decl[1]}, zOpts) {\n`);
-    const renamed = treeFrom(SRC, { ...Object.fromEntries(FILES.map((f) => [f, tree.read(f)])), [ENGINE]: e });
+    // the delegated pick's default, its check and its any-model switch
+    const any = /^if \(([\w$]+)\(\) && /.exec(insertedLine(builtRole, "delegated-any"))[1];
+    const dm = /^if \([\w$]+\(\)\) ([\w$]+) = classifierDefault/.exec(insertedLine(builtRole, "delegated-default"))[1];
+    const m = /^if \(foreignProviderOf\(([\w$]+)\)\)/.exec(insertedLine(builtRole, "delegated-check"))[1];
+    const pickAt = role.indexOf(`let ${dm} = getDefaultModel();`, role.lastIndexOf("\nfunction ", role.indexOf(DELEGATED_NEEDLE)));
+    let r = role.slice(0, pickAt) + role.slice(pickAt).replace(`let ${dm} = getDefaultModel();`, "let zDm = getDefaultModel();").replace(`, ${dm}, `, ", zDm, ");
+    // within the function each holds (by its name in the built file)
+    const within = (text, start, from, to) => text.slice(0, start) + text.slice(start).replace(from, to);
+    const selAt = r.lastIndexOf("\nfunction ", r.indexOf(`&& isModelSelectable(${m});`));
+    r = within(r, selAt, `(${m}) {\n  return `, "(zM) {\n  return ").replace(`(${m}) && isModelSelectable(${m});`, "(zM) && isModelSelectable(zM);");
+    const anyLine = builtRole.indexOf(insertedLine(builtRole, "delegated-any"));
+    const named = /^\nfunction ([\w$]+)\(/.exec(builtRole.slice(builtRole.lastIndexOf("\nfunction ", anyLine)))[1];
+    r = within(r, r.indexOf(`\nfunction ${named}(`), `if (${any}() && `, "if (zAny() && ");
+    const renamed = treeFrom(SRC, { ...Object.fromEntries(FILES.map((f) => [f, tree.read(f)])), [ENGINE]: e, [ROLE_FILE]: r });
     await patch.apply(renamed);
-    const after = renamed.read(ENGINE);
+    const after = renamed.read(ENGINE), afterRole = renamed.read(ROLE_FILE);
     expect(insertedLine(after, "acting-gate")).toBe("meowActingModel: actingModelOf(zCtx), // meowcode: provider-helpers acting-gate");
     expect(insertedLine(after, "acting-scope")).toBe(`if (needsJudgingScope(zOpts)) return judgeInScope(zOpts, () => ${judge}(${decl[1]}, zOpts)); // meowcode: provider-helpers acting-scope`);
+    expect(insertedLine(afterRole, "delegated-default")).toBe("if (zAny()) zDm = classifierDefault(zDm); // meowcode: provider-helpers delegated-default");
+    expect(insertedLine(afterRole, "delegated-check")).toBe("if (foreignProviderOf(zM)) return false; // meowcode: provider-helpers delegated-check");
+    expect(insertedLine(afterRole, "delegated-any")).toMatch(/^if \(zAny\(\) && swapsClassifierDefault\(getDefaultModel\(\)\) && /);
     await patch.assert(renamed);
   }, 180000);
 

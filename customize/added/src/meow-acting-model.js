@@ -9,11 +9,15 @@
 // session:
 //   - a call made by a registry model keeps the local classifier on (upstream's session-wide
 //     switch would leave it without any verdict: a registry model's call gets no API-side one);
-//   - the classifier then runs on the foreignClassifierModel setting, never on the registry model.
+//   - the classifier then runs on the foreignClassifierModel setting, never on the registry model;
+//   - in a delegated session a registry id is never one of the models allowed to check, and
+//     where any model may check as long as it is the session default, that default goes through
+//     the same rule.
 // A call whose model is unknown, or a call made outside any scope, is judged by the main loop
 // model alone, as before.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { foreignProviderOf } from "./meow-models.js";
+import { classifierModelId, normalizeSubagentSettings, readSubagentSettings } from "./meow-subagent-settings.js";
 
 // The option a permission check adds to the classifier's options.
 export const ACTING_KEY = "meowActingModel";
@@ -58,3 +62,21 @@ export const judgedModel = () => judging.getStore()?.model;
 
 // Whether the call being judged was made by a registry model.
 export const judgesForeignCall = () => foreignProviderOf(judgedModel()) !== null;
+
+// Whether the classifier must not take `model` (the session default) as its default: it is a
+// registry id, or the call being judged was made by one.
+export const swapsClassifierDefault = (model) => foreignProviderOf(model) !== null || judgesForeignCall();
+
+// The foreignClassifierModel setting; its default while the settings cannot be read (a delegated
+// session's pick must not throw: upstream reads a throw there as "no model may check").
+function foreignClassifierModel() {
+  try {
+    return readSubagentSettings().foreignClassifierModel;
+  } catch {
+    return normalizeSubagentSettings(null).foreignClassifierModel;
+  }
+}
+
+// The model the classifier takes as the session default: the foreignClassifierModel setting's
+// full id in place of `model` when swapsClassifierDefault, else `model` itself.
+export const classifierDefault = (model) => (swapsClassifierDefault(model) ? classifierModelId(foreignClassifierModel()) : model);
