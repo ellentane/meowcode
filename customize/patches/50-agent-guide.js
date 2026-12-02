@@ -1,6 +1,7 @@
 // The subagent guide in the Agent tool's description. buildAgentToolDescription builds the
-// description's opening (the tool summary and the pointer to the agent list); GUIDE_TEXT
-// (customize/added/src/meow-subagent-guide.js) goes right after it, ahead of the rest. The
+// description's opening (the tool summary and the pointer to the agent list); agentGuideText()
+// (customize/added/src/meow-subagent-guide.js: the guide, with the GPT entry while the session
+// offers it) goes right after it, ahead of the rest. The
 // sentence steering the model to "lower" and "higher" effort for parallel work goes: the guide
 // names the levels now. The sentences saying that any agent but a fork starts with none of your
 // context are made true again: `inherit_context` gives any agent the conversation. Anchored on
@@ -30,7 +31,7 @@ const FRESH = [
 ];
 const count = (text, s) => text.split(s).length - 1;
 
-const importOf = (file) => `import { GUIDE_TEXT } from "${specifier(file, "meow-subagent-guide.js")}";`;
+const importOf = (file) => `import { agentGuideText } from "${specifier(file, "meow-subagent-guide.js")}";`;
 const target = (tree) => fileWith(tree, "## When to fork", "meowcode-engine.js");
 
 export default {
@@ -49,7 +50,7 @@ export default {
       for (const [from, to] of FRESH) text = text.replace(from, () => to);
       const m2 = OPENING_RE.exec(text);
       const at = m2.index + m2[1].length;
-      text = text.slice(0, at) + `  agentToolDescription += "\\n\\n" + GUIDE_TEXT; ${MARK}\n` + text.slice(at);
+      text = text.slice(0, at) + `  agentToolDescription += "\\n\\n" + agentGuideText(); ${MARK}\n` + text.slice(at);
       tree.write(file, text);
     }
     ensureImport(tree, file, importOf(file));
@@ -59,7 +60,8 @@ export default {
     const text = tree.read(file);
     if (COST_RE.test(text) || DELEGATE_RE.test(text) || text.includes("give each independent lookup") || text.includes("if you have decomposed to independent lookups")) throw new AnchorMissing(`${file}: relative-effort advice is still there`);
     if (NOTE_RE.test(text) || text.includes("When you fan work out in parallel, give each independent lookup")) throw new AnchorMissing(`${file}: the relative-effort sentence is still there`);
-    if (!/agentToolDescription \+= "\\n\\n" \+ GUIDE_TEXT;/.test(text)) throw new AnchorMissing(`${file}: the guide is not added to the description`);
+    if (!/agentToolDescription \+= "\\n\\n" \+ agentGuideText\(\);/.test(text)) throw new AnchorMissing(`${file}: the guide is not added to the description`);
+    if (/\bGUIDE_TEXT\b/.test(text)) throw new AnchorMissing(`${file}: GUIDE_TEXT is still used`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: guide import missing`);
     for (const [from, to] of FRESH) if (count(text, from) !== 0 || count(text, to) !== 1) throw new AnchorMissing(`${file}: the description still says a non-fork agent has no context: ${from}`);
   },

@@ -1,6 +1,8 @@
 // The subagent guide module (meow-subagent-guide.js): the model lineup, the clamp that applies the
-// user's caps, the per-model paragraphs, the guide text and the launch line.
-import { describe, expect, test } from "bun:test";
+// user's caps, the per-model paragraphs, the guide text and the launch line, and what the session
+// offers besides the Claude models (the gpt alias), which reads the registry and the OpenAI store.
+import { cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 // the tree under test: the generated src/ by default, or the one verify just built
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
@@ -8,7 +10,17 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText } = guide;
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+  offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader } = guide;
+const { registryEntry, _resetRegistry } = present ? await import(`${SRC}/meow-models.js`) : {};
+const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
+const { MODEL_DOCS } = present ? await import(`${SRC}/meow-subagent-models.js`) : {};
+const { normalizeSubagentSettings } = present ? await import(`${SRC}/meow-subagent-settings.js`) : {};
+
+// the subagent settings the offering reads: a raw config value (normalized as the real reader
+// does), or a reader function itself
+const settingsStand = (valueOrFn) =>
+  setSubagentSettingsReader(typeof valueOrFn === "function" ? valueOrFn : () => normalizeSubagentSettings(valueOrFn));
 
 suite("subagent guide", () => {
   test("the lineup", () => {
@@ -251,5 +263,94 @@ suite("paragraphs on resume", () => {
     expect(resumeParagraphs(null)).toEqual([]);
     expect(resumeParagraphs("x")).toEqual([]);
     expect(resumeParagraphs({ model: "haiku", effort: "low", toolNames: "Edit" })).toEqual(paragraphsFor({ model: "haiku", effort: "low" }));
+  });
+});
+
+// What the session offers besides the Claude models: the gpt alias in the Agent tool's enum, its
+// parameter text and the guide, decided once per process from the sign-in at start and settings.
+suite("the offered gpt alias", () => {
+  beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
+  afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
+  const sol = () => FOREIGN_DOCS.find((d) => d.id === "gpt-6.2-sol");
+
+  test("Task 3 committed the facts these cases use", () => {           // a failure here is Task 3's, not this task's
+    expect(FOREIGN_DOCS.some((d) => d.id === "gpt-6.2-sol")).toBe(true); expect(registryEntry("gpt-6.2-sol").hasFacts).toBe(true);
+  });
+  test("modelFamily is null for a registry id", () => {
+    expect(modelFamily("gpt-6.2-sol")).toBeNull(); expect(modelFamily("gpt")).toBeNull(); expect(modelFamily("claude-opus-5-5")).toBe("opus");
+    // a registry id spelled with a family word is still not one of ours
+    expect(modelFamily("gpt-opus-mini")).toBeNull();
+    expect(modelFamily("my-opus-proxy")).toBe("opus");
+  });
+  test("a Claude id never builds the registry (no provider file is read)", () => {
+    const read = spyOn(fs, "readFileSync");
+    try {
+      for (const m of ["claude-opus-5-5", "claude-opus-5-5[1m]", "anthropic.claude-sonnet-5-5", "us.anthropic.claude-haiku-5-5", "opus", "Sonnet[1m]", "opusplan", "fable"]) expect(modelFamily(m)).not.toBeNull();
+      expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
+    } finally { read.mockRestore(); }
+  });
+  test("signed in at start and allowed: the enum, the parameter and the guide offer gpt", () => {
+    expect(agentModelEnum()).toEqual(["gpt"]);
+    expect(agentModelParamText()).toMatch(/ gpt: .+\. Omit to use the agent type's default, else your own model\. See Choosing a subagent\.$/);   // the clause may hold "6.2"
+    const doc = sol();
+    expect(agentGuideText()).toContain(`\n- **gpt: ${doc.name} (ChatGPT plan).** `);
+    expect(agentGuideText().split("\n- **gpt:")[0]).toContain("\n- **fable:");     // after the Claude entries
+    expect(GUIDE_TEXT).not.toContain("**gpt:"); expect(MODEL_PARAM_TEXT).not.toContain("gpt:");
+    // the Claude part is the Claude-only text, unchanged
+    expect(agentGuideText().replace(/\n- \*\*gpt:[^\n]*/, "")).toBe(GUIDE_TEXT);
+    expect(agentModelParamText().replace(/ gpt: [^]*?\.(?= Omit to use)/, "")).toBe(MODEL_PARAM_TEXT);
+    expect(offeredForeign().map(({ alias, provider, id }) => ({ alias, provider, id }))).toEqual([{ alias: "gpt", provider: "openai", id: "gpt-6.2-sol" }]);
+  });
+  test("the vendor's own voice is rendered in the third person", () => {
+    expect(sol().description).toStartWith("Our ");                       // as generated, kept as it is
+    const line = agentGuideText().split("\n").find((l) => l.startsWith("- **gpt:"));
+    expect(line).toStartWith(`- **gpt: ${sol().name} (ChatGPT plan).** OpenAI's go-to model`);
+    expect(line).not.toMatch(/\b[Oo]ur\b/);
+    expect(agentModelParamText()).toContain(" gpt: OpenAI's go-to model");
+    expect(vendorVoice("Our most capable model; we built it.", "openai")).toBe("OpenAI's most capable model; OpenAI built it.");
+    expect(vendorVoice("For coding.", "openai")).toBe("For coding.");
+  });
+  test("not offered: signed out at start, not allowed, no target, no facts", () => {
+    const offered = (setup) => { _resetRegistry(); _resetForeign(); setup(); return agentModelEnum(); };
+    expect(offered(() => seedOpenAI(configDir, { signedIn: false }))).toEqual([]);
+    // signed out at start, though the owner allows OpenAI by name
+    expect(offered(() => { seedOpenAI(configDir, { signedIn: false }); settingsStand({ subagentProviders: ["openai"] }); })).toEqual([]);
+    expect(offered(() => { seedOpenAI(configDir); settingsStand({ subagentProviders: [] }); })).toEqual([]);
+    expect(offered(() => { seedOpenAI(configDir, { rows: [] }); settingsStand({}); })).toEqual([]);
+    expect(offered(() => seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }))).toEqual([]);   // no committed facts
+    // with nothing offered the texts are the Claude-only ones
+    expect(agentModelParamText()).toBe(MODEL_PARAM_TEXT); expect(agentGuideText()).toBe(GUIDE_TEXT);
+  });
+  test("a settings read that throws is not frozen", () => {                  // Review Focus 1
+    settingsStand(() => { throw new Error("Config accessed before allowed"); }); expect(agentModelEnum()).toEqual(["gpt"]);
+    settingsStand({ subagentProviders: [] }); expect(agentModelEnum()).toEqual([]);
+  });
+  test("no reader installed yet is not frozen either", () => {
+    setSubagentSettingsReader(null); expect(agentModelEnum()).toEqual(["gpt"]);
+    settingsStand({ subagentProviders: [] }); expect(agentModelEnum()).toEqual([]);
+  });
+  test("fixed for the process", () => {                                      // Review Focus 2
+    const enumAt = agentModelEnum(), text = agentGuideText(), param = agentModelParamText();
+    settingsStand({ subagentProviders: [] }); seedOpenAI(configDir, { signedIn: false }); _resetRegistry();
+    expect(agentModelEnum()).toEqual(enumAt); expect(agentGuideText()).toBe(text); expect(agentModelParamText()).toBe(param);
+  });
+  test("fixed when nothing is offered too", () => {
+    settingsStand({ subagentProviders: [] }); expect(agentModelEnum()).toEqual([]);
+    settingsStand({}); expect(agentModelEnum()).toEqual([]);
+  });
+  test("a MEASURED entry tagged by id attaches to that model", () => {
+    const doc = sol();
+    expect(foreignEntry(doc, [{ ids: ["gpt-6.2-sol"], id: "gpt-6.2-sol", slot: "lead", text: "Measured on our tasks" }])).toContain(`(ChatGPT plan).** ${vendorVoice(doc.description, "openai").replace(/\.?$/, ".")} Measured on our tasks.`);
+    expect(modelEntry(MODEL_DOCS[0], [{ ids: [MODEL_DOCS[0].id], family: MODEL_DOCS[0].family, slot: "lead", text: "Old style" }])).toContain("Old style.");
+    // an id-tagged entry goes under that model only, not under a Claude family
+    const tagged = { ids: [MODEL_DOCS[0].id], id: "gpt-6.2-sol", family: MODEL_DOCS[0].family, slot: "lead", text: "Not for haiku" };
+    expect(modelEntry(MODEL_DOCS[0], [tagged])).not.toContain("Not for haiku");
+  });
+  test("an entry naming a foreign id applies only while that model is offered", () => {
+    const both = { ids: [MODEL_DOCS[0].id, "gpt-6.2-sol"], family: MODEL_DOCS[0].family, slot: "lead", text: "Compared with GPT" };
+    expect(currentMeasured(MODEL_DOCS, [both])).toEqual([]);
+    expect(currentMeasured(MODEL_DOCS, [both], ["gpt-6.2-sol"])).toEqual([both]);
+    const param = { ids: ["gpt-6.2-sol"], id: "gpt-6.2-sol", slot: "param", text: "everyday coding on the plan" };
+    expect(modelParamText(MODEL_DOCS, [param], [{ ...sol(), alias: "gpt" }])).toContain(" gpt: everyday coding on the plan. Omit");
   });
 });

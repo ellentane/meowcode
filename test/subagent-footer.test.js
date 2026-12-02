@@ -1,10 +1,13 @@
-// The model and effort text of a subagent's footer row (meow-subagent-footer.js).
+// The model and effort text of a subagent's footer row (meow-subagent-footer.js). A registry id
+// shows the registry's display name, so this reads the OpenAI store (a temp one).
+import { configDir, seedOpenAI, cleanProviders } from "./support/openai-env.js";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-subagent-footer.js`);
 const suite = present ? describe : describe.skip;
 const { footerModelEffort, withEffort, effortIconOf } = present ? await import(`${SRC}/meow-subagent-footer.js`) : {};
+const { _resetRegistry } = present ? await import(`${SRC}/meow-models.js`) : {};
 
 suite("footerModelEffort", () => {
   test("display name, icon and level", () => {
@@ -17,6 +20,13 @@ suite("footerModelEffort", () => {
     expect(footerModelEffort({ model: "sonnet", effort: "low", displayName: "unknown model", icon: "○" })).toBe("Sonnet ○ low");
     expect(footerModelEffort({ model: "sonnet", effort: undefined, displayName: "sonnet", icon: "" })).toBe("Sonnet");
     expect(footerModelEffort({ model: "haiku", effort: undefined, displayName: undefined, icon: "" })).toBe("Haiku");
+  });
+  test("a registry id shows its display name", () => {
+    seedOpenAI(configDir); _resetRegistry();
+    try {
+      expect(footerModelEffort({ model: "gpt-6.2-sol", effort: "medium", displayName: "gpt-6.2-sol", icon: "o" })).toBe("GPT-6.2-Sol o medium");
+      expect(footerModelEffort({ model: "gpt", effort: undefined, displayName: "unknown model", icon: "" })).toBe("GPT-6.2-Sol");
+    } finally { cleanProviders(); _resetRegistry(); }
   });
   test("no model shows nothing", () => {
     expect(footerModelEffort({ model: undefined, effort: "high", displayName: "x", icon: "●" })).toBe("");

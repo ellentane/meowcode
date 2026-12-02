@@ -22,6 +22,7 @@ import { providerCacheKey } from "./meow-provider-cache-key.js";
 import { createProviderFetch, registerProvider } from "./meow-provider-fetch.js";
 import { fakeAuth, fakeBaseUrl, fakeTranslator } from "./meow-fake-wire.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
+import { setSubagentSettingsReader } from "./meow-subagent-guide.js";
 import { acquireFileLock } from "./settings/policy/managed-settings-policy.js";
 import { isCleanupDraining, logDebug, registerExitCleanup } from "./utils/filesystem/safe-path-io.js";
 import { getAxiosProxyOptions } from "./vendor/axios/axios.js";
@@ -56,6 +57,7 @@ export const openaiAuth = createOpenAIAuth({
 if (fakeBaseUrl()) registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth });
 registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth, monitor: cacheMonitor });
 setForeignSettingsReader(() => readSubagentSettings());
+setSubagentSettingsReader(() => readSubagentSettings());
 setForeignLog(log);
 
 // As upstream reads it: API_TIMEOUT_MS when a positive integer, else ten minutes.

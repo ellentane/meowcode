@@ -1,5 +1,6 @@
 // The conversation briefing (meow-subagent-briefing.js): the parent conversation condensed for a
 // subagent that inherits context without being a true fork.
+import "./support/provider-env.js";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 // the tree under test: the generated src/ by default, or the one verify just built

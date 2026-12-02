@@ -11,7 +11,7 @@ import path from "node:path";
 const TEST_DIR = new URL(".", import.meta.url).pathname;
 const SRC_DIR = path.join(TEST_DIR, "..", "customize", "added", "src");
 
-const PROVIDER_WORDS = /openai-env|fake-openai|seedOpenAI|meow-openai-|meow-models|meow-provider-|meow-cache-monitor|providersDir|tokenFile/;
+const PROVIDER_WORDS = /openai-env|fake-openai|seedOpenAI|meow-openai-|meow-models|meow-provider-|meow-cache-monitor|meow-subagent-guide|meow-subagent-footer|providersDir|tokenFile/;
 test("every test that touches providers imports the temp-config helper first", () => {
   const bad = [];
   for (const f of fs.readdirSync(TEST_DIR).filter((n) => n.endsWith(".test.js"))) {

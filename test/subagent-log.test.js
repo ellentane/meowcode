@@ -1,6 +1,7 @@
 // The subagent launch log (meow-subagent-log.js): its lines, the outcome joined to a launch, and
 // the summary /subagents stats shows. meow-subagent-log.js imports upstream modules, so run this
 // against a built tree (MEOWCODE_SRC=<the customized tree>).
+import "./support/provider-env.js";
 import { beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";

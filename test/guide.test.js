@@ -1,5 +1,6 @@
 // guide: the subagent guide's model entries, generated from Anthropic's docs. The docs are pages
 // recorded in test/fixtures/guide-docs (never the network), the model step a stand-in.
+import "./support/provider-env.js";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
