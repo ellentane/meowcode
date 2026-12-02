@@ -147,6 +147,57 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     expect(cmd.isFirstSignIn({ accounts: {} })).toBe(true);
   });
 
+  describe("createLoginFlow", () => {
+    // a stand-in for startLogin: the session it makes, and the calls it saw
+    const standIn = () => {
+      const seen = { starts: 0, opened: 0, cancelled: 0 };
+      let release, finishLogin;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const done = new Promise((resolve) => { finishLogin = resolve; });
+      const start = async () => { seen.starts++; await gate; return { shown: "https://shown/", done, cancel: () => { seen.cancelled++; finishLogin({ ok: false, reason: "The sign-in was cancelled." }); }, open: async () => { seen.opened++; return true; } }; };
+      return { seen, start, release, finishLogin };
+    };
+
+    test("a second Enter before the screen has changed starts nothing more", async () => {
+      const t = standIn(), changes = [], told = [];
+      const flow = cmd.createLoginFlow({ start: t.start, onChange: (...a) => changes.push(a), onDone: (...a) => told.push(a) });
+      expect([flow.begin(), flow.begin(), flow.begin()]).toEqual([true, false, false]);
+      t.release(); await Bun.sleep(10);
+      expect(flow.begin()).toBe(false);   // and not once it waits either
+      expect(t.seen).toEqual({ starts: 1, opened: 1, cancelled: 0 });
+      expect(changes).toEqual([["starting"], ["waiting", "https://shown/"]]);
+      t.finishLogin({ ok: true, email: "a@b.c", clientId: CLIENT, models: 1 }); await Bun.sleep(10);
+      expect(told).toEqual([[cmd.loginResultText({ ok: true, email: "a@b.c", clientId: CLIENT, models: 1 }), { display: "system" }]]);
+    });
+
+    test("esc while it starts: the session that arrives is cancelled, never opened, and onDone is called once", async () => {
+      const t = standIn(), told = [];
+      const flow = cmd.createLoginFlow({ start: t.start, onDone: (...a) => told.push(a) });
+      flow.begin(); flow.cancel();
+      expect(told).toEqual([["ChatGPT sign-in failed: The sign-in was cancelled.", { display: "system" }]]);
+      t.release(); await Bun.sleep(10);
+      expect(t.seen).toEqual({ starts: 1, opened: 0, cancelled: 1 });
+      expect(told.length).toBe(1);
+    });
+
+    test("esc while it waits cancels the session; closing the panel stops it; a start that fails answers once", async () => {
+      const t = standIn(), told = [];
+      const flow = cmd.createLoginFlow({ start: t.start, onDone: (...a) => told.push(a) });
+      flow.begin(); t.release(); await Bun.sleep(10);
+      flow.cancel(); await Bun.sleep(10);
+      expect(t.seen.cancelled).toBe(1); expect(told.map((x) => x[0])).toEqual(["ChatGPT sign-in failed: The sign-in was cancelled."]);
+      const t2 = standIn(), told2 = [];
+      const flow2 = cmd.createLoginFlow({ start: t2.start, onDone: (...a) => told2.push(a) });
+      flow2.begin(); t2.release(); await Bun.sleep(10);
+      flow2.close(); await Bun.sleep(10);
+      expect(t2.seen.cancelled).toBe(1); expect(told2).toEqual([]);   // the panel is gone: nobody to tell
+      const told3 = [];
+      const flow3 = cmd.createLoginFlow({ start: async () => { throw new Error("no route to OpenAI"); }, onDone: (...a) => told3.push(a) });
+      flow3.begin(); await Bun.sleep(10);
+      expect(told3).toEqual([["ChatGPT sign-in failed: Couldn't start it (no route to OpenAI).", { display: "system" }]]);
+    });
+  });
+
   test("models: asks for a token (refreshing a due one), lists, writes the cache and reloads the registry", async () => {
     seedOpenAI(configDir, { expiresAt: s(Date.now()) + 10, rows: ROWS.slice(0, 1), fetchedAt: s(Date.now()) - 7200 });   // the token is due, the list old
     registry.reloadForeignList();

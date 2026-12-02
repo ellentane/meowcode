@@ -183,40 +183,56 @@ function Hint({ children }) {
   return jsx(Text, { dimColor: true, children });
 }
 
+// The sign-in's life apart from the screen: at most one start, whatever the number of Enters;
+// onChange(phase, shown) tells the panel ("starting", then "waiting" with the URL to show);
+// onDone gets the final text once. close() is the panel going away: the sign-in stops.
+export function createLoginFlow({ fresh = false, start = startLogin, onChange = () => {}, onDone }) {
+  let started = false, session = null, closed = false;
+  const finish = (text) => {
+    if (closed) return;
+    closed = true;
+    onDone(text, { display: "system" });
+  };
+  return {
+    begin() {
+      if (started || closed) return false;   // a second Enter before the screen has changed
+      started = true;
+      onChange("starting");
+      start({ fresh }).then((made) => {
+        if (closed) { made.cancel(); return; }
+        session = made;
+        onChange("waiting", made.shown);
+        made.open();
+        made.done.then((result) => finish(loginResultText(result)));
+      }, (e) => finish(loginResultText({ ok: false, reason: `Couldn't start it (${reasonOf(e)}).` })));
+      return true;
+    },
+    cancel() {
+      if (session) session.cancel(); // its done answers "cancelled" and closes the panel
+      else finish(loginResultText({ ok: false, reason: "The sign-in was cancelled." }));
+    },
+    close() {
+      const was = closed;
+      closed = true;
+      if (!was) session?.cancel();
+    },
+  };
+}
+
 // What /openai login shows where the prompt was.
 function LoginPanel({ fresh, notice, onDone }) {
   const [phase, setPhase] = useState(notice ? "notice" : "starting");
   const [shown, setShown] = useState(null);
-  const login = useRef(null);
-  const closed = useRef(false);
-  const finish = (text) => {
-    if (closed.current) return;
-    closed.current = true;
-    onDone(text, { display: "system" });
-  };
-  const start = () => {
-    setPhase("starting");
-    startLogin({ fresh }).then((session) => {
-      if (closed.current) { session.cancel(); return; }
-      login.current = session;
-      setShown(session.shown);
-      setPhase("waiting");
-      session.open();
-      session.done.then((result) => finish(loginResultText(result)));
-    }, (e) => finish(loginResultText({ ok: false, reason: `Couldn't start it (${reasonOf(e)}).` })));
-  };
+  const flow = useRef(null);
+  flow.current ??= createLoginFlow({ fresh, onDone, onChange: (next, url) => { setPhase(next); if (url !== undefined) setShown(url); } });
   useEffect(() => {
-    if (!notice) start();
+    if (!notice) flow.current.begin();
     // closed by something else (the dialog host, a new session) while waiting: the sign-in stops
-    return () => { closed.current = true; login.current?.cancel(); };
+    return () => flow.current.close();
   }, []);
-  const cancel = () => {
-    if (login.current) login.current.cancel(); // its done answers "cancelled" and closes the panel
-    else finish(loginResultText({ ok: false, reason: "The sign-in was cancelled." }));
-  };
   useKeybindings({
-    "select:accept": () => { if (phase === "notice") start(); },
-    "select:cancel": cancel,
+    "select:accept": () => { if (phase === "notice") flow.current.begin(); },
+    "select:cancel": () => flow.current.cancel(),
   }, { context: "Select" });
 
   if (phase === "notice") {
