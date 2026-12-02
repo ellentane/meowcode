@@ -143,6 +143,12 @@ describe("the relay's other duties", () => {
     expect(reply.headers["proxy-authenticate"]).toBeUndefined(); expect(reply.headers["x-kept"]).toBe("1");
   });
 
+  test("only the session-id header is the session; session_id alone leaves it null", async () => {
+    const relay = await serve((req, res) => { req.resume(); req.on("end", () => res.end(oaStream(oaText("x"), oaCompleted({ input: 5 })))); });
+    await (await fetch(`${relay.url}/v1/responses`, { method: "POST", headers: { session_id: "s" }, body: JSON.stringify({ prompt_cache_key: "s" }) })).text();
+    expect(relay.records[0]).toMatchObject({ sessionId: null, cacheKey: "s" });
+  });
+
   test("a compaction request and its reply are told apart from the rest", async () => {
     const summary = "<analysis>a</analysis><summary>s</summary>";
     const relay = await serve((req, res) => {
@@ -347,5 +353,27 @@ console.log(["a", "b", "c"].map((f) => fs.readFileSync(dir + "/" + f + ".txt", "
     const { code, out } = await run(["providers", "--skip-codex"]);
     expect(code).toBe(1);
     expect(out).toContain("session-id header differed from its prompt_cache_key");
+  });
+
+  test("a request that names the session in a session_id header only fails the key check", async () => {
+    env("FAKE_UNDERSCORE", "1");
+    const { code, out } = await run(["providers", "--skip-codex"]);
+    expect(code).toBe(1);
+    expect(out).toContain("session-id header differed from its prompt_cache_key (or had none)");
+  });
+
+  test("a run with no JSON result says so", async () => {
+    env("FAKE_NO_JSON", "1");
+    const { code, out } = await run(["providers", "--skip-codex"]);
+    expect(code).toBe(1);
+    expect(out).toContain("FAILED: no JSON result");
+  });
+
+  test("a MEOW_SIWC_TOKEN exported in the shell never reaches Meowcode, only Codex", async () => {
+    env("MEOW_SIWC_TOKEN", "shell-token");
+    const { code } = await run(["providers"]);
+    expect(code).toBe(0);
+    const calls = logged();
+    expect(calls.filter((c) => c.who === "meowcode").every((c) => c.siwc === null)).toBe(true);
   });
 });

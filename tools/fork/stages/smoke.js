@@ -169,7 +169,7 @@ export async function startRelay({ upstream = "https://api.openai.com/v1", port 
     if (post) {
       const text = body.toString("utf8");
       const parsed = jsonOr(text);
-      const header = req.headers["session-id"] ?? req.headers["session_id"];
+      const header = req.headers["session-id"];
       record = {
         sessionId: typeof header === "string" ? header : null,
         cacheKey: typeof parsed?.prompt_cache_key === "string" ? parsed.prompt_cache_key : null,
@@ -258,10 +258,12 @@ const word = () => `${["amber", "birch", "cedar", "dune", "ember", "fjord"][cryp
 // ---- running the binaries ----------------------------------------------------------------------
 
 // The environment of a run: the caller's, without the markers of a Meowcode session this might be
-// started from (they would make the child think it is nested), plus `extra`.
+// started from (they would make the child think it is nested) and without MEOW_SIWC_TOKEN (only
+// Codex gets that), plus `extra`.
 function envFor(extra) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^CLAUDE_?CODE_/.test(k) || k === "CLAUDECODE") delete env[k];
+  delete env.MEOW_SIWC_TOKEN;
   return { ...env, ...extra };
 }
 
@@ -323,11 +325,12 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
   if (!model) { console.error("fork: OpenAI: no model list is cached yet; pass --model <id>"); return 1; }
   if (!fs.existsSync(bin)) { console.error(`fork: no installed build at ${bin}; install one first (bun fork update <version> --force)`); return 1; }
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-smoke-"));
-  const relay = await startRelay({ upstream });
+  let dir, relay;
   let failed = false;
   const fail = (why) => { failed = true; console.log(`  FAILED: ${why}`); };
   try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-smoke-"));
+    relay = await startRelay({ upstream });
     console.log(`OpenAI: model ${model}, effort ${opts.effort}, relay ${relay.url}`);
     const env = envFor({ MEOWCODE_OPENAI_API_BASE: `${relay.url}/v1`, CLAUDE_CODE_EFFORT_LEVEL: opts.effort });
     const meow = async (prompt, extra = [], cwd = dir) => {
@@ -343,7 +346,8 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
       console.log(`run ${name}: ${records.length} request(s)`);
       if (r.spawnError) return fail(`could not start ${bin}`);
       if (r.timedOut) return fail("timed out");
-      if (r.status !== 0 || !res || res.is_error) return fail(`exit ${r.status}${text ? `, ${text.slice(0, 300)}` : ""}`);
+      if (!res) return fail(`${r.status !== 0 ? `exit ${r.status}, ` : ""}no JSON result`);
+      if (r.status !== 0 || res.is_error) return fail(`exit ${r.status}${text ? `, ${text.slice(0, 300)}` : ""}`);
       if (want && !text.toLowerCase().includes(want)) return fail(`the result did not hold "${want}": ${text.slice(0, 300)}`);
       if (!keysMatch(records)) return fail("a request's session-id header differed from its prompt_cache_key (or had none)");
       console.log("  ok");
@@ -408,8 +412,8 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
     }
     if (relay.capped) fail(`the relay reached its cap (${SMOKE_CAPS.requests} requests, ${SMOKE_CAPS.inputTokens} input tokens)`);
   } finally {
-    relay.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    relay?.close();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log(failed ? "smoke: FAILED" : "smoke: passed");
   return failed ? 1 : 0;
