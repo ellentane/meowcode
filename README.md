@@ -303,6 +303,29 @@ tokens and cost, then the bounces by rule and the share of checked calls bounced
 remote agents and workflow agents are not logged. The same care applies: harder tasks get bigger
 models and more effort, so the rows are not a controlled comparison.
 
+## GPT models
+
+GPT models from your ChatGPT plan run in Meowcode as the main model, through "Sign in with ChatGPT".
+`/openai login` signs in once in the browser (the first time it says that GPT use counts toward the
+plan's limits, as in Codex); `/openai status` shows the account, the plan and this session's prompt
+cache rate, `/openai models` the models on your plan, and `/openai logout` signs out and revokes the
+sign-in. After the first sign-in, restart Meowcode: `/model` then lists the plan's models, labelled
+"ChatGPT plan", and `gpt` names the setting `gptDefault`, else the first model on the list. `/cost`
+shows GPT usage as plan-billed.
+
+Caching works as it does in Codex: every request carries a `session-id` header equal to its
+`prompt_cache_key`, and each request repeats the previous one exactly and only appends to it, so
+from the second request on nearly all of the prompt is read from the cache. The first request of a
+session or of a new subagent is paid in full, the tool list included, and so is the first request
+after a compaction. A mid-session `/effort` change costs one uncached request, which is why the
+effort router stays off for GPT. If the cache misses twice in a row Meowcode says so once; `bun fork
+smoke providers` runs a live check, by hand, that compares Meowcode's cache rate with Codex's on the
+same task.
+
+Tokens live in `providers/openai.json` in the config directory (mode 0600) and are refreshed on
+their own; a GPT model that is not signed in stops with "GPT models need `/openai login`", and
+Meowcode never falls back to Claude by itself.
+
 ## How a release becomes a build
 
 1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key). If

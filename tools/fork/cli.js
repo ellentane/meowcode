@@ -14,6 +14,7 @@
 //   guide                  regenerate the subagent guide's model entries from Anthropic's docs
 //   gc [--apply]           list (or delete) store data nothing needs anymore
 //   doctor                 launcher, updater, store health
+//   smoke providers        by hand: a live GPT tool turn, image, resume and the Codex cache parity check
 //
 // One update runs at a time (a lock); progress goes to state.json for /update and the statusline.
 import fs from "node:fs";
@@ -412,8 +413,13 @@ try {
   else if (cmd === "names") { const { nameRest } = await import("./stages/llm-names.js"); await nameRest(args); }
   else if (cmd === "gc") cmdGc(args);
   else if (cmd === "doctor") cmdDoctor();
+  else if (cmd === "smoke") {
+    if (args[0] !== "providers") { console.error("usage: bun fork smoke providers [--model <id>] [--effort <level>] [--skip-codex]"); process.exit(2); }
+    const { smokeProviders } = await import("./stages/smoke.js");
+    process.exitCode = await smokeProviders(args);
+  }
   else if (cmd === "check") { const g = await checkTree(SRC); console.log(g.ok ? "src/ is clean" : g.problems.join("\n")); process.exitCode = g.ok ? 0 : 1; }
-  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names|guide|gc [--apply]|doctor|check"); process.exit(2); }
+  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names|guide|gc [--apply]|doctor|smoke providers|check"); process.exit(2); }
 } catch (e) {
   console.error(`fork: ${e.message}`);
   process.exit(1);
