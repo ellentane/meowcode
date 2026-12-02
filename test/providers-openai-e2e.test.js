@@ -120,12 +120,13 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "read it" });
     const [q1, q2] = oa.requests("responses");
     const key = providerKey(home, r.result.session_id);
+    // exactly the four headers the translator names, plus what the transport adds (Global Constraints)
+    const headerNames = await oa.controlHeaderNames({ "content-type": "application/json", accept: "text/event-stream", authorization: "Bearer x", "session-id": "x" });
     for (const q of [q1, q2]) {
       expect([q.headers["session-id"], q.body.prompt_cache_key]).toEqual([key, key]);
       expect(q.headers).not.toHaveProperty("originator");
+      expect(Object.keys(q.headers).sort()).toEqual(headerNames);
     }
-    // exactly the four headers the translator names, plus what the transport adds (Global Constraints)
-    expect(Object.keys(q1.headers).sort()).toEqual(await oa.controlHeaderNames({ "content-type": "application/json", accept: "text/event-stream", authorization: "Bearer x", "session-id": "x" }));
     expect(Object.keys(q1.body)).toEqual(["model", "instructions", "input", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "include", "store", "stream", "prompt_cache_key"]);
     expect(q2.body.input.find((i) => i.type === "function_call_output")).toEqual({ type: "function_call_output", call_id: "call_1", output: expect.stringContaining("NOTE_42") });
     expect(JSON.stringify(oa.requests("responses"))).not.toMatch(/SEAMKEY|x-anthropic-billing-header/);
