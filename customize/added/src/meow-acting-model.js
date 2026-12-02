@@ -17,6 +17,17 @@
 //     not be served (cooled down one by one, then unavailable, or the session ended).
 // A call whose model is unknown, or a call made outside any scope, is judged by the main loop
 // model alone, as before.
+//
+// Two readers, for two uses:
+//   - actingModelOf falls back to the context's loop model and its options' main loop model. A
+//     child context inherits its parent's options, so that last fallback can name the parent's
+//     model: right for the classifier, whose fallback is the main loop anyway.
+//   - actingModelStrict reads only what names the call's own loop (its model facts, else its
+//     last model layer) and gives undefined otherwise; actsForeign uses it. A decision that
+//     loosens a check for a registry call (Task 5c: auto mode runs as yolo) takes these, at the
+//     permission check, on the permission context computeToolPermissionDecision receives (the
+//     tool use context). Never at getEffectivePermissionMode: the ToolPermissionContext there
+//     carries no model.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { foreignProviderOf } from "./meow-models.js";
 import { classifierModelId, normalizeSubagentSettings, readSubagentSettings } from "./meow-subagent-settings.js";
@@ -42,8 +53,25 @@ export function actingModelOf(context) {
   return undefined;
 }
 
-// Whether the call `context` carries was made by a registry model.
-export const actsForeign = (context) => foreignProviderOf(actingModelOf(context)) !== null;
+// The model of the loop whose call `context` carries, from what names that loop alone: its model
+// facts (the model its requests go out on), else its last model layer's. Never the loop model or
+// the options' main loop model, which a child may inherit. undefined when neither names a model
+// or reading one throws.
+export function actingModelStrict(context) {
+  if (!context || typeof context !== "object") return undefined;
+  try {
+    const facts = named(value(context.modelFacts)?.model);
+    if (facts !== undefined) return facts;
+    const layer = Array.isArray(context.permissionLayers) ? context.permissionLayers.findLast((l) => l?.kind === "model") : undefined;
+    return named(layer?.mainLoopModel);
+  } catch {
+    return undefined;
+  }
+}
+
+// Whether the call `context` carries was made by a registry model, by actingModelStrict: an
+// unknown model is not one.
+export const actsForeign = (context) => foreignProviderOf(actingModelStrict(context)) !== null;
 
 const judging = new AsyncLocalStorage();
 

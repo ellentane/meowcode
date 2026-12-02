@@ -100,6 +100,26 @@ suite("the acting model (meow-acting-model.js)", () => {
     expect(actsForeign(mainContext(MAIN))).toBe(false);
   });
 
+  test("actingModelStrict: only the call's own loop names it, never an inherited model", () => {
+    const { actingModelStrict, actsForeign } = acting;
+    expect(actingModelStrict(mainContext(MAIN))).toBe(MAIN);
+    expect(actingModelStrict(mainContext(FOREIGN))).toBe(FOREIGN);
+    const subagent = child(mainContext(MAIN), { modelFacts: { model: FOREIGN }, agentId: "a1", agentContext: { agentType: "subagent" } });
+    expect(actingModelStrict(subagent)).toBe(FOREIGN);
+    expect(actsForeign(subagent)).toBe(true);
+    expect(actingModelStrict({ ...mainContext(MAIN), modelFacts: { model: FOREIGN }, loopModel: FOREIGN })).toBe(FOREIGN);
+    expect(actingModelStrict({ modelFacts: () => ({ model: FOREIGN }) })).toBe(FOREIGN);
+    expect(actingModelStrict({ permissionLayers: [{ kind: "model", mainLoopModel: FOREIGN }], loopModel: MAIN, options: { mainLoopModel: MAIN } })).toBe(FOREIGN);
+    // what a child inherits, or a loop model alone, names nothing here (actingModelOf reads them)
+    for (const context of [{ options: { mainLoopModel: FOREIGN } }, { loopModel: FOREIGN }, { loopModel: () => FOREIGN }, { modelFacts: null, options: { mainLoopModel: FOREIGN } }]) {
+      expect(acting.actingModelOf(context)).toBe(FOREIGN);
+      expect(actingModelStrict(context)).toBeUndefined();
+      expect(actsForeign(context)).toBe(false);
+    }
+    for (const context of [undefined, null, "x", {}, { modelFacts: { model: "" } }, { permissionLayers: "no" }, { get modelFacts() { throw new Error("gone"); }, permissionLayers: [{ kind: "model", mainLoopModel: FOREIGN }] }])
+      expect(actingModelStrict(context)).toBeUndefined();
+  });
+
   test("a judgment holds its call's model across awaits, and parallel judgments keep their own", async () => {
     const { judgeInScope, judgedModel, judgesForeignCall, needsJudgingScope, ACTING_KEY } = acting;
     const foreign = { [ACTING_KEY]: FOREIGN }, claude = { [ACTING_KEY]: MAIN }, none = {};
