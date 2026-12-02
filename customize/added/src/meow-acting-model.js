@@ -73,6 +73,10 @@ export function actingModelStrict(context) {
 // unknown model is not one.
 export const actsForeign = (context) => foreignProviderOf(actingModelStrict(context)) !== null;
 
+// The judged call, held for the classifier's own judgment. Read it only from code that runs as
+// part of that judgment (the classifier's switch and model choice): a timer, a cached promise or
+// any other work started inside the scope inherits the store and would keep seeing that call's
+// model after the judgment is over.
 const judging = new AsyncLocalStorage();
 
 // Whether a classifier judgment with these options must run in a scope of its own: its call was
