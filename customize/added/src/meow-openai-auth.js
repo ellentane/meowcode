@@ -145,7 +145,7 @@ export function writeStore(store, file = tokenFile()) {
 // refresh token. A platform or filesystem that refuses a directory fsync is let be; any other
 // failure is reported, as the save may not last.
 const DIR_FSYNC_REFUSED = new Set(["EINVAL", "EISDIR", "ENOTSUP"]);
-function fsyncDir(dir) {
+export function fsyncDir(dir) {
   let fd;
   try {
     fd = fs.openSync(dir, "r");

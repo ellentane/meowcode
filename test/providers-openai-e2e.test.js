@@ -401,6 +401,22 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     sentNothing();
   }, 90000);
 
+  // Ruling 72 (c): the binary writes the ownership ledger, and an id a list once gave stays OpenAI's
+  // after the model cache is lost: refused, never sent to Anthropic.
+  test.skipIf(!BIN)("an id a list once gave is still OpenAI's with no model cache: nothing reaches Anthropic", async () => {
+    const CODEX = { id: "codex-mini-latest", displayName: "Codex Mini", imageInput: false, pdfInput: false };
+    seedOpenAI(home.configDir, { rows: [...ROWS, CODEX] });
+    const r1 = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "ok" });
+    const ledger = path.join(home.configDir, "providers", "owned.json");
+    expect(JSON.parse(fs.readFileSync(ledger, "utf8"))).toEqual({ version: 1, owned: { "gpt-6.2-sol": "openai", "gpt-6-luna": "openai", "codex-mini-latest": "openai" } });
+    expect(fs.statSync(ledger).mode & 0o777).toBe(0o600);
+    fs.rmSync(modelsFile()); fake.reset(); oa.reset();
+    const r2 = await runMeowcode({ args: ["-p", "hi", "--model", "codex-mini-latest"], env: ENV, ...home });
+    expect(r2.result, r2.stderr).toMatchObject({ is_error: true, result: NO_LIST });
+    sentNothing();
+  }, 90000);
+
   test.skipIf(!BIN)("a -p run with a stale model list and a good token lists nothing and refreshes nothing", async () => {
     seedOpenAI(home.configDir, { fetchedAt: Math.floor(Date.now() / 1000) - MODEL_LIST_MAX_AGE_S - 60 });
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });

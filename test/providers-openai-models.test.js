@@ -9,7 +9,7 @@ import {
 } from "../customize/added/src/meow-openai-models.js";
 import {
   FOREIGN_ALIASES, addForeignEntries, aliasTarget, buildRegistry, foreignAnswer, foreignProviderOf, isForeignAlias, listedEntries, registryEntry,
-  reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, unlistedRefusal, _resetRegistry,
+  readOwnedLedger, reloadForeignList, setForeignLog, setForeignSettingsReader, signedInAtStart, signedInNow, unlistedRefusal, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
 
 beforeEach(() => {
@@ -183,6 +183,71 @@ test("a refresh that drops the frozen target never re-resolves it, even to a lis
   writeModelCache(CLIENT, [{ ...ROWS[1], id: "gpt-6.3-new" }, ROWS[1]], { nowS: 10 }); reloadForeignList();
   expect(aliasTarget("gpt")).toBe("gpt-6.2-sol"); expect(registryEntry("gpt").listed).toBe(false);
   _resetRegistry(); expect(aliasTarget("gpt")).toBe("gpt-6-luna");                          // a new process takes the setting
+});
+// Ruling 72 (c): the ownership ledger, providers/owned.json, keeps an id a list once gave owned by its
+// provider whatever the account: after the model cache is lost, corrupted or replaced by another
+// account's, the id is OpenAI's, unlisted and refused, and never reaches the first-party route.
+const CODEX = { id: "codex-mini-latest", displayName: "Codex Mini", imageInput: false, pdfInput: false };
+const ledgerFile = () => path.join(configDir, "providers", "owned.json");
+test("the ledger remembers an id a list gave after the model cache is gone or another account's", () => {
+  seedOpenAI(configDir, { rows: [ROWS[0], CODEX] });
+  expect(foreignProviderOf("codex-mini-latest")).toBe("openai");                             // the first build writes the ledger
+  expect(JSON.parse(fs.readFileSync(ledgerFile(), "utf8"))).toEqual({ version: 1, owned: { "gpt-6.2-sol": "openai", "codex-mini-latest": "openai" } });
+  expect(fs.statSync(ledgerFile()).mode & 0o777).toBe(0o600);
+  expect(fs.readdirSync(path.dirname(ledgerFile())).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  fs.rmSync(modelsFile()); _resetRegistry();                                                 // the cache is lost: a new process
+  expect(foreignProviderOf("codex-mini-latest")).toBe("openai");
+  expect(registryEntry("codex-mini-latest")).toMatchObject({ id: "codex-mini-latest", provider: "openai", listed: false, hasFacts: false, contextWindow: 128000 });
+  expect(unlistedRefusal(registryEntry("codex-mini-latest")).code).toBe("no_model_list");
+  expect(listedEntries()).toEqual([]);
+  seedOpenAI(configDir, { clientId: "oaiapp_other", rows: [ROWS[1]] }); _resetRegistry();   // /openai login --new: another account's list
+  expect(registryEntry("codex-mini-latest")).toMatchObject({ provider: "openai", listed: false });
+  expect(unlistedRefusal(registryEntry("codex-mini-latest")).message).toBe("codex-mini-latest is not on your ChatGPT plan's model list; /openai models shows the models you can use.");
+  expect(readOwnedLedger()).toEqual({ "gpt-6.2-sol": "openai", "codex-mini-latest": "openai", "gpt-6-luna": "openai" });   // merged, never shrunk
+  writeModelCache("oaiapp_other", [ROWS[1], CODEX], { nowS: 9 }); reloadForeignList();
+  expect(registryEntry("codex-mini-latest").listed).toBe(true);                               // listed again
+});
+test("the ledger takes a dropped row too, and keeps an entry another process wrote", () => {
+  seedOpenAI(configDir, { rows: [CODEX, ROWS[1]] }); writeModelCache(CLIENT, [ROWS[1]], { nowS: 9 });   // codex is a dropped row now
+  fs.writeFileSync(ledgerFile(), JSON.stringify({ version: 1, owned: { "codex-mini-latest": "google", "gem-x": "google" } }));
+  _resetRegistry();
+  expect(foreignProviderOf("codex-mini-latest")).toBe("openai");                             // the list's row wins over the ledger
+  expect(readOwnedLedger()).toEqual({ "codex-mini-latest": "google", "gem-x": "google", "gpt-6-luna": "openai" });   // the ledger's entry is kept as it is
+  fs.rmSync(ledgerFile()); _resetRegistry(); foreignProviderOf("gpt-6-luna");
+  expect(readOwnedLedger()).toEqual({ "gpt-6-luna": "openai", "codex-mini-latest": "openai" });
+});
+test("the ledger never writes or reads a claude id, an upstream alias name or a key lookups can't reach", () => {   // rulings 33, 54, 56
+  seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "claude-opus-5-5" }, { ...ROWS[0], id: "opus" }, { ...ROWS[0], id: "gpt-x[1m]" }, ROWS[1]] });
+  expect(foreignProviderOf("gpt-6-luna")).toBe("openai");
+  expect(readOwnedLedger()).toEqual({ "gpt-6-luna": "openai" });
+  fs.writeFileSync(ledgerFile(), JSON.stringify({ version: 1, owned: {
+    "claude-opus-5-5": "openai", "Claude-X": "openai", opus: "openai", BEST: "openai", "codex-y[1m]": "openai", " codex-pad ": "openai",
+    "codex-other": "nosuch", "codex-proto": "constructor", "codex-num": 7, "codex-a": "openai", "Codex-B": "openai" } }));
+  fs.rmSync(modelsFile()); _resetRegistry();
+  for (const id of ["claude-opus-5-5", "claude-x", "opus", "best", "codex-y", "codex-y[1m]", "codex-pad", " codex-pad ", "codex-other", "codex-proto", "codex-num"]) {
+    expect(foreignProviderOf(id)).toBeNull(); expect(registryEntry(id)).toBeNull();
+  }
+  expect(registryEntry("codex-a")).toMatchObject({ provider: "openai", listed: false });
+  expect(registryEntry("Codex-B")).toMatchObject({ id: "codex-b", provider: "openai", listed: false });
+});
+test("an unreadable ledger reads as empty, never throws, and the next write replaces it", () => {
+  for (const junk of ["{not json", "null", "[]", JSON.stringify({ version: 2, owned: { "codex-a": "openai" } }), JSON.stringify({ version: 1, owned: [["codex-a", "openai"]] })]) {
+    cleanProviders(); seedOpenAI(configDir, { rows: null }); fs.writeFileSync(ledgerFile(), junk); _resetRegistry();
+    expect(readOwnedLedger()).toEqual({}); expect(foreignProviderOf("codex-a")).toBeNull(); expect(fs.readFileSync(ledgerFile(), "utf8")).toBe(junk);
+  }
+  writeModelCache(CLIENT, [CODEX], { nowS: 9 }); _resetRegistry();
+  expect(foreignProviderOf("codex-mini-latest")).toBe("openai");
+  expect(readOwnedLedger()).toEqual({ "codex-mini-latest": "openai" });
+});
+test("a ledger that cannot be written is logged and fails nothing", () => {
+  fs.mkdirSync(path.join(ledgerFile(), "x"), { recursive: true });                           // a directory where the file goes
+  const logged = []; setForeignLog((line) => logged.push(line));
+  try {
+    seedOpenAI(configDir, { rows: [CODEX] }); _resetRegistry();
+    expect(foreignProviderOf("codex-mini-latest")).toBe("openai"); expect(registryEntry("codex-mini-latest").listed).toBe(true);
+    expect(logged).toEqual([expect.stringContaining("the model ownership ledger was not written")]);
+    expect(fs.readdirSync(path.dirname(ledgerFile())).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  } finally { setForeignLog(null); }
 });
 test("buildRegistry lowercases every source's keys itself, without a cleaned row", () => {
   const r = buildRegistry({

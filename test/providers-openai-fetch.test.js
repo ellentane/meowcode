@@ -232,6 +232,15 @@ test("a list that drops the gpt alias's target refuses its next request, never m
     expect(fake.requests("responses").length).toBe(1); expect(fake.requests("token")).toEqual([]);
   } finally { setForeignSettingsReader(null); }
 });
+// Ruling 72 (c): an id only the ownership ledger holds (a list once gave it) is refused before any request.
+test("an id only the ownership ledger holds is refused, nothing sent", async () => {
+  cleanProviders(); seedOpenAI(configDir, { rows: null });
+  fs.writeFileSync(path.join(configDir, "providers", "owned.json"), JSON.stringify({ version: 1, owned: { "codex-mini-latest": "openai" } }));
+  _resetRegistry();
+  f = createProviderFetch({ provider: "openai", model: "codex-mini-latest", cacheKey: "sess-1" }, { timeScale: 0.005, sleep: async () => {} });
+  await refusedWith(await send({ model: "codex-mini-latest" }), { kind: "terminal", code: "no_model_list", message: NO_LIST });
+  nothingSent();
+});
 // Finding 4: count_tokens is no GPT request, so it never refreshes a token.
 test("count_tokens with a due token answers its estimate and refreshes nothing", async () => {
   seedOpenAI(configDir, { expiresAt: s(clock) + 10 });                                  // inside the refresh window

@@ -2,19 +2,21 @@
 // everything the rest of the seam asks about them. foreignProviderOf is the one switch.
 // Sources, in order of precedence per field: the account's model list (the cached one, read once
 // at start and again on reloadForeignList), the docs facts (meow-models-facts.js), the hand-kept
-// table (meow-models-hand.js), conservative defaults.
+// table (meow-models-hand.js), conservative defaults. The ownership ledger (providers/owned.json,
+// below) owns, unlisted, every id a provider's list ever gave, whatever the account.
 // Ownership never shrinks (ruling 68): an id the registry has owned stays owned for the process,
 // with the entry it was first built with, and an id a list drops is owned unlisted (the model
 // cache keeps it as dropped, so a restart owns it too). `gpt` and every `gpt-*` id are OpenAI's
 // whether listed or not: no other provider serves one. The provider fetch refuses an unlisted id.
 // Learned context windows live apart from the registry (providers/windows.json) and are
-// applied on read. No network: this module only reads and writes that one small file.
+// applied on read. No network: this module only reads and writes those two small files.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CONSERVATIVE, FAKE_MODELS, HAND_KEPT, PROVIDERS } from "./meow-models-hand.js";
 import { DOCS_FACTS } from "./meow-models-facts.js";
-import { isSignedIn, readStore } from "./meow-openai-auth.js";
+import { fsyncDir, isSignedIn, providersDir, readStore } from "./meow-openai-auth.js";
 import { readOpenAIStart } from "./meow-openai-models.js";
 
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
@@ -78,13 +80,18 @@ function fromSources(id, provider, facts, listedRow, hand, listed = !!listedRow)
 // Nor does it own one of upstream's alias names: a cache row named `opus` would shadow the alias.
 const UPSTREAM_ALIASES = new Set(["opus", "sonnet", "haiku", "fable", "opusplan", "best"]);
 const isRefusedKey = (key) => key.startsWith("claude") || UPSTREAM_ALIASES.has(key.trim());
+// A key a source may own: not refused, and one lookups can reach (registryEntry reads every id
+// through keyOf, so a padded key or one carrying [1m] could never be found, yet would be listed).
+const isUsableKey = (key) => typeof key === "string" && key !== "" && !isRefusedKey(key) && keyOf(key) === key;
+const isProvider = (provider) => typeof provider === "string" && Object.hasOwn(CONSERVATIVE, provider);
 
 // Pure. The ids owned are the docs facts', the listed ones, the unlisted ones (rows a list dropped:
-// owned, with their last known fields, but not listed) and, when enabled, the fake's. A hand-kept
-// row alone owns nothing. Every key is lower case, however the source spelled it: a mixed-case id
+// owned, with their last known fields, but not listed), the ledger's ({ id: provider }, unlisted,
+// owned only when no other source owns the id) and, when enabled, the fake's. A hand-kept row
+// alone owns nothing. Every key is lower case, however the source spelled it: a mixed-case id
 // from a list would otherwise reach the router as an id nobody owns. Learned windows are not
 // applied here.
-export function buildRegistry({ handKept, facts, listed, unlisted, fakeEnabled }) {
+export function buildRegistry({ handKept, facts, listed, unlisted, ledger, fakeEnabled }) {
   const lowered = (table) => new Map(Object.entries(table ?? {}).map(([id, row]) => [id.toLowerCase(), row]));
   const factsByKey = lowered(facts), handByKey = lowered(handKept);
   const owned = new Map(); // key -> { provider, listedRow, isListed }
@@ -92,13 +99,15 @@ export function buildRegistry({ handKept, facts, listed, unlisted, fakeEnabled }
   for (const provider of Object.keys(CONSERVATIVE)) {
     for (const [rows, isListed] of [[listed?.[provider], true], [unlisted?.[provider], false]]) {
       for (const row of rows ?? []) {
-        // a key lookups can never reach (padded, or carrying [1m]) is refused too: registryEntry
-        // reads every id through keyOf, and a row it cannot find would still be listed
-        if (typeof row?.id !== "string" || !row.id || isRefusedKey(row.id.toLowerCase()) || keyOf(row.id) !== row.id.toLowerCase()) continue;
+        if (typeof row?.id !== "string" || !isUsableKey(row.id.toLowerCase())) continue;
         if (!isListed && owned.get(row.id.toLowerCase())?.listedRow) continue; // a listed row wins
         owned.set(row.id.toLowerCase(), { provider, listedRow: row, isListed });
       }
     }
+  }
+  for (const [id, provider] of Object.entries(ledger ?? {})) {
+    const key = id.toLowerCase();
+    if (isProvider(provider) && isUsableKey(key) && !owned.has(key)) owned.set(key, { provider });
   }
   const registry = new Map();
   for (const [key, { provider, listedRow, isListed }] of owned) {
@@ -126,9 +135,11 @@ let memo = null;
 function registry() {
   if (!memo) {
     const { rows, dropped } = openaiCache();
+    const ledger = readOwnedLedger();
     const built = buildRegistry({
-      handKept: HAND_KEPT, facts: DOCS_FACTS, listed: { openai: rows }, unlisted: { openai: dropped ?? [] }, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER,
+      handKept: HAND_KEPT, facts: DOCS_FACTS, listed: { openai: rows }, unlisted: { openai: dropped ?? [] }, ledger, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER,
     });
+    recordListOwned(built, { openai: [...rows, ...(dropped ?? [])] }, ledger);
     memo = new Map();
     for (const [key, entry] of built) {
       const kept = everOwned.get(key);
@@ -166,6 +177,13 @@ export const isForeignAlias = (name) => aliasKey(name) !== null;
 let settingsReader = null;
 export function setForeignSettingsReader(fn) {
   settingsReader = typeof fn === "function" ? fn : null;
+}
+
+// The debug log (logDebug), installed by meow-provider-client.js for the same reason; null
+// uninstalls it (tests).
+let foreignLog = () => {};
+export function setForeignLog(fn) {
+  foreignLog = typeof fn === "function" ? fn : () => {};
 }
 
 // The ids of the provider's list, in the list's order, that the registry owns and lists.
@@ -240,6 +258,73 @@ function placeholderFor(key) {
     placeholders.set(key, finishEntry(key, { ...CONSERVATIVE[provider], provider, displayName: key.toUpperCase(), hasFacts: false, knowledgeCutoff: null }));
   }
   return placeholders.get(key);
+}
+
+// ---- the ownership ledger --------------------------------------------------------------------------
+
+// providers/owned.json: { version: 1, owned: { "<id>": "<provider>" } }, every id a provider's list
+// has given the registry, for any account. Read at each build as an unlisted source, so an id once
+// listed stays its provider's after the model cache is lost, corrupted or replaced by another
+// account's (/openai login --new): the fetch refuses it until a list holds it again, and it never
+// reaches the first-party route. Only list rows are written (listed or dropped); docs facts and the
+// gpt-* prefix own their ids anyway. Entries pass buildRegistry's refusals, like list rows.
+const LEDGER_VERSION = 1;
+export const ownedLedgerFile = () => path.join(providersDir(), "owned.json");
+const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// The ledger's { id: provider } pairs, or {} when the file is missing, unreadable, not JSON or
+// another version. Never throws.
+export function readOwnedLedger(file = ownedLedgerFile()) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!isPlainObject(raw) || raw.version !== LEDGER_VERSION || !isPlainObject(raw.owned)) return {};
+    return Object.fromEntries(Object.entries(raw.owned).filter(([, provider]) => typeof provider === "string"));
+  } catch {
+    return {};
+  }
+}
+
+// Owner-only, atomic and durable, as the token file: a temp file in the same directory, fsync,
+// rename, then an fsync of the directory.
+function writeOwnedLedger(owned, file = ownedLedgerFile()) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (dir === providersDir()) fs.chmodSync(dir, 0o700);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, "wx", 0o600);
+    fs.writeSync(fd, `${JSON.stringify({ version: LEDGER_VERSION, owned }, null, 2)}\n`);
+    fs.fchmodSync(fd, 0o600);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = undefined;
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  }
+  fsyncDir(dir);
+}
+
+// Every id the build owns from a provider's list rows that `ledger` (the file as the build read
+// it) does not hold yet goes into the file, merged into it as it is now: an entry already there,
+// written by another process meanwhile, is kept as it is. A failure is logged, never thrown: the
+// ids are tried again at the next build, and the model cache still owns them meanwhile.
+function recordListOwned(built, lists, ledger) {
+  const fresh = [];
+  for (const [provider, rows] of Object.entries(lists)) {
+    for (const row of rows) {
+      const key = typeof row?.id === "string" ? row.id.toLowerCase() : null;
+      if (key !== null && built.get(key)?.provider === provider && !Object.hasOwn(ledger, key)) fresh.push([key, provider]);
+    }
+  }
+  if (!fresh.length) return;
+  try {
+    writeOwnedLedger({ ...Object.fromEntries(fresh), ...readOwnedLedger() });
+  } catch (e) {
+    try { foreignLog(`[meow-provider] the model ownership ledger was not written (${String(e?.code ?? e?.message ?? e).slice(0, 120)})`); } catch {}
+  }
 }
 
 // Learned context windows: { [id]: tokens }, from providers/windows.json beside the sign-in
