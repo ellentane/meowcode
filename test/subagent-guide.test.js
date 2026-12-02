@@ -14,7 +14,7 @@ const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
 const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
-const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader } = present ? await import(`${SRC}/meow-models.js`) : {};
+const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
 const { MODEL_DOCS } = present ? await import(`${SRC}/meow-subagent-models.js`) : {};
 const { normalizeSubagentSettings } = present ? await import(`${SRC}/meow-subagent-settings.js`) : {};
@@ -653,6 +653,23 @@ suite("the launch clamp's call sites", () => {
     const team = tool.slice(tool.indexOf("let meowTeamModelIn = "), tool.indexOf("let meowTeamDefinition = "));
     expect(team).not.toMatch(/^ *if \(!\(env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE/m);
     expect(team).toMatch(/clampSubagentChoice\(\{ model: meowTeamResolved \}, \{ maxModel: env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE [^\n]*\? undefined : meowTeamCaps\.maxModel \}/);
+  });
+  test("a teammate naming a registry model spawns on the id the clamp checked (ruling 90)", () => {
+    const tool = at(AGENT_TOOL_FILE);
+    const block = tool.slice(tool.indexOf("let meowTeamModelIn = "), tool.indexOf("let teammateResult = await spawnTeammate("));
+    // an alias (gpt) would reach spawn-teammate's own allowlist check as "gpt" and fall back to the leader's model
+    expect(block).toMatch(/\} else if \(meowTeamModelIn !== undefined && meowTeamModelIn !== "inherit" && foreignProviderOf\(meowTeamResolved\) !== null\) \{\n(?: *\/\/[^\n]*\n)* *meowTeamModel = meowTeamResolved;\n/);
+    const spawn = tool.slice(tool.indexOf("let teammateResult = await spawnTeammate("));
+    expect(spawn).toMatch(/^ *model: meowTeamModel,\n *modelSource: meowTeamShown !== undefined \? "tool" : /m);   // only a cap makes it a tool-given model
+    expect(tool).toMatch(/^import \{ foreignProviderOf \} from "[^"]*meow-models\.js";$/m);
+    // what the branch picks: the registry id for a named alias or id, nothing for an inherited or Claude teammate
+    const branch = /\} else if \((meowTeamModelIn [^{]*)\) \{/.exec(block)[1];
+    const picks = new Function("meowTeamModelIn", "meowTeamResolved", "foreignProviderOf", `return ${branch};`);
+    expect(picks("gpt", "gpt-6.2-sol", foreignProviderOf)).toBe(true);
+    expect(picks("gpt-6.2-sol", "gpt-6.2-sol", foreignProviderOf)).toBe(true);
+    expect(picks(undefined, "gpt-6.2-sol", foreignProviderOf)).toBe(false);
+    expect(picks("inherit", "gpt-6.2-sol", foreignProviderOf)).toBe(false);
+    expect(picks("sonnet", "claude-sonnet-5-5", foreignProviderOf)).toBe(false);
   });
   test("a teammate's efforts are fitted to its resolved model (m11)", () => {
     const tool = at(AGENT_TOOL_FILE);

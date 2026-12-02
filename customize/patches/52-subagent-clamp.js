@@ -16,7 +16,8 @@
 //     (the spawn hook's, else the definition's inherit cap) is resolved the way upstream resolves
 //     a subagent's (resolveSubagentModel, imported from the engine, an inherited model being the
 //     plan-mode model for the permission mode, getPlanModeModel, as upstream's runner gives it)
-//     and capped, a capped one spawning with the cap's alias as a tool-given model;
+//     and capped, a capped one spawning with the cap's alias as a tool-given model, and a
+//     registry id it names (the gpt alias included) spawning as the id the clamp checked;
 //     the efforts that path carries go through the effort clamp: the spawn's own `effort` (the
 //     Agent tool's absolute effort input, which a teammate runs at first) and the definition's
 //     (an in-process teammate falls back to it). Its result gets a launch line too, built once
@@ -70,7 +71,7 @@ const CALL_RE = (name) => new RegExp(`^( *)\\S[^\\n]*\\b${name}\\(\\{\\n((?:\\1 
 const CALL_BODY_RE = (name) => new RegExp(`^( *)\\S[^\\n]*\\b${name}\\(\\{\\n((?:\\1 +[^\\n]*\\n)*)\\1\\}\\);\\n`, "m");
 const BG_CREATOR = "createBackgroundedLocalAgentTask";
 const FG_CREATOR = "createForegroundLocalAgentTask";
-const MODULE_NAMES = ["env", "isCoordinatorModeEnabled", "getEffortLevelFromEnvironment", "resolveSubagentModel", "clampSubagentChoice", "launchLine", "modelFamily", "readSubagentSettings", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getPlanModeModel", "isModelAllowed", "getWorkflowSubagentModelOverride"];
+const MODULE_NAMES = ["env", "isCoordinatorModeEnabled", "getEffortLevelFromEnvironment", "resolveSubagentModel", "clampSubagentChoice", "launchLine", "modelFamily", "readSubagentSettings", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getPlanModeModel", "isModelAllowed", "getWorkflowSubagentModelOverride", "foreignProviderOf"];
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 const ASYNC_BG_RE = /^( *)status: "async_launched",\n( *)agentId: backgroundTask\.agentId,\n/m;
@@ -105,6 +106,8 @@ const importOf = (file, tree) => [
   // upstream's allowlist check (patches 53 and 59 import the same statement) and its workflow env model
   `import { isModelAllowed } from "${specifier(file, fileWith(tree, "function isModelAllowed(model, options) {", "services/api/cloud/cloud-provider-cache.js"))}";`,
   `import { getWorkflowSubagentModelOverride } from "${specifier(file, fileWith(tree, "function getWorkflowSubagentModelOverride(", "platform/get-workflow-subagent-model-override.js"))}";`,
+  // a teammate's registry id is spawned as the clamp saw it
+  `import { foreignProviderOf } from "${specifier(file, "meow-models.js")}";`,
 ];
 
 const toolFile = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
@@ -198,6 +201,10 @@ ${ti}meowTeamNotes.push(...meowTeamClamp.notes);
 ${ti}if (meowTeamClamp.model !== meowTeamResolved) {
 ${ti}  meowTeamModel = meowTeamClamp.model;
 ${ti}  meowTeamShown = meowTeamClamp.model;
+${ti}} else if (meowTeamModelIn !== undefined && meowTeamModelIn !== "inherit" && foreignProviderOf(meowTeamResolved) !== null) {
+${ti}  // spawned on the id the clamp checked: the teammate's own resolution and allowlist check see the same string
+${ti}  // (an alias such as gpt would fail the allowlist there and fall back to the leader's model)
+${ti}  meowTeamModel = meowTeamResolved;
 ${ti}}
 ${ti}let meowTeamDefinition = ${teamDef[2]};
 ${ti}let meowTeamSpawnEffort = ${teamEffort[2]};
@@ -223,7 +230,7 @@ ${ti}}
 ${ti}let meowTeamEffort = meowTeamSpawnEffort ?? meowTeamDefinition?.effort;
 `;
       const teamArgs = teamCall[2]
-        .replace(TEAM_MODEL_RE, (m, i, expr, source) => `${i}model: meowTeamModel,\n${i}modelSource: meowTeamModel !== meowTeamModelIn ? "tool" : ${source},\n`)
+        .replace(TEAM_MODEL_RE, (m, i, expr, source) => `${i}model: meowTeamModel,\n${i}modelSource: meowTeamShown !== undefined ? "tool" : ${source},\n`)
         .replace(TEAM_EFFORT_RE, (m, i) => `${i}effort: meowTeamSpawnEffort,\n`)
         .replace(TEAM_DEF_RE, (m, i) => `${i}agentDefinition: meowTeamDefinition,\n`);
       body = body
@@ -338,12 +345,14 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     const [a, b] = launchSpan(text, file);
     const body = text.slice(a, b);
     const team = TEAM_CALL_RE.exec(body);
-    if (!team || !/^ *model: meowTeamModel,\n *modelSource: meowTeamModel !== meowTeamModelIn \? "tool" : /m.test(team[2]) || !/^ *effort: meowTeamSpawnEffort,\n/m.test(team[2]) || !/^ *agentDefinition: meowTeamDefinition,\n/m.test(team[2]) || body.indexOf("let meowTeamDefinition = ") > team.index) throw new AnchorMissing(`${file}: the teammate does not spawn with the capped model, effort and definition`);
+    if (!team || !/^ *model: meowTeamModel,\n *modelSource: meowTeamShown !== undefined \? "tool" : /m.test(team[2]) || !/^ *effort: meowTeamSpawnEffort,\n/m.test(team[2]) || !/^ *agentDefinition: meowTeamDefinition,\n/m.test(team[2]) || body.indexOf("let meowTeamDefinition = ") > team.index) throw new AnchorMissing(`${file}: the teammate does not spawn with the capped model, effort and definition`);
     if (!/let meowTeamResolved = resolveSubagentModel\(undefined, (\w+), meowTeamModelIn, undefined, \{\n *inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \w+, setting: \w+\.options\.getPlanModeSetting\?\.\(\), mainLoopModel: \1 \}\)\n/.test(body)) throw new AnchorMissing(`${file}: the teammate's model is not resolved with the plan-mode model for an inherited one`);
     // resolved and checked whatever the env (not in a block), so its efforts can be fitted to it
     const teamIn = /^( *)let meowTeamModelIn = /m.exec(body);
     if (!teamIn || !new RegExp(`^${teamIn[1]}let meowTeamResolved = `, "m").test(body)) throw new AnchorMissing(`${file}: the teammate's resolved model is not kept beside its model`);
     if (!/^ *let meowTeamRequested = env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? meowTeamModelIn === "inherit" \? "inherit" : env\.CLAUDE_CODE_SUBAGENT_MODEL : meowTeamModelIn \?\? env\.CLAUDE_CODE_SUBAGENT_MODEL;\n *let meowTeamClamp = clampSubagentChoice\(\{ model: meowTeamResolved \}, \{ maxModel: [^\n]* \? undefined : meowTeamCaps\.maxModel \}, \{ inherited: !meowTeamRequested \|\| meowTeamRequested === "inherit", requested: meowTeamRequested, allowed: isModelAllowed\(meowTeamResolved\) \}\);$/m.test(body)) throw new AnchorMissing(`${file}: the teammate's model clamp lacks what it refuses on (inherited, requested, allowed)`);
+    // a registry id the teammate asked for spawns as the id the clamp checked, not as the alias it named
+    if (!/^ *\} else if \(meowTeamModelIn !== undefined && meowTeamModelIn !== "inherit" && foreignProviderOf\(meowTeamResolved\) !== null\) \{\n(?: *\/\/[^\n]*\n)* *meowTeamModel = meowTeamResolved;\n/m.test(body)) throw new AnchorMissing(`${file}: a gpt teammate is not spawned on the id the clamp checked`);
     if ((body.match(/clampSubagentChoice\(\{ model: meowTeamResolved, effort: /g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the teammate's two effort clamps are not given its resolved model`);
     if (body.indexOf("let meowTeamLaunchLine = launchLine(") < team.index) throw new AnchorMissing(`${file}: the teammate's launch line is built before it spawns`);
     for (const s of importOf(file, tree)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
