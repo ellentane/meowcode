@@ -207,13 +207,16 @@ test("the ledger remembers an id a list gave after the model cache is gone or an
   writeModelCache("oaiapp_other", [ROWS[1], CODEX], { nowS: 9 }); reloadForeignList();
   expect(registryEntry("codex-mini-latest").listed).toBe(true);                               // listed again
 });
-test("the ledger takes a dropped row too, and keeps an entry another process wrote", () => {
+test("the ledger takes a dropped row too, and a list corrects an entry that names another owner", () => {
   seedOpenAI(configDir, { rows: [CODEX, ROWS[1]] }); writeModelCache(CLIENT, [ROWS[1]], { nowS: 9 });   // codex is a dropped row now
-  fs.writeFileSync(ledgerFile(), JSON.stringify({ version: 1, owned: { "codex-mini-latest": "google", "gem-x": "google" } }));
+  fs.writeFileSync(ledgerFile(), JSON.stringify({ version: 1, owned: { "codex-mini-latest": "google", "gem-x": "google", "gpt-6-luna": "google" } }));
   _resetRegistry();
   expect(foreignProviderOf("codex-mini-latest")).toBe("openai");                             // the list's row wins over the ledger
-  expect(readOwnedLedger()).toEqual({ "codex-mini-latest": "google", "gem-x": "google", "gpt-6-luna": "openai" });   // the ledger's entry is kept as it is
-  fs.rmSync(ledgerFile()); _resetRegistry(); foreignProviderOf("gpt-6-luna");
+  expect(readOwnedLedger()).toEqual({ "codex-mini-latest": "openai", "gem-x": "google", "gpt-6-luna": "openai" });   // and corrects it; other entries kept
+  fs.rmSync(modelsFile()); _resetRegistry();                                                 // the cache is gone: the corrected owner holds
+  expect(registryEntry("codex-mini-latest")).toMatchObject({ provider: "openai", listed: false });
+  expect(foreignProviderOf("gem-x")).toBe("google");
+  fs.rmSync(ledgerFile()); seedOpenAI(configDir, { rows: [CODEX] }); writeModelCache(CLIENT, [ROWS[1]], { nowS: 10 }); _resetRegistry(); foreignProviderOf("gpt-6-luna");
   expect(readOwnedLedger()).toEqual({ "gpt-6-luna": "openai", "codex-mini-latest": "openai" });
 });
 test("the ledger never writes or reads a claude id, an upstream alias name or a key lookups can't reach", () => {   // rulings 33, 54, 56

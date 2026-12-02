@@ -323,8 +323,11 @@ function writeOwnedLedger(owned, file = ownedLedgerFile()) {
   fsyncDir(dir);
 }
 
-// Every id the build owns from a provider's list rows (listed, or dropped from an earlier list of
-// the same account) that the ledger lacks is recorded for that provider. `ledger` is the file as
+// The ledger follows the lists: every id the build owns from a provider's list rows (listed, or
+// dropped from an earlier list of the same account) is recorded for that provider, added when the
+// ledger lacks it and corrected when the ledger gives it to another provider (a list row wins in
+// buildRegistry too, and a wrong owner kept would route the id wrongly once the cache is gone).
+// `ledger` is the file as
 // the build read it; when it already agrees, nothing is read or written. Otherwise the file is
 // read again and the changes merged into it as it is now, raw: an entry another process wrote meanwhile, or one this code
 // cannot interpret (a refused id, a provider it does not know), is kept. Only a missing file or a
@@ -340,7 +343,7 @@ function recordListOwned(built, lists, ledger) {
       if (key !== null && built.get(key)?.provider === provider) wanted.push([key, provider]);
     }
   }
-  const changes = (owned) => wanted.filter(([key]) => !Object.hasOwn(owned, key));
+  const changes = (owned) => wanted.filter(([key, provider]) => !Object.hasOwn(owned, key) || owned[key] !== provider);
   if (!changes(ledger).length) return;
   try {
     const read = readLedgerFile(ownedLedgerFile());
