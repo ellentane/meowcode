@@ -1,0 +1,60 @@
+// The model whose turn made a tool call, and the auto-mode classifier's view of it (spec section 3,
+// "Calls outside the main loop"; patch 77-provider-helpers.js).
+//
+// A permission check sees the call's tool use context. actingModelOf reads the model of the loop
+// that made the call from it: a subagent's or teammate's own model, else the main loop's. The
+// check hands that model to the classifier in the options it passes (ACTING_KEY), and the
+// classifier runs the whole of its judgment inside a scope that holds it, so every read of the
+// classifier's model or of its local switch during that judgment sees the call, not only the
+// session:
+//   - a call made by a registry model keeps the local classifier on (upstream's session-wide
+//     switch would leave it without any verdict: a registry model's call gets no API-side one);
+//   - the classifier then runs on the foreignClassifierModel setting, never on the registry model.
+// A call whose model is unknown, or a call made outside any scope, is judged by the main loop
+// model alone, as before.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { foreignProviderOf } from "./meow-models.js";
+
+// The option a permission check adds to the classifier's options.
+export const ACTING_KEY = "meowActingModel";
+
+const value = (v) => (typeof v === "function" ? v() : v);
+const named = (m) => (typeof m === "string" && m !== "" ? m : undefined);
+
+// The model of the loop whose call `context` (a tool use context) carries: the model its requests
+// go out on (modelFacts.model), else its last model layer's, else its loop model, else its
+// options' main loop model. undefined when none is a model name or reading one throws.
+export function actingModelOf(context) {
+  if (!context || typeof context !== "object") return undefined;
+  try {
+    const layer = Array.isArray(context.permissionLayers) ? context.permissionLayers.findLast((l) => l?.kind === "model") : undefined;
+    for (const read of [() => value(context.modelFacts)?.model, () => layer?.mainLoopModel, () => value(context.loopModel), () => context.options?.mainLoopModel]) {
+      const model = named(read());
+      if (model !== undefined) return model;
+    }
+  } catch {}
+  return undefined;
+}
+
+// Whether the call `context` carries was made by a registry model.
+export const actsForeign = (context) => foreignProviderOf(actingModelOf(context)) !== null;
+
+const judging = new AsyncLocalStorage();
+
+// Whether a classifier judgment with these options must run in a scope of its own: its call was
+// made by a registry model, or it runs inside another judgment's scope (which must not lend it
+// that call's model). A call by a first-party model outside any scope runs as upstream runs it.
+export function needsJudgingScope(options) {
+  const store = judging.getStore();
+  if (store !== undefined) return store.options !== options;
+  return foreignProviderOf(options?.[ACTING_KEY]) !== null;
+}
+
+// Runs `run` with the call these options carry as the judged call.
+export const judgeInScope = (options, run) => judging.run({ options, model: named(options?.[ACTING_KEY]) }, run);
+
+// The model of the call being judged; undefined outside a judgment or when the check named none.
+export const judgedModel = () => judging.getStore()?.model;
+
+// Whether the call being judged was made by a registry model.
+export const judgesForeignCall = () => foreignProviderOf(judgedModel()) !== null;

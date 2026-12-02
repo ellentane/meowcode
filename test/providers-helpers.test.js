@@ -168,7 +168,7 @@ suite("provider helpers (patch 77)", () => {
     };
     const localOff = async (getMainLoopModel, stands = {}) => (await linked(LOCAL_SWITCH_NEEDLE, { ...SESSION, getMainLoopModel, ...stands }))();
     // upstream's own answer: the line made inert
-    const upstream = await localOff(() => "claude-opus-5-5", { readsForeignModel: () => false });
+    const upstream = await localOff(() => "claude-opus-5-5", { readsForeignModel: () => false, judgesForeignCall: () => false });
     expect(upstream).toBe(true);
     expect(await localOff(() => "fake-sol")).toBe(false);
     expect(await localOff(() => "claude-opus-5-5")).toBe(upstream);

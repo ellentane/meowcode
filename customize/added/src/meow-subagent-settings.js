@@ -11,9 +11,10 @@
 //   routerBudget         dollars a month for the router, default 20
 //   routerAuditBudget    dollars a month for audits, default 5
 //   routerAuditModel     a key of AUDIT_MODELS, default opus-medium
-//   foreignClassifierModel  the auto-mode classifier's model while the main model is a registry
-//                        id: haiku | sonnet | opus | fable or a claude- id the registry does not
-//                        own, default haiku (patch 77-provider-helpers.js)
+//   foreignClassifierModel  the auto-mode classifier's model while the main model, or the model
+//                        whose call it judges, is a registry id: haiku | sonnet | opus | fable or
+//                        a claude- id the registry does not own, default haiku (patch
+//                        77-provider-helpers.js, meow-acting-model.js)
 //   subagentProviders    the providers subagents may use: a list of openai | google (in that order),
 //                        [] = none, null = the default (openai when signed in at start)
 //   foreignAutoMode      "yolo" | "classifier", default yolo: how auto mode runs a foreign model

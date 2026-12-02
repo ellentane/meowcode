@@ -10,10 +10,18 @@
 //                       the assistant message that made the call)
 //   server-queue        and the permission check does not wait in the API-only queue for it
 //   local-check         upstream's switch that turns its own local classifier off (in favour of the
-//                       API-side one) stays off while the main loop model is a registry id; it is
-//                       session-wide and sees no call, so it reads the main loop model
+//                       API-side one) stays off while the main loop model is a registry id, and
+//                       while the classifier judges a call a registry model made (a subagent's)
 //   classifier-setting  CLAUDE_CODE_AUTO_MODE_MODEL (and the server-configured classifier model)
 //                       ignore a registry id
+// The call's own model (meow-acting-model.js; controller ruling 23): the switch is
+// session-wide and the classifier's model choice sees no call, so the permission check names the
+// call's model to the classifier and the classifier judges inside a scope that holds it:
+//   acting-gate         the permission check adds the model of the loop that made the call
+//                       (actingModelOf its tool use context) to the local classifier's options
+//   acting-scope        the classifier runs a call a registry model made inside that scope; the
+//                       classifier and local-check lines read it (judgesForeignCall), so the call
+//                       is judged on foreignClassifierModel by the local classifier
 //   small-fast-model    ANTHROPIC_SMALL_FAST_MODEL ignores a registry id
 //   forks               prompt_suggestion, resume_cache_warm, auto_dream and away_summary return
 //                       nothing, before their first request (foreignForkOff in meow-models.js)
@@ -37,15 +45,21 @@ const PERMISSION_NEEDLE = "the server-side classifier does not run for this sess
 const LOCAL_SWITCH_NEEDLE = 'others: ["direct", "all", "direct_and_handoffs", "all_and_handoffs"]';
 // the session's main loop model getter, an upstream module found by its declaration (it moves)
 const MAIN_MODEL_NEEDLE = "\nfunction getMainLoopModel() {\n";
+// the permission check's local classifier call names its site
+const GATE_NEEDLE = 'localClassifierSite: "gate",';
+const ACTING = "meow-acting-model.js";
+const ACTING_KEY = "meowActingModel"; // ACTING_KEY in meow-acting-model.js
 
 const importOf = (file, name, module) => `import { ${name} } from "${specifier(file, module)}";`;
 const IMPORTS = {
   "web-search": [["foreignProviderOf", "meow-models.js"]],
   advisor: [["foreignProviderOf", "meow-models.js"]],
-  classifier: [["foreignProviderOf", "meow-models.js"], ["readSubagentSettings", "meow-subagent-settings.js"], ["classifierModelId", "meow-subagent-settings.js"]],
+  classifier: [["foreignProviderOf", "meow-models.js"], ["readSubagentSettings", "meow-subagent-settings.js"], ["classifierModelId", "meow-subagent-settings.js"], ["judgesForeignCall", ACTING]],
   "server-role": [["foreignProviderOf", "meow-models.js"]],
   "server-queue": [["foreignProviderOf", "meow-models.js"]],
-  "local-check": [["readsForeignModel", "meow-models.js"]],
+  "local-check": [["readsForeignModel", "meow-models.js"], ["judgesForeignCall", ACTING]],
+  "acting-gate": [["actingModelOf", ACTING]],
+  "acting-scope": [["needsJudgingScope", ACTING], ["judgeInScope", ACTING]],
   "classifier-setting": [["foreignProviderOf", "meow-models.js"]],
   "small-fast-model": [["foreignProviderOf", "meow-models.js"]],
   forks: [["foreignForkOff", "meow-models.js"]],
@@ -198,7 +212,7 @@ async function classifierShape(tree) {
   const probe = statementOf(fn, (n) => text.slice(n.start, n.end).includes(PROBE), `<statement holding ${PROBE}>`);
   if (probe.start < dmDecl.end) throw new AnchorMissing(`${where}: the ${PROBE} statement comes before \`let ${dm} = getDefaultModel();\``);
   const { lineStart, indent } = lineAt(text, probe.start, where);
-  const full = `${indent}if (foreignProviderOf(${dm})) return { value: ${alias}(classifierModelId(readSubagentSettings().foreignClassifierModel)), src: "default" }; ${mark("classifier")}\n`;
+  const full = `${indent}if (foreignProviderOf(${dm}) || judgesForeignCall()) return { value: ${alias}(classifierModelId(readSubagentSettings().foreignClassifierModel)), src: "default" }; ${mark("classifier")}\n`;
   return { key: "classifier", file: fn.file, text, where, edit: { at: lineStart, insert: full }, done: text.slice(lineStart - full.length, lineStart) === full, present: present(text, node, "classifier") };
 }
 
@@ -256,10 +270,10 @@ async function roleShape(tree) {
 // `let <mr> = <epe>(<ctx>.mode, <role>, ...) || ...;` and `let <co> = <a> ? <epe>(<ctx>.mode, <role>) : <mr>;`.
 // The line goes right after the last: those two would otherwise leave a call without an API
 // verdict waiting for one that never comes.
-async function queueShape(tree, refiner) {
-  // upstream holds the check in a top-level `var <name> = async (...) => { ... }`, not a function
-  // declaration: take the top-level statement holding the needle, then the innermost function
-  // holding the statements below (all four must share it)
+// upstream holds the permission check in a top-level `var <name> = async (...) => { ... }`, not a
+// function declaration: the top-level statement holding the needle, and every node under it (one
+// walk, shared by the server-queue and acting-gate shapes)
+async function permissionCheck(tree) {
   const file = fileWith(tree, PERMISSION_NEEDLE, "meowcode-engine.js");
   const text = tree.read(file);
   const ast = await parseModule(tree, file);
@@ -267,7 +281,12 @@ async function queueShape(tree, refiner) {
   if (text.indexOf(PERMISSION_NEEDLE, at + 1) >= 0) throw new AnchorMissing(`${file}: ${JSON.stringify(PERMISSION_NEEDLE)} occurs more than once`);
   const top = ast.program.body.find((n) => n.start <= at && at <= n.end);
   const where = `${file}: the permission check (holding ${JSON.stringify(PERMISSION_NEEDLE)})`;
-  const all = nodesUnder(top);
+  return { file, text, ast, top, where, all: nodesUnder(top) };
+}
+
+async function queueShape(check, refiner) {
+  // the innermost function holding the statements below (all four must share it)
+  const { file, text, where, all } = check;
   const functions = all.filter((n) => FUNCTIONS.has(n.type));
   const innermost = (n) => functions.filter((f) => f.start <= n.start && n.end <= f.end).reduce((a, b) => (b.start >= a.start ? b : a));
   const declarators = all.filter((n) => n.type === "VariableDeclaration" && n.kind === "let" && n.declarations.length === 1 && n.declarations[0].id.type === "Identifier");
@@ -296,6 +315,49 @@ async function queueShape(tree, refiner) {
   return after("server-queue", { file, node, text, where }, coDecl, `if (foreignProviderOf(${msg}?.message?.model)) ${mr} = ${coDecl.declarations[0].id.name} = false;`);
 }
 
+// In the permission check, the local classifier's call `<judge>(..., { localClassifierSite: "gate",
+// ..., agentId: <ctx>.agentId, ... })`: the line goes in as the options' first property, naming
+// the model of the loop that made the call. Also gives the classifier's name and its argument
+// count (the options come last), for the acting-scope shape.
+function gateShape(check) {
+  const { file, text, where, all } = check;
+  const prop = (obj, key) => obj.properties.find((p) => p.type === "ObjectProperty" && !p.computed && id(p.key, key));
+  const calls = all.filter((n) => {
+    const opts = n.type === "CallExpression" ? n.arguments.at(-1) : null;
+    const site = opts?.type === "ObjectExpression" ? prop(opts, "localClassifierSite") : null;
+    return site?.value.type === "StringLiteral" && site.value.value === "gate";
+  });
+  if (calls.length !== 1) throw new AnchorMissing(`${where}: ${calls.length} calls pass \`{ ${GATE_NEEDLE} ... }\`, not one`);
+  const [call] = calls;
+  const opts = call.arguments.at(-1);
+  const agent = prop(opts, "agentId")?.value;
+  if (call.callee.type !== "Identifier" || agent?.type !== "MemberExpression" || agent.computed || agent.object.type !== "Identifier" || !id(agent.property, "agentId"))
+    throw new AnchorMissing(`${where}: the local classifier call no longer reads \`<judge>(..., { ${GATE_NEEDLE} ..., agentId: <ctx>.agentId })\``);
+  const site = prop(opts, "localClassifierSite");
+  if (opts.properties[0] !== site && !(opts.properties[0].type === "ObjectProperty" && id(opts.properties[0].key, ACTING_KEY) && opts.properties[1] === site))
+    throw new AnchorMissing(`${where}: localClassifierSite is no longer the local classifier options' first property`);
+  const { lineStart, indent } = lineAt(text, site.start, where);
+  const full = `${indent}${ACTING_KEY}: actingModelOf(${agent.object.name}), ${mark("acting-gate")}\n`;
+  const shape = { key: "acting-gate", file, text, where, edit: { at: lineStart, insert: full }, done: text.slice(lineStart - full.length, lineStart) === full, present: text.slice(opts.start, opts.end).includes(`${mark("acting-gate")}\n`) };
+  return { ...shape, judge: call.callee.name, arity: call.arguments.length };
+}
+
+// The classifier the gate calls, `async function <judge>(<a>, ..., <options>)` in the same module:
+// its first statement re-enters it inside a scope holding the call's model, when that call needs
+// one (needsJudgingScope).
+async function scopeShape(tree, { file, judge, arity }) {
+  const ast = await parseModule(tree, file);
+  const text = tree.read(file);
+  const decls = ast.program.body.filter((n) => n.type === "FunctionDeclaration" && id(n.id, judge));
+  if (decls.length !== 1) throw new AnchorMissing(`${file}: ${decls.length} top-level declarations of the local classifier ${judge}, not one`);
+  const [node] = decls;
+  const where = `${file}: ${judge} (the local classifier the permission check calls)`;
+  const params = node.params.map((p) => (p.type === "Identifier" ? p.name : null));
+  if (!node.async || params.length !== arity || params.some((p) => !p)) throw new AnchorMissing(`${where} is no longer an async function of ${arity} plain parameters`);
+  const opts = params.at(-1);
+  return first("acting-scope", { file, node, text, where }, `if (needsJudgingScope(${opts})) return judgeInScope(${opts}, () => ${judge}(${params.join(", ")}));`);
+}
+
 // The local-check switch: a function whose body holds one top-level try; the line is that try
 // block's first statement. readsForeignModel swallows a throw from the getter, so a failed read
 // leaves the switch to upstream's own logic below, never to its catch.
@@ -304,14 +366,19 @@ async function localCheckShape(tree) {
   const tries = fn.node.body.body.filter((n) => n.type === "TryStatement");
   if (tries.length !== 1) throw new AnchorMissing(`${fn.where}: ${tries.length} top-level try statements, not one`);
   const getter = fileWith(tree, MAIN_MODEL_NEEDLE, "services/api/cloud/cloud-provider-cache.js");
-  const shape = first("local-check", { ...fn, node: { ...tries[0].block, start: fn.node.start, end: fn.node.end, body: tries[0].block } }, "if (readsForeignModel(getMainLoopModel)) return false;");
+  const shape = first("local-check", { ...fn, node: { ...tries[0].block, start: fn.node.start, end: fn.node.end, body: tries[0].block } }, "if (readsForeignModel(getMainLoopModel) || judgesForeignCall()) return false;");
   return { ...shape, extraImports: [`import { getMainLoopModel } from "${specifier(fn.file, getter)}";`] };
 }
 
 async function shapes(tree) {
   // grouped by file (patch.js keeps only the last few parses)
   const role = await roleShape(tree);
-  return [webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(tree, role.refiner), await smallFastShape(tree), await localCheckShape(tree)];
+  const check = await permissionCheck(tree);
+  const gate = gateShape(check);
+  return [
+    webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(check, role.refiner), gate, await scopeShape(tree, gate),
+    await smallFastShape(tree), await localCheckShape(tree),
+  ];
 }
 
 const occurrences = (text, needle) => text.split(needle).length - 1;
