@@ -419,8 +419,9 @@ test("every gpt-* id is owned by openai, unlisted and conservative when no list 
   expect(foreignProviderOf("gpt")).toBe("openai");
   for (const id of ["gpt5", "gptx", "claude-gpt-1", "opus", "sonnet[1m]"]) expect(foreignProviderOf(id)).toBeNull();
   expect(listedEntries()).toEqual([]);
-  seedOpenAI(configDir); reloadForeignList();
-  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: true, contextWindow: 500000, defaultEffort: "low" });   // a stray is never frozen
+  const NOVA = { ...ROWS[0], id: "gpt-7-nova", displayName: "GPT-7-Nova", effortLevels: ["low", "high"], defaultEffort: "high" };
+  seedOpenAI(configDir, { rows: [NOVA, ...ROWS] }); reloadForeignList();
+  expect(registryEntry("gpt-7-nova")).toMatchObject({ listed: true, hasFacts: false, contextWindow: 500000, effortLevels: ["low", "high"], defaultEffort: "high" });   // a stray is never frozen
 });
 // Preflight I4: an entry the registry owned before any list listed it (a docs-facts one, with no
 // model cache yet) was never sent, so the first list that lists it gives its fields; from then on
