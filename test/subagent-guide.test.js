@@ -524,6 +524,16 @@ suite("the launch clamp on a registry id", () => {
     expect(clampSubagentChoice({ model: "gpt", effort: "low" }, {}, { refuse: false }).effort).toBe("medium");
     expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "MED" }, {}, { refuse: false })).toEqual({ model: "gpt-6.2-sol", effort: "MED", notes: [] });
   });
+  test("a fitted level above the user's effort cap says so", () => {
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["medium", "high"], defaultEffort: "medium" }] }); _resetRegistry();
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "high" }, { maxEffort: "low" }, { refuse: false }))
+      .toEqual({ model: "gpt-6.2-sol", effort: "medium", notes: ["effort capped from high", "effort low is not one of GPT-6.2-Sol's levels", "effort medium is above your effort cap (low)"] });
+    // at or under the cap, no such note
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "xhigh" }, { maxEffort: "high" }, { refuse: false }).notes).toEqual(["effort capped from xhigh"]);
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "low" }, {}, { refuse: false }).notes).toEqual(["effort low is not one of GPT-6.2-Sol's levels"]);
+    // an effort note: the launch line shows it beside the effort
+    expect(launchLine({ model: "gpt-6.2-sol", effort: "medium", context: "fresh", notes: ["effort medium is above your effort cap (low)"] })).toBe("model: gpt-6.2-sol · effort: medium (effort medium is above your effort cap (low)) · context: fresh");
+  });
   test("a fitted level is one a subagent can run at: never max, never a word upstream lacks", () => {
     seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["minimal", "medium", "max"], defaultEffort: "medium" }] }); _resetRegistry();
     expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "xhigh" }, {}, { refuse: false }).effort).toBe("medium");

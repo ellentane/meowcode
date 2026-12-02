@@ -164,6 +164,8 @@ export function clampSubagentChoice({ model, effort } = {}, { maxModel, maxEffor
     const fitted = fitToLevels(level(outEffort), entry.effortLevels);
     if (fitted !== null) {
       notes.push(`effort ${level(outEffort)} is not one of ${entry.displayName}'s levels`);
+      // the model's lowest level can be above the cap: it runs there, and the line says so
+      if (EFFORTS.includes(capLevel) && EFFORTS.indexOf(fitted) > EFFORTS.indexOf(capLevel)) notes.push(`effort ${fitted} is above your effort cap (${capLevel})`);
       outEffort = fitted;
     }
   }
