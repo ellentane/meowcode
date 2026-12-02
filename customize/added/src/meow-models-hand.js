@@ -3,8 +3,9 @@
 // account lists; nothing here makes a model exist except the fake provider's rows.
 
 // One row per provider: names, sign-in command, the messages upstream shows, the id tag
-// (`req-<tag>-...`, `msg-<tag>-...`), and the plan line and usage link a plan-limit error ends
-// with (null where the provider has none).
+// (`req-<tag>-...`, `msg-<tag>-...`), the plan line and usage link a plan-limit error ends
+// with (null where the provider has none), and the name of the model list and the command that
+// shows it.
 export const PROVIDERS = {
   openai: {
     name: "OpenAI",
@@ -15,6 +16,8 @@ export const PROVIDERS = {
     idTag: "oa",
     planLine: "Using ChatGPT plan",
     manageUsageUrl: "https://chatgpt.com/settings/usage",
+    listName: "ChatGPT",
+    modelsCommand: "/openai models",
   },
   google: {
     name: "Google",
@@ -25,6 +28,8 @@ export const PROVIDERS = {
     idTag: "gg",
     planLine: null,
     manageUsageUrl: null,
+    listName: "Antigravity",
+    modelsCommand: "/gemini models",
   },
   fake: {
     name: "Fake provider",
@@ -35,6 +40,8 @@ export const PROVIDERS = {
     idTag: "fk",
     planLine: null,
     manageUsageUrl: null,
+    listName: "fake",
+    modelsCommand: null,
   },
 };
 

@@ -15,7 +15,7 @@ import { loadFixture, oaCompleted, oaIncomplete, oaStream, oaText } from "./supp
 import { MSG_URL, post, sseEvents, user } from "./support/fake-provider.js";
 import { openTree } from "../tools/fork/lib/patch.js";
 import { factoryOf } from "../customize/patches/75-provider-routing.js";
-import { _resetRegistry } from "../customize/added/src/meow-models.js";
+import { _resetRegistry, reloadForeignList } from "../customize/added/src/meow-models.js";
 import { createOpenAIAuth, readStore } from "../customize/added/src/meow-openai-auth.js";
 import { writeModelCache } from "../customize/added/src/meow-openai-models.js";
 import { openaiTranslator } from "../customize/added/src/meow-openai-wire.js";
@@ -184,7 +184,41 @@ test("a skipped stop's follow-up keeps the session-id", async () => {
   expect(fake.requests("responses")[1].body.input.at(-1)).toEqual({ role: "user", content: [{ type: "input_text", text: "continue" }] });
 });
 
+// Ruling 68 (c): an id the list does not hold is refused before any request, and before any token.
+const NO_LIST = "OpenAI is unavailable right now: the ChatGPT model list hasn't been fetched yet; run /openai models";
 const refusedWith = async (res, failure) => { expect(res.status).toBe(422); expect(await res.json()).toEqual(markedErrorBody("openai", failure)); };
+const nothingSent = () => { expect(fake.requests("responses")).toEqual([]); expect(fake.requests("token")).toEqual([]); };
+test("an id the list does not hold is refused with the not-listed line, nothing sent", async () => {
+  seedOpenAI(configDir, { rows: [ROWS[1]], expiresAt: s(clock) + 10 }); _resetRegistry();   // a due token too: no refresh for a refused request
+  await refusedWith(await send(), { kind: "terminal", code: "not_listed", message: "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
+  nothingSent();
+});
+test("with no model list at all, an id is refused with the no-list line, nothing sent", async () => {
+  cleanProviders(); seedOpenAI(configDir, { rows: null, expiresAt: s(clock) + 10 }); _resetRegistry();
+  await refusedWith(await send(), { kind: "terminal", code: "no_model_list", message: NO_LIST });
+  await refusedWith(await send({ stream: false }), { kind: "terminal", code: "no_model_list", message: NO_LIST });   // a fold too
+  nothingSent();
+});
+test("the gpt alias with no target gets the no-list line", async () => {
+  cleanProviders(); seedOpenAI(configDir, { rows: null }); _resetRegistry();
+  f = createProviderFetch({ provider: "openai", model: "gpt", cacheKey: "sess-1" }, { timeScale: 0.005, sleep: async () => {} });
+  await refusedWith(await send({ model: "gpt" }), { kind: "terminal", code: "no_model_list", message: NO_LIST });
+  nothingSent();
+});
+test("signed out, an unlisted id gets the login line first", async () => {
+  cleanProviders(); seedOpenAI(configDir, { rows: [ROWS[1]], signedIn: false }); _resetRegistry();
+  await refusedWith(await send(), { kind: "auth", code: null, message: "GPT models need `/openai login`" });
+  cleanProviders(); seedOpenAI(configDir, { rows: null, signedIn: false }); _resetRegistry();
+  await refusedWith(await send(), { kind: "auth", code: null, message: "GPT models need `/openai login`" });
+  nothingSent();
+});
+test("a list that drops the id mid-session refuses its next request", async () => {
+  await sseEvents(await send());
+  expect(fake.requests("responses").length).toBe(1);
+  writeModelCache(CLIENT, [ROWS[1]], { nowS: s(clock) }); reloadForeignList();
+  await refusedWith(await send(), { kind: "terminal", code: "not_listed", message: "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
+  expect(fake.requests("responses").length).toBe(1);
+});
 // Finding 4: count_tokens is no GPT request, so it never refreshes a token.
 test("count_tokens with a due token answers its estimate and refreshes nothing", async () => {
   seedOpenAI(configDir, { expiresAt: s(clock) + 10 });                                  // inside the refresh window
@@ -289,8 +323,8 @@ describe.skipIf(!SRC)("composition root", () => {
     seedOpenAI(configDir, { expiresAt: s(Date.now()) + 3600, fetchedAt: s(Date.now()) - 7200 });
     fake.setModels({ models: [...MODELS_JSON.models, { ...MODELS_JSON.models[0], slug: "gpt-7-nova", display_name: "GPT-7-Nova" }] });
     const { registryEntry } = await import(`${SRC}/meow-models.js`);
-    expect(registryEntry("gpt-7-nova")).toBeNull();
+    expect(registryEntry("gpt-7-nova")).toMatchObject({ provider: "openai", listed: false });   // a gpt-* id no list names (ruling 68)
     expect(await refreshModelsIfStale()).toBe("refreshed"); expect(fake.requests("models").length).toBe(1);
-    expect(registryEntry("gpt-7-nova")).toMatchObject({ provider: "openai" });   // the running process sees the new list
+    expect(registryEntry("gpt-7-nova")).toMatchObject({ provider: "openai", listed: true, displayName: "GPT-7-Nova" });   // the running process sees the new list
   });
 });

@@ -30,7 +30,8 @@ suite("the model catalog follows the account's list", () => {
     expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });
     writeModelCache(CLIENT, [ROWS[0]], { nowS: 2 });              // and a later one drops gpt-6-luna
     reloadForeignList();
-    expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: false });
+    expect(registryEntry("gpt-6-luna")).toMatchObject({ provider: "openai", listed: false });   // ruling 68: still owned, unlisted
+    expect(caps("gpt-6-luna", [])).toMatchObject({ recognized: true, modelContextWindow: 272000 });   // so its catalog entry stays
   }, 120000);
 
   test("a cached claude id leaves the real claude catalog entry intact across an add and a reload", async () => {
@@ -51,7 +52,8 @@ suite("the model catalog follows the account's list", () => {
     reloadForeignList();
     expect(index.entriesById.get("claude-opus-5-5")).toBe(real); expect(JSON.stringify(real)).toBe(snapshot);
     expect(index.catalogIdByProviderId.get("claude-opus-5-5")).toBe(real.id);
-    expect(index.entriesById.has("gpt-6-luna")).toBe(false);
+    expect(index.entriesById.has("gpt-6-luna")).toBe(true);           // dropped from the list, still owned (ruling 68)
+    expect(registryEntry("gpt-6-luna").listed).toBe(false);
     expect(caps("claude-opus-5-5", [])).toMatchObject({ recognized: true });
   }, 120000);
 });

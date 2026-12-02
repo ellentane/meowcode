@@ -3,9 +3,12 @@
 // meow-models.js reads the cache once at start and again when told the list changed.
 //
 // The cache file, <config dir>/providers/openai-models.json:
-//   { version: 1, accounts: { <issued client id>: { fetchedAt: <Unix seconds>, rows: [ListedRow] } } }
+//   { version: 1, accounts: { <issued client id>: { fetchedAt: <Unix seconds>, rows: [ListedRow],
+//                                                   dropped?: [ListedRow] } } }
 // ListedRow = { id, displayName, contextWindow?, effortLevels?, defaultEffort?, parallelToolCalls?,
 //               imageInput, pdfInput, description? } with the id in lower case.
+// `dropped` holds the rows an earlier list had and a later one left out, as they last were: the
+// registry still owns those ids, unlisted, so a restart never hands one to the first-party route.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -100,27 +103,39 @@ function readCacheFile(file) {
   }
 }
 
+// Clean rows, without repeats, leaving out any id `taken` already holds.
+function cleanRows(raws, taken = []) {
+  const rows = [];
+  for (const raw of Array.isArray(raws) ? raws : []) {
+    const row = cleanRow(raw);
+    if (row && !rows.some((r) => r.id === row.id) && !taken.some((r) => r.id === row.id)) rows.push(row);
+  }
+  return rows;
+}
+
 // The account's cached list, or null when there is none (no file, unreadable, another version, an
-// account the file does not hold). Never throws.
+// account the file does not hold): { fetchedAt, rows, dropped }, where an id is in one of the two
+// lists only. Never throws.
 export function readModelCache(clientId, file = modelsFile()) {
   if (typeof clientId !== "string" || !clientId) return null;
   const entry = readCacheFile(file)?.accounts[clientId];
   if (!isObject(entry) || typeof entry.fetchedAt !== "number" || !Number.isFinite(entry.fetchedAt) || entry.fetchedAt < 0 || !Array.isArray(entry.rows)) return null;
-  const rows = [];
-  for (const raw of entry.rows) {
-    const row = cleanRow(raw);
-    if (row && !rows.some((r) => r.id === row.id)) rows.push(row);
-  }
-  return { fetchedAt: Math.floor(entry.fetchedAt), rows };
+  const rows = cleanRows(entry.rows);
+  return { fetchedAt: Math.floor(entry.fetchedAt), rows, dropped: cleanRows(entry.dropped, rows) };
 }
 
 // Owner-only and atomic, with the token file's rule: a temp file in the same directory, fsync,
-// rename. The other accounts' lists are kept; a file that cannot be read is replaced.
+// rename. The other accounts' lists are kept; a file that cannot be read is replaced. Every id the
+// account's cached list had, listed or dropped, that `rows` leaves out is kept as dropped, as it
+// last was: ownership of an id never shrinks.
 export function writeModelCache(clientId, rows, { nowS, file = modelsFile() }) {
   if (typeof clientId !== "string" || !clientId) throw new TypeError("writeModelCache: no client id");
   if (typeof nowS !== "number" || !Number.isFinite(nowS)) throw new TypeError("writeModelCache: nowS is Unix seconds");
   const accounts = { ...(readCacheFile(file)?.accounts ?? {}) };
-  accounts[clientId] = { fetchedAt: Math.floor(nowS), rows: rows.map(cleanRow).filter(Boolean) };
+  const before = readModelCache(clientId, file);
+  const listed = cleanRows(rows);
+  const dropped = cleanRows([...(before?.rows ?? []), ...(before?.dropped ?? [])], listed);
+  accounts[clientId] = { fetchedAt: Math.floor(nowS), rows: listed, ...(dropped.length ? { dropped } : {}) };
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (dir === providersDir()) fs.chmodSync(dir, 0o700);
@@ -141,13 +156,15 @@ export function writeModelCache(clientId, rows, { nowS, file = modelsFile() }) {
 }
 
 // What the registry takes at start: whether the active account is signed in, its issued client id,
-// and its cached rows, signed in or not (a signed-out start-up still owns the ids). Never throws.
+// and its cached rows, listed and dropped, signed in or not (a signed-out start-up still owns the
+// ids). Never throws.
 export function readOpenAIStart() {
   try {
     const store = readStore();
     const clientId = activeRecord(store) ? store.active_client_id : null;
-    return { signedIn: isSignedIn(store), clientId, rows: (clientId && readModelCache(clientId)?.rows) || [] };
+    const cached = clientId ? readModelCache(clientId) : null;
+    return { signedIn: isSignedIn(store), clientId, rows: cached?.rows ?? [], dropped: cached?.dropped ?? [] };
   } catch {
-    return { signedIn: false, clientId: null, rows: [] };
+    return { signedIn: false, clientId: null, rows: [], dropped: [] };
   }
 }

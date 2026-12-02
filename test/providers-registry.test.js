@@ -20,7 +20,8 @@ beforeEach(() => _resetRegistry());
 test("only the fake's ids are owned in 1a, and only with MEOWCODE_FAKE_PROVIDER", () => {
   expect(foreignProviderOf("fake-sol")).toBe("fake");
   expect(foreignProviderOf("fake-luna")).toBe("fake");
-  for (const id of ["claude-opus-5-5", "haiku", "gpt-6.1-sol", "", undefined, null, 42]) expect(foreignProviderOf(id)).toBeNull();
+  for (const id of ["claude-opus-5-5", "haiku", "", undefined, null, 42]) expect(foreignProviderOf(id)).toBeNull();
+  expect(foreignProviderOf("gpt-6.1-sol")).toBe("openai");   // ruling 68: every gpt-* id is OpenAI's, listed or not
   const saved = process.env.MEOWCODE_FAKE_PROVIDER; delete process.env.MEOWCODE_FAKE_PROVIDER; _resetRegistry();
   expect(foreignProviderOf("fake-sol")).toBeNull();
   process.env.MEOWCODE_FAKE_PROVIDER = saved;

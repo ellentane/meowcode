@@ -3,6 +3,10 @@
 // Sources, in order of precedence per field: the account's model list (the cached one, read once
 // at start and again on reloadForeignList), the docs facts (meow-models-facts.js), the hand-kept
 // table (meow-models-hand.js), conservative defaults.
+// Ownership never shrinks (ruling 68): an id the registry has owned stays owned for the process,
+// with the entry it was first built with, and an id a list drops is owned unlisted (the model
+// cache keeps it as dropped, so a restart owns it too). `gpt` and every `gpt-*` id are OpenAI's
+// whether listed or not: no other provider serves one. The provider fetch refuses an unlisted id.
 // Learned context windows live apart from the registry (providers/windows.json) and are
 // applied on read. No network: this module only reads and writes that one small file.
 import fs from "node:fs";
@@ -46,14 +50,14 @@ function finishEntry(id, fields) {
   });
 }
 
-function fromSources(id, provider, facts, listedRow, hand) {
+function fromSources(id, provider, facts, listedRow, hand, listed = !!listedRow) {
   const base = CONSERVATIVE[provider];
   const modalities = Array.isArray(facts?.modalities) ? facts.modalities : null;
   return finishEntry(id, {
     provider,
     displayName: listedRow?.displayName ?? facts?.displayName ?? hand?.displayName ?? id,
     hasFacts: !!facts,
-    listed: !!listedRow,
+    listed,
     contextWindow: listedRow?.contextWindow ?? Math.min(facts?.contextWindow ?? base.contextWindow, hand?.contextCap ?? Infinity),
     maxOutput: facts?.maxOutput ?? base.maxOutput,
     effortLevels: listedRow?.effortLevels?.length ? listedRow.effortLevels : facts?.effortLevels ?? base.effortLevels,
@@ -75,43 +79,75 @@ function fromSources(id, provider, facts, listedRow, hand) {
 const UPSTREAM_ALIASES = new Set(["opus", "sonnet", "haiku", "fable", "opusplan", "best"]);
 const isRefusedKey = (key) => key.startsWith("claude") || UPSTREAM_ALIASES.has(key.trim());
 
-// Pure. The ids owned are the docs facts', the listed ones and, when enabled, the fake's. A
-// hand-kept row alone owns nothing. Every key is lower case, however the source spelled it: a
-// mixed-case id from a list would otherwise reach the router as an id nobody owns. Learned
-// windows are not applied here.
-export function buildRegistry({ handKept, facts, listed, fakeEnabled }) {
+// Pure. The ids owned are the docs facts', the listed ones, the unlisted ones (rows a list dropped:
+// owned, with their last known fields, but not listed) and, when enabled, the fake's. A hand-kept
+// row alone owns nothing. Every key is lower case, however the source spelled it: a mixed-case id
+// from a list would otherwise reach the router as an id nobody owns. Learned windows are not
+// applied here.
+export function buildRegistry({ handKept, facts, listed, unlisted, fakeEnabled }) {
   const lowered = (table) => new Map(Object.entries(table ?? {}).map(([id, row]) => [id.toLowerCase(), row]));
   const factsByKey = lowered(facts), handByKey = lowered(handKept);
-  const owned = new Map(); // key -> { provider, listedRow }
+  const owned = new Map(); // key -> { provider, listedRow, isListed }
   for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider] && !isRefusedKey(key)) owned.set(key, { provider: row.provider });
   for (const provider of Object.keys(CONSERVATIVE)) {
-    for (const row of listed?.[provider] ?? []) {
-      // a key lookups can never reach (padded, or carrying [1m]) is refused too: registryEntry
-      // reads every id through keyOf, and a row it cannot find would still be listed
-      if (typeof row?.id !== "string" || !row.id || isRefusedKey(row.id.toLowerCase()) || keyOf(row.id) !== row.id.toLowerCase()) continue;
-      owned.set(row.id.toLowerCase(), { provider, listedRow: row });
+    for (const [rows, isListed] of [[listed?.[provider], true], [unlisted?.[provider], false]]) {
+      for (const row of rows ?? []) {
+        // a key lookups can never reach (padded, or carrying [1m]) is refused too: registryEntry
+        // reads every id through keyOf, and a row it cannot find would still be listed
+        if (typeof row?.id !== "string" || !row.id || isRefusedKey(row.id.toLowerCase()) || keyOf(row.id) !== row.id.toLowerCase()) continue;
+        if (!isListed && owned.get(row.id.toLowerCase())?.listedRow) continue; // a listed row wins
+        owned.set(row.id.toLowerCase(), { provider, listedRow: row, isListed });
+      }
     }
   }
   const registry = new Map();
-  for (const [key, { provider, listedRow }] of owned) registry.set(key, fromSources(key, provider, factsByKey.get(key), listedRow, handByKey.get(key)));
+  for (const [key, { provider, listedRow, isListed }] of owned) {
+    registry.set(key, fromSources(key, provider, factsByKey.get(key), listedRow, handByKey.get(key), !!listedRow && isListed));
+  }
   if (fakeEnabled) for (const [id, fields] of Object.entries(FAKE_MODELS)) registry.set(id, finishEntry(id, fields));
   return registry;
 }
 
 // What the process saw of the OpenAI account when the registry was first used: whether it was
 // signed in, and the active account's cached list. Frozen for the session; signedInAtStart reads
-// it. The rows are what the registry owns until reloadForeignList replaces them.
+// it. The rows are the list until reloadForeignList reads the cache again.
 let start = null;
-let listedOpenAI = null;
+let cachedOpenAI = null; // { rows, dropped } read by the last reloadForeignList
 const openaiStart = () => (start ??= readOpenAIStart());
+const openaiCache = () => cachedOpenAI ?? openaiStart();
+
+// Every entry the registry has owned in this process, as it was first built: a later list changes
+// only whether it is listed, never its fields, so a reload never changes the request an in-use
+// model sends (its effort, its parallel tool calls) and never costs a cache miss.
+const everOwned = new Map();
+const withListed = (entry, listed) => (entry.listed === listed ? entry : freezeEntry({ ...entry, listed }));
 
 let memo = null;
 function registry() {
   if (!memo) {
-    const listed = { openai: listedOpenAI ?? openaiStart().rows };
-    memo = buildRegistry({ handKept: HAND_KEPT, facts: DOCS_FACTS, listed, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER });
+    const { rows, dropped } = openaiCache();
+    const built = buildRegistry({
+      handKept: HAND_KEPT, facts: DOCS_FACTS, listed: { openai: rows }, unlisted: { openai: dropped ?? [] }, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER,
+    });
+    memo = new Map();
+    for (const [key, entry] of built) {
+      const kept = everOwned.get(key);
+      if (!kept) everOwned.set(key, entry);
+      memo.set(key, kept ? withListed(kept, entry.listed) : entry);
+    }
+    for (const [key, kept] of everOwned) if (!memo.has(key)) memo.set(key, withListed(kept, false));
   }
   return memo;
+}
+
+// An id no list or facts row names, owned by the provider its prefix names: conservative, unlisted.
+const PREFIX_OWNERS = [["gpt-", "openai"]];
+const strays = new Map();
+function strayEntry(key) {
+  const owner = PREFIX_OWNERS.find(([prefix]) => key.startsWith(prefix))?.[1];
+  if (!owner || isRefusedKey(key)) return undefined;
+  if (!strays.has(key)) strays.set(key, fromSources(key, owner, undefined, null, Object.hasOwn(HAND_KEPT, key) ? HAND_KEPT[key] : undefined, false));
+  return strays.get(key);
 }
 
 // ---- aliases and the sign-in snapshot --------------------------------------------------------------
@@ -132,15 +168,30 @@ export function setForeignSettingsReader(fn) {
   settingsReader = typeof fn === "function" ? fn : null;
 }
 
-// The ids of the provider's list, in the list's order, that the registry still owns.
+// The ids of the provider's list, in the list's order, that the registry owns and lists.
 function listedIds(provider) {
-  const rows = provider === "openai" ? listedOpenAI ?? openaiStart().rows : [];
+  const rows = provider === "openai" ? openaiCache().rows : [];
   const reg = registry();
-  return rows.map((row) => row.id.toLowerCase()).filter((id) => reg.get(id)?.provider === provider);
+  return rows.map((row) => row.id.toLowerCase()).filter((id) => reg.get(id)?.provider === provider && reg.get(id).listed);
 }
 
+// Whether the provider has a model list this process can use: one listed id at least.
+export const hasForeignList = (provider) => listedIds(provider).length > 0;
+
+// Why the provider fetch refuses an entry ({ code, message }), or null when it may be sent: an id the list does not
+// hold is never sent (a GPT conversation never reaches another route, and a request the plan
+// refuses wastes nothing). The fake keeps no list. With no list at all (none fetched yet, or the
+// gpt alias with no target) the answer says so instead.
+export function unlistedRefusal(entry) {
+  if (!entry || entry.listed || entry.provider === "fake") return null;
+  const info = providerInfo(entry.provider);
+  if (!hasForeignList(entry.provider)) return { code: "no_model_list", message: `${info.name} is unavailable right now: the ${info.listName} model list hasn't been fetched yet; run ${info.modelsCommand}` };
+  return { code: "not_listed", message: notListedText(entry) };
+}
+export const notListedText = (entry) => `${entry.id} is not on your ${entry.planLabel}'s model list; ${providerInfo(entry.provider).modelsCommand} shows the models you can use.`;
+
 // The alias's target: the setting when it names a listed id of the alias's provider, else the first
-// listed one, else null. Frozen for the session once found (until a refresh drops it, below), but
+// listed one, else null. Frozen for the session once found (until a refresh unlists it, below), but
 // only by a call that could read the settings: no reader installed yet (patch 80's alias row can run first) or one that throws counts
 // as "no setting" and is not remembered, and an empty list is not remembered either, so a list that
 // arrives later still gives the alias a target.
@@ -150,12 +201,13 @@ export function aliasTarget(name) {
   if (key === null) return null;
   const provider = FOREIGN_ALIASES[key];
   // A found target stays for the session (the Agent enum and the guide are built from it) for as
-  // long as the registry still owns it. A refresh that dropped it would leave an id nobody owns,
-  // which upstream would send down the first-party route, so the freeze is lifted and the alias resolves
-  // again from the current list: the setting if listed, else the first listed id, else null.
+  // long as the list still holds it. A refresh that dropped it leaves an id the fetch refuses, so
+  // the freeze is lifted and the alias resolves again from the current list: the setting if
+  // listed, else the first listed id, else null (the placeholder, which the fetch refuses too).
   if (frozenTargets.has(key)) {
     const frozen = frozenTargets.get(key);
-    if (registry().get(frozen)?.provider === provider) return frozen;
+    const entry = registry().get(frozen);
+    if (entry?.provider === provider && entry.listed) return frozen;
     frozenTargets.delete(key);
   }
   let setting = null, read = false;
@@ -215,7 +267,7 @@ function learnedWindows() {
 export function registryEntry(model) {
   const key = keyOf(model);
   const alias = aliasKey(key);
-  const entry = key === null ? undefined : alias !== null ? (registry().get(aliasTarget(alias)) ?? placeholderFor(alias)) : registry().get(key);
+  const entry = key === null ? undefined : alias !== null ? (registry().get(aliasTarget(alias)) ?? placeholderFor(alias)) : registry().get(key) ?? strayEntry(key);
   if (!entry) return null;
   const window = learnedWindows()[entry.id];
   return window === undefined ? entry : Object.freeze({ ...entry, contextWindow: window });
@@ -330,14 +382,18 @@ export function addForeignEntries(index) {
   return index;
 }
 
-// The account's list changed (a refresh wrote the cache, or the account did): own the ids the
-// cached list now holds, and bring upstream's catalog index, if it is built, up to date so a new id
-// has its capabilities, its window and no "unrecognized model" warning. The sign-in snapshot stays
-// as it was at start, and so do alias targets already found.
+// The account's list changed (a refresh wrote the cache, or the account did): list the ids the
+// cached list now holds, own the new ones, keep every id already owned (unlisted when the list
+// dropped it, with the fields it was first built with), and bring upstream's catalog index, if it is
+// built, up to date so a new id has its capabilities, its window and no "unrecognized model"
+// warning. The sign-in snapshot stays as it was at start; an alias target already found stays
+// unless the list dropped it (aliasTarget then resolves it again).
 export function reloadForeignList() {
   openaiStart(); // take the sign-in snapshot first: a reload caused by a login must not be what start saw
-  listedOpenAI = readOpenAIStart().rows;
+  const { rows, dropped } = readOpenAIStart();
+  cachedOpenAI = { rows, dropped };
   memo = null;
+  strays.clear();
   if (catalogIndex) addForeignEntries(catalogIndex);
 }
 
@@ -383,13 +439,15 @@ export function foreignForkOff(forkLabel, model) {
   return FOREIGN_FORKS_OFF.includes(forkLabel) && foreignProviderOf(model) !== null;
 }
 
-// Tests only: drop the memo, the learned map, the alias targets and the start snapshot so env and
-// file changes apply. The catalog index is upstream's and is kept; the next addForeignEntries or
-// reloadForeignList brings it up to date.
+// Tests only: drop the memo, the learned map, the alias targets, the ids ever owned and the start
+// snapshot so env and file changes apply. The catalog index is upstream's and is kept; the next
+// addForeignEntries or reloadForeignList brings it up to date.
 export function _resetRegistry() {
   memo = null;
   learned = null;
   start = null;
-  listedOpenAI = null;
+  cachedOpenAI = null;
+  everOwned.clear();
+  strays.clear();
   frozenTargets.clear();
 }

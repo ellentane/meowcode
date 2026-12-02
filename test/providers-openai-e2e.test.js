@@ -13,13 +13,13 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { MISS_WARNING } from "../customize/added/src/meow-cache-monitor.js";
-import { MODEL_LIST_MAX_AGE_S } from "../customize/added/src/meow-openai-models.js";
+import { MODEL_LIST_MAX_AGE_S, writeModelCache } from "../customize/added/src/meow-openai-models.js";
 import { encodeToolId } from "../customize/added/src/meow-openai-wire.js";
 import { SALT_FILE, deriveCacheKey } from "../customize/added/src/meow-provider-cache-key.js";
 import { appendOnlyBreaks, openaiView } from "./support/append-only.js";
 import { startFakeOpenAI } from "./support/fake-openai.js";
 import { claudeReply, startFakeProvider } from "./support/fake-provider.js";
-import { seedOpenAI } from "./support/openai-env.js";
+import { CLIENT, ROWS, seedOpenAI } from "./support/openai-env.js";
 import { loadFixture, oaCall, oaCompleted, oaIncomplete, oaReasoning, oaStream, oaText } from "./support/openai-stream.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 
@@ -344,6 +344,49 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     expect(appendOnlyBreaks(qs, openaiView)).toEqual([]);
     expect(appendOnlyBreaks(qs, (q) => ({ head: null, items: q.body.input }))).toEqual([2]); // the null path is what keeps it clean
   }, 60000);
+
+  // Ruling 68: an id the list does not hold never reaches the first-party route, and is never sent.
+  const NO_LIST = "OpenAI is unavailable right now: the ChatGPT model list hasn't been fetched yet; run /openai models";
+  const NOT_LISTED = "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use.";
+  const modelsFile = () => path.join(home.configDir, "providers", "openai-models.json");
+  const sentNothing = () => {
+    expect(fake.requests("anthropic")).toEqual([]);
+    expect(oa.requests("responses")).toEqual([]);
+    expect(oa.requests("token")).toEqual([]);
+  };
+
+  test.skipIf(!BIN)("no model cache: --model gpt-6.2-sol sends nothing anywhere and says the list isn't fetched", async () => {
+    fs.rmSync(modelsFile());
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: true, result: NO_LIST });
+    sentNothing();
+  }, 60000);
+
+  test.skipIf(!BIN)("no model cache: --model gpt sends nothing anywhere and says the list isn't fetched", async () => {
+    fs.rmSync(modelsFile());
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: true, result: NO_LIST });
+    sentNothing();
+  }, 60000);
+
+  // A -p run never reloads the list (only an interactive start-up, /openai models and /openai login do), so
+  // the reload is the one those make: the cache rewritten without the session's model, which it keeps as
+  // dropped. In-process, reloadForeignList keeps the id owned too (test/providers-openai-models.test.js).
+  for (const fallback of [false, true]) {
+    test.skipIf(!BIN)(`a reload that drops the session's model: refused, nothing sent${fallback ? ", and no fallback to claude" : ""}`, async () => {
+      const r1 = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+      expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "ok" });
+      expect(oa.requests("responses").length).toBe(1);
+      writeModelCache(CLIENT, [ROWS[1]], { nowS: Math.floor(Date.now() / 1000), file: modelsFile() });
+      expect(JSON.parse(fs.readFileSync(modelsFile(), "utf8")).accounts[CLIENT].dropped.map((row) => row.id)).toEqual(["gpt-6.2-sol"]);
+      fake.reset(); oa.reset();
+      if (fallback) fake.script("anthropic", claudeReply({ text: "from claude" }), { model: "sonnet" });
+      const extra = fallback ? ["--fallback-model", "claude-sonnet-5-5"] : [];
+      const r2 = await runMeowcode({ args: ["-p", "again", "--model", "gpt-6.2-sol", "--resume", r1.result.session_id, ...extra], env: ENV, ...home });
+      expect(r2.result, r2.stderr).toMatchObject({ is_error: true, result: NOT_LISTED });
+      sentNothing();
+    }, 90000);
+  }
 
   test.skipIf(!BIN)("a -p run with a stale model list and a good token lists nothing and refreshes nothing", async () => {
     seedOpenAI(home.configDir, { fetchedAt: Math.floor(Date.now() / 1000) - MODEL_LIST_MAX_AGE_S - 60 });

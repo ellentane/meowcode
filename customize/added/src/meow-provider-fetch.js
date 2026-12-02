@@ -40,10 +40,15 @@
 // rejection is a fault. A 401, or OpenAI's bare 400 on a token that has expired (expiredOnly),
 // gets one refresh and one retry with the new token.
 //
+// An id the provider's list does not hold (ruling 68) is refused before any request, as a marked
+// terminal failure upstream neither retries nor sends to a fallback model: signed out, the login
+// line comes first; else the not-listed line, or with no list at all that none is fetched yet. No
+// token is asked for, so nothing is refreshed for a request that cannot be sent.
+//
 // abortProviderRequests ends every request of a provider in flight (a sign-out): its provider
 // connection is aborted, and upstream gets the marked failure, as a 422 before the 200 and as an
 // error event after it.
-import { contextWindowOf, learnContextWindow, providerInfo, registryEntry } from "./meow-models.js";
+import { contextWindowOf, learnContextWindow, providerInfo, registryEntry, unlistedRefusal } from "./meow-models.js";
 import {
   estimateTokens, foldEvents, jsonResponse, localAnswer, markedErrorBody, overflowBody, resolveEffort, sanitizeInbound, sse,
   streamErrorBody, streamOverflowBody, syntheticIds,
@@ -932,6 +937,8 @@ export function createProviderFetch(ctx, deps = {}) {
 
     const registration = providerFor(provider);
     if (!registration) return refuse(ids.requestId, { kind: "auth", message: providerInfo(provider).signedOut });
+    const unlisted = unlistedFailure(registration, entry);
+    if (unlisted) return refuse(ids.requestId, unlisted);
     if (countTokens) return countTokensAnswer(registration, body, entry, ids, signal);
 
     const link = linkAbort(signal);
@@ -941,6 +948,14 @@ export function createProviderFetch(ctx, deps = {}) {
     }
     return serve(registration, body, entry, ids, link, entered);
   };
+
+  // The refusal of an unlisted entry, or null (see the header).
+  function unlistedFailure(registration, entry) {
+    const refusal = unlistedRefusal(entry);
+    if (!refusal) return null;
+    if (!signedInNow(registration)) return { kind: "auth", message: providerInfo(provider).signedOut };
+    return { kind: "terminal", code: refusal.code, message: refusal.message };
+  }
 
   // Whether the provider is signed in, read without asking for a token: an auth with no
   // signedIn() (the fake's) counts as signed in, and one that throws as signed out.

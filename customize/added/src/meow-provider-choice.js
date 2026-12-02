@@ -1,7 +1,7 @@
 // What upstream's model choice says about a registry id (patch 80): /model's validation, the
 // /model picker's rows and /cost's price column. Pure: every answer is read from the registry and
 // the sign-in state on each call, so nothing here outlives a refresh or a sign-out.
-import { listedEntries, providerInfo, registryEntry, signedInAtStart, signedInNow } from "./meow-models.js";
+import { listedEntries, notListedText, providerInfo, registryEntry, signedInAtStart, signedInNow } from "./meow-models.js";
 
 const DOT = " \u00b7 ";
 
@@ -11,8 +11,7 @@ const DOT = " \u00b7 ";
 export function foreignValidation(model) {
   const entry = registryEntry(model); // an alias gives its target, or its placeholder when it has none
   if (!signedInNow(entry.provider)) return { valid: false, error: providerInfo(entry.provider).signedOut };
-  if (!entry.listed && entry.provider !== "fake")
-    return { valid: false, error: `${entry.id} is not on your ${entry.planLabel}'s model list; /openai models shows the models you can use.` };
+  if (!entry.listed && entry.provider !== "fake") return { valid: false, error: notListedText(entry) };
   return { valid: true };
 }
 

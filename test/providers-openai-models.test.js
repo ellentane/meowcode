@@ -56,7 +56,7 @@ test("fetchModelList sends the token and nothing else", async () => {
 });
 test("the cache is keyed by account", () => {
   writeModelCache("oaiapp_a", ROWS, { nowS: 100 }); writeModelCache("oaiapp_b", ROWS.slice(1), { nowS: 200 });
-  expect(readModelCache("oaiapp_a")).toEqual({ fetchedAt: 100, rows: ROWS }); expect(readModelCache("oaiapp_b").rows.map((r) => r.id)).toEqual(["gpt-6-luna"]);
+  expect(readModelCache("oaiapp_a")).toEqual({ fetchedAt: 100, rows: ROWS, dropped: [] }); expect(readModelCache("oaiapp_b").rows.map((r) => r.id)).toEqual(["gpt-6-luna"]);
   expect(fs.statSync(modelsFile()).mode & 0o777).toBe(0o600); expect(readModelCache("oaiapp_c")).toBeNull();
   expect(fs.readdirSync(path.dirname(modelsFile()))).toEqual(["openai-models.json"]);     // no temp file left
   expect(MODEL_LIST_MAX_AGE_S).toBe(3600);
@@ -79,13 +79,13 @@ test("the registry owns the active account's rows, signed out too", () => {
   expect(registryEntry("gpt-6.2-sol")).toMatchObject({ provider: "openai", displayName: "GPT-6.2-Sol", contextWindow: 500000, effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low", listed: true, planLabel: "ChatGPT plan", parallelToolCalls: true, imageInput: true, pdfInput: true });
   expect(signedInAtStart("openai")).toBe(false);
   writeModelCache("oaiapp_other", [{ ...ROWS[0], id: "gpt-other" }], { nowS: 1 }); _resetRegistry();
-  expect(foreignProviderOf("gpt-other")).toBeNull();                    // not the active account's
+  expect(registryEntry("gpt-other")).toMatchObject({ provider: "openai", listed: false, contextWindow: 128000 });   // not the active account's: a gpt-* id, unlisted
   expect(registryEntry("fake-sol").listed).toBe(false);                 // every entry carries the field
 });
 test("readOpenAIStart: the active account's rows, never a throw", () => {
-  expect(readOpenAIStart()).toEqual({ signedIn: false, clientId: null, rows: [] });
-  seedOpenAI(configDir); expect(readOpenAIStart()).toEqual({ signedIn: true, clientId: CLIENT, rows: ROWS });
-  fs.writeFileSync(modelsFile(), "{not json"); expect(readOpenAIStart()).toEqual({ signedIn: true, clientId: CLIENT, rows: [] });
+  expect(readOpenAIStart()).toEqual({ signedIn: false, clientId: null, rows: [], dropped: [] });
+  seedOpenAI(configDir); expect(readOpenAIStart()).toEqual({ signedIn: true, clientId: CLIENT, rows: ROWS, dropped: [] });
+  fs.writeFileSync(modelsFile(), "{not json"); expect(readOpenAIStart()).toEqual({ signedIn: true, clientId: CLIENT, rows: [], dropped: [] });
 });
 test("a listed id with capitals is owned and routed in lower case", () => {
   seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "GPT-6.3-Sol" }, ROWS[1]] });
@@ -130,7 +130,7 @@ test("a list that arrives later is picked up by the alias, which was not frozen 
   setForeignSettingsReader(() => ({ gptDefault: null })); expect(aliasTarget("gpt")).toBeNull();
   seedOpenAI(configDir); reloadForeignList(); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
 });
-test("reloadForeignList: a refreshed list replaces the rows, and the rebuilt catalog gains its entries", () => {
+test("reloadForeignList: a refreshed list adds rows and unlists dropped ones, and the rebuilt catalog gains its entries", () => {
   seedOpenAI(configDir, { rows: [ROWS[1]] });
   const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };
   addForeignEntries(index);
@@ -141,11 +141,12 @@ test("reloadForeignList: a refreshed list replaces the rows, and the rebuilt cat
   expect(index.entriesById.get("gpt-6.2-sol").display_name).toBe("GPT-6.2-Sol");           // a model the refresh added
   expect(index.entriesById.get("gpt-6.2-sol[1m]")).toBe(index.entriesById.get("gpt-6.2-sol"));
   expect(index.catalogIdByProviderId.get("gpt-6.2-sol")).toBe("gpt-6.2-sol");
-  expect(index.entriesById.get("gpt-6-luna").context.window).toBe(300000);                  // one it changed
+  expect(index.entriesById.get("gpt-6-luna").context.window).toBe(272000);                  // one already owned keeps its fields (ruling 68)
   expect(registryEntry("gpt-6.2-sol").contextWindow).toBe(500000);
   writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
-  expect(index.entriesById.has("gpt-6-luna")).toBe(false); expect(index.catalogIdByProviderId.has("gpt-6-luna[1m]")).toBe(false);   // one it dropped
-  expect(registryEntry("gpt-6-luna")).toBeNull();
+  expect(index.entriesById.get("gpt-6-luna").context.window).toBe(272000);                  // one it dropped stays owned, unlisted
+  expect(registryEntry("gpt-6-luna")).toMatchObject({ provider: "openai", listed: false, contextWindow: 272000 });
+  expect(listedEntries("openai").map((e) => e.id)).toEqual(["gpt-6.2-sol"]);
   expect(index.entriesById.has("fake-sol")).toBe(true);                                      // the fake's stay
   expect(signedInAtStart("openai")).toBe(true);
 });
@@ -153,15 +154,15 @@ test("addForeignEntries on a second index does not touch the first", () => {
   seedOpenAI(configDir);
   const mk = () => ({ catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() });
   const a = mk(), b = mk(); addForeignEntries(a); addForeignEntries(b);
-  writeModelCache(CLIENT, [ROWS[0]], { nowS: 10 }); reloadForeignList();
-  expect(b.entriesById.has("gpt-6-luna")).toBe(false); expect(a.entriesById.has("gpt-6-luna")).toBe(true);   // only the newest index is kept current
+  writeModelCache(CLIENT, [...ROWS, { ...ROWS[0], id: "gpt-6.3-new" }], { nowS: 10 }); reloadForeignList();
+  expect(b.entriesById.has("gpt-6.3-new")).toBe(true); expect(a.entriesById.has("gpt-6.3-new")).toBe(false);   // only the newest index is kept current
 });
-test("a refresh that drops the frozen target never leaves gpt on an id the registry does not own", () => {
+test("a refresh that drops the frozen target never leaves gpt on an id the list does not hold", () => {
   seedOpenAI(configDir);
   setForeignSettingsReader(() => ({ gptDefault: null }));
   expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");                                           // found and frozen
   writeModelCache(CLIENT, [ROWS[1]], { nowS: 10 }); reloadForeignList();
-  expect(foreignProviderOf("gpt-6.2-sol")).toBeNull();                                       // the registry dropped it
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ provider: "openai", listed: false }); // the list dropped it: owned, unlisted
   const target = aliasTarget("gpt");
   expect(target).toBe("gpt-6-luna");                                                        // re-resolved to what is listed now
   expect(foreignProviderOf(target)).toBe("openai"); expect(registryEntry("gpt").id).toBe(target);
@@ -215,7 +216,9 @@ test("a list never owns a claude id, and its catalog row is never touched", () =
   expect(index.entriesById.get("claude-opus-5-5")).toBe(claudeRow); expect(index.entriesById.has("gpt-6-luna")).toBe(true);
   writeModelCache(CLIENT, [{ ...ROWS[0], id: "claude-opus-5-5" }], { nowS: 5 }); reloadForeignList();
   expect(index.entriesById.get("claude-opus-5-5")).toBe(claudeRow); expect(index.catalogIdByProviderId.get("claude-opus-5-5")).toBe("claude-opus-5-5");
-  expect(index.entriesById.has("gpt-6-luna")).toBe(false);
+  expect(registryEntry("gpt-6-luna").listed).toBe(false); expect(listedEntries()).toEqual([]);   // dropped: owned, unlisted
+  expect(readModelCache(CLIENT).dropped.map((r) => r.id)).toEqual(["gpt-6-luna"]);            // the row the list left out is kept as dropped
+  _resetRegistry(); expect(foreignProviderOf("claude-opus-5-5")).toBeNull();
 });
 test("a list or cache never owns one of upstream's alias names", () => {
   const names = ["opus", "Sonnet", "HAIKU", "fable", "OpusPlan", "best"];
@@ -230,7 +233,9 @@ test("a list or cache row lookups could never reach is refused, so the picker ne
   const r = buildRegistry({ facts: {}, handKept: {}, listed: { openai: [{ id: "gpt-x[1m]" }, { id: "opus[1m]" }, { id: " gpt-pad " }, { id: "GPT-OK" }] }, fakeEnabled: false });
   expect([...r.keys()]).toEqual(["gpt-ok"]);
   seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "opus[1m]" }, { ...ROWS[0], id: "gpt-x[1m]" }, ROWS[1]] });   // a cache edited by hand
-  for (const id of ["gpt-x[1m]", "gpt-x", "opus[1m]"]) { expect(registryEntry(id)).toBeNull(); expect(foreignProviderOf(id)).toBeNull(); }
+  expect(registryEntry("opus[1m]")).toBeNull(); expect(foreignProviderOf("opus[1m]")).toBeNull();
+  // gpt-x is OpenAI's by its prefix (ruling 68), never from the refused row: conservative and unlisted
+  for (const id of ["gpt-x[1m]", "gpt-x"]) expect(registryEntry(id)).toMatchObject({ id: "gpt-x", provider: "openai", listed: false, displayName: "gpt-x", contextWindow: 128000 });
   expect(listedEntries().map((e) => e.id)).toEqual(["gpt-6-luna"]);
   expect(foreignPickerRows([]).map((row) => row.value)).toEqual(["gpt-6-luna"]);
   expect(registryEntry("gpt-6-luna[1m]").id).toBe("gpt-6-luna");                              // a normal listed id still works
@@ -249,4 +254,55 @@ test("reloadForeignList takes the sign-in snapshot first", () => {
   reloadForeignList();                                                                          // nothing has read the registry yet
   seedOpenAI(configDir);                                                                        // a login happens after
   expect(signedInAtStart("openai")).toBe(false); expect(signedInNow("openai")).toBe(true);
+});
+
+// Ruling 68 (a): ownership never shrinks within a process, and an owned entry keeps its fields.
+test("a reload keeps every id it has owned, unlisting a dropped one, and freezes owned entries' fields", () => {
+  seedOpenAI(configDir);
+  const sol = registryEntry("gpt-6.2-sol");
+  expect(sol).toMatchObject({ listed: true, defaultEffort: "low", parallelToolCalls: true, effortLevels: ["low", "medium", "high", "xhigh", "max"] });
+  // a refresh that changes the in-use model's fields and drops luna
+  writeModelCache(CLIENT, [{ ...ROWS[0], defaultEffort: "high", effortLevels: ["medium", "high"], parallelToolCalls: false, contextWindow: 9000 }], { nowS: 5 });
+  reloadForeignList();
+  expect(registryEntry("gpt-6.2-sol")).toBe(sol);                                             // the very entry: nothing changed mid-session
+  expect(registryEntry("gpt-6-luna")).toMatchObject({ id: "gpt-6-luna", provider: "openai", listed: false, contextWindow: 272000, defaultEffort: "medium" });
+  expect(Object.isFrozen(registryEntry("gpt-6-luna"))).toBe(true);
+  // the cache lost the whole account: still owned, unlisted, still its first fields
+  cleanProviders(); seedOpenAI(configDir, { rows: null }); reloadForeignList();
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: false, defaultEffort: "low", parallelToolCalls: true });
+  expect(registryEntry("gpt-6-luna").listed).toBe(false); expect(listedEntries()).toEqual([]);
+  // listed again: listed, with the fields it was first built with
+  writeModelCache(CLIENT, [{ ...ROWS[1], defaultEffort: "low" }], { nowS: 6 }); reloadForeignList();
+  expect(registryEntry("gpt-6-luna")).toMatchObject({ listed: true, defaultEffort: "medium" });
+  expect(listedEntries().map((e) => e.id)).toEqual(["gpt-6-luna"]);
+  // a new id is owned with the list's fields, as before
+  writeModelCache(CLIENT, [ROWS[1], { ...ROWS[0], id: "gpt-6.3-new", defaultEffort: "xhigh" }], { nowS: 7 }); reloadForeignList();
+  expect(registryEntry("gpt-6.3-new")).toMatchObject({ listed: true, defaultEffort: "xhigh" });
+});
+test("the cache keeps a dropped row as dropped, so a restart still owns it unlisted", () => {
+  seedOpenAI(configDir);
+  writeModelCache(CLIENT, [ROWS[1]], { nowS: 5 });
+  expect(readModelCache(CLIENT)).toEqual({ fetchedAt: 5, rows: [ROWS[1]], dropped: [ROWS[0]] });
+  writeModelCache(CLIENT, [{ ...ROWS[0], id: "gpt-6.3-new" }], { nowS: 6 });                  // dropped again: kept, as it last was
+  expect(readModelCache(CLIENT).dropped.map((r) => r.id)).toEqual(["gpt-6-luna", "gpt-6.2-sol"]);
+  writeModelCache(CLIENT, ROWS, { nowS: 7 });                                                  // listed again: no longer dropped
+  expect(readModelCache(CLIENT)).toEqual({ fetchedAt: 7, rows: ROWS, dropped: [{ ...ROWS[0], id: "gpt-6.3-new" }] });
+  writeModelCache(CLIENT, [ROWS[1]], { nowS: 8 }); _resetRegistry();                           // a new process
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ provider: "openai", listed: false, contextWindow: 500000, defaultEffort: "low" });
+  expect(listedEntries().map((e) => e.id)).toEqual(["gpt-6-luna"]);
+  // a hand-edited file naming an id in both lists: listed wins
+  fs.writeFileSync(modelsFile(), JSON.stringify({ version: 1, accounts: { [CLIENT]: { fetchedAt: 1, rows: [ROWS[0]], dropped: [ROWS[0], ROWS[1], "junk"] } } }));
+  expect(readModelCache(CLIENT).dropped).toEqual([ROWS[1]]);
+  const r = buildRegistry({ facts: {}, handKept: {}, listed: { openai: [ROWS[0]] }, unlisted: { openai: [ROWS[0], ROWS[1], { id: "claude-x" }] }, fakeEnabled: false });
+  expect([...r.keys()]).toEqual(["gpt-6.2-sol", "gpt-6-luna"]); expect(r.get("gpt-6.2-sol").listed).toBe(true); expect(r.get("gpt-6-luna").listed).toBe(false);
+});
+// Ruling 68 (b): gpt and every gpt-* id are OpenAI's; the refusals of rulings 33, 54 and 56 still hold.
+test("every gpt-* id is owned by openai, unlisted and conservative when no list names it", () => {
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ id: "gpt-6.2-sol", provider: "openai", listed: false, hasFacts: false, contextWindow: 128000, defaultEffort: "medium" });
+  for (const id of ["GPT-6.2-Sol", "gpt-6.2-sol[1m]", { model: "gpt-6.2-sol" }]) expect(foreignProviderOf(id)).toBe("openai");
+  expect(foreignProviderOf("gpt")).toBe("openai");
+  for (const id of ["gpt5", "gptx", "claude-gpt-1", "opus", "sonnet[1m]"]) expect(foreignProviderOf(id)).toBeNull();
+  expect(listedEntries()).toEqual([]);
+  seedOpenAI(configDir); reloadForeignList();
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ listed: true, contextWindow: 500000, defaultEffort: "low" });   // a stray is never frozen
 });
