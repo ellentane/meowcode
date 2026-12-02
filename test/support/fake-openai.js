@@ -57,6 +57,9 @@ export async function startFakeOpenAI() {
     failRefresh: [],         // queued: each refresh takes the next one
     refreshDelay: 0,         // before the refresh is handled (OpenAI has not rotated yet)
     refreshHold: 0,          // after OpenAI rotated, before the reply goes out
+    refreshGate: null,       // a promise the next refreshes wait on (gateRefresh), before rotating
+    discoveryGate: null,     // a promise the discovery answers wait on (gateDiscovery)
+    discoveries: 0,          // discovery requests received
     failRevoke: null,
     discoveryDelay: 0,       // before the OpenID discovery answers
     overrides: {},
@@ -124,6 +127,7 @@ export async function startFakeOpenAI() {
     }
     if (form.grant_type === "refresh_token") {
       if (state.refreshDelay) await new Promise((r) => setTimeout(r, state.refreshDelay));
+      if (state.refreshGate) await state.refreshGate;
       if (state.failRefresh.length) {
         const how = state.failRefresh.shift();
         if (how === "network") { req.socket.destroy(); return; }
@@ -188,6 +192,9 @@ export async function startFakeOpenAI() {
         issuer: authBase, authorization_endpoint: `${authBase}/api/accounts/authorize`, token_endpoint: `${authBase}/api/accounts/oauth/token`,
         revocation_endpoint: `${authBase}/api/accounts/oauth/revoke`, jwks_uri: `${authBase}/.well-known/jwks.json`,
       });
+      state.discoveries += 1;
+      const gate = state.discoveryGate;
+      if (gate) return gate.then(answer);
       return state.discoveryDelay ? new Promise((r) => setTimeout(r, state.discoveryDelay)).then(answer) : answer();
     }
     if (p === "/auth/.well-known/jwks.json") return sendJson(res, 200, { keys: [jwk] });
@@ -255,6 +262,11 @@ export async function startFakeOpenAI() {
       holdRefreshReplyMs(ms) { state.refreshHold = ms; },
       failNextRevoke(status) { state.failRevoke = status; },          // the next revocation answers this status
       discoveryDelayMs(ms) { state.discoveryDelay = ms; },
+      // Holds every refresh that arrives (logged, not yet rotated) or every discovery answer until
+      // the function returned is called: a test then knows the request is at the fake while it waits.
+      gateRefresh() { let open; state.refreshGate = new Promise((r) => { open = r; }); return () => { state.refreshGate = null; open(); }; },
+      gateDiscovery() { let open; state.discoveryGate = new Promise((r) => { open = r; }); return () => { state.discoveryGate = null; open(); }; },
+      discoveries: () => state.discoveries,
       tokens: () => ({ access: state.access, refresh: state.refresh }),
       idTokenOverrides(claims) { state.overrides = { ...claims }; },        // { badSignature: true } signs with another key
     },

@@ -425,8 +425,27 @@ test("logout with no token file writes none", async () => {
 });
 
 describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lock", () => {
-  const childWith = (env, ...extra) => Bun.spawn([process.execPath, "test/support/openai-refresh-child.js", configDir, fake.authBase, ...extra], { env: { ...process.env, MEOWCODE_OPENAI_API_BASE: fake.apiBase, ...env }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const spawned = [];
+  const childWith = (env, ...extra) => {
+    const p = Bun.spawn([process.execPath, "test/support/openai-refresh-child.js", configDir, fake.authBase, ...extra], { env: { ...process.env, MEOWCODE_OPENAI_API_BASE: fake.apiBase, ...env }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    spawned.push(p);
+    return p;
+  };
+  afterEach(async () => {   // a case that failed half way leaves no child behind
+    for (const p of spawned.splice(0)) if (p.exitCode === null && p.signalCode === null) { p.kill("SIGKILL"); await p.exited; }
+  });
   const child = (...extra) => childWith({}, ...extra);
+  // The child's stderr as it arrives, read once per child, for its `child: ...` markers.
+  const said = new WeakMap();
+  const stderrOf = (p) => {
+    if (!said.has(p)) {
+      const box = { text: "" };
+      said.set(p, box);
+      (async () => { const dec = new TextDecoder(); for await (const chunk of p.stderr) box.text += dec.decode(chunk, { stream: true }); })().catch(() => {});
+    }
+    return said.get(p);
+  };
+  const hasSaid = (p, marker) => stderrOf(p).text.split("\n").includes(marker);
   const backdate = (p) => { const old = new Date(Date.now() - 60_000); fs.utimesSync(p, old, old); };
   test("two processes refreshing at once make one request", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 10 }); fake.auth.refreshDelayMs(400);
@@ -438,20 +457,34 @@ describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lo
     fs.mkdirSync(`${tokenFile()}.lock`); const old = new Date(Date.now() - 60_000); fs.utimesSync(`${tokenFile()}.lock`, old, old);
     expect(JSON.parse(await new Response(child().stdout).text()).token).toBe(fake.auth.tokens().access);
   }, 30000);
-  test("a process exiting mid-refresh still stores the rotated token", async () => {   // Review Focus 1
-    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 10 }); fake.auth.refreshDelayMs(400);
-    const p = child("--exit-after-ms", "100"); expect(await p.exited).toBe(0);
-    expect(fake.requests("token").length).toBe(1);
-    await until(() => fake.auth.tokens().refresh !== "rt-1");            // compare with the rotated pair, not the seeded one
-    expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
-  }, 30000);
   // ruling 35: a byte on the child's stdin starts upstream's shutdown (drainExitCleanup, then isCleanupDraining() is true)
   const shutdown = (p) => { p.stdin.write("x"); p.stdin.flush(); };
+  // Finding 5: each case below drives the child from what the fake or the child has seen, never from
+  // a fixed sleep, and holds the fake until the shutdown has begun, so it cannot pass without its case.
+  test("a process exiting mid-refresh still stores the rotated token", async () => {   // Review Focus 1
+    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 10 });
+    const release = fake.auth.gateRefresh();
+    const p = child("--exit-on-stdin");
+    await until(() => fake.requests("token").length === 1);                    // the POST is at OpenAI, not answered
+    shutdown(p); await until(() => hasSaid(p, "child: shutdown"));              // the shutdown has begun ...
+    expect(fake.auth.tokens().refresh).toBe("rt-1");                            // ... before OpenAI rotated
+    release();
+    const out = JSON.parse(await new Response(p.stdout).text());
+    expect(await p.exited).toBe(0);
+    expect(fake.requests("token").length).toBe(1); expect(fake.auth.tokens().refresh).not.toBe("rt-1");
+    expect(out).toEqual({ token: fake.auth.tokens().access });
+    await until(() => stderrOf(p).text.includes("child: drained"));
+    expect(hasSaid(p, "child: drained by drain, token settled")).toBe(true);   // the drain itself waited for the refresh
+    expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
+  }, 30000);
   test("a shutdown that begins while the refresh waits for the lock sends no token request", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); const before = fs.readFileSync(tokenFile(), "utf8");
     fs.mkdirSync(`${tokenFile()}.lock`);                                       // another process holds the lock
-    const p = child("--exit-on-stdin"); await Bun.sleep(1000);                 // up, and retrying the lock
-    shutdown(p); await Bun.sleep(300); fs.rmdirSync(`${tokenFile()}.lock`);     // the lock frees after the shutdown began
+    const p = child("--exit-on-stdin");
+    await until(() => hasSaid(p, "child: lock"));                               // up, and asking for the lock it cannot have
+    shutdown(p); await until(() => hasSaid(p, "child: shutdown"));
+    expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(true);
+    fs.rmdirSync(`${tokenFile()}.lock`);                                        // the lock frees after the shutdown began
     expect(JSON.parse(await new Response(p.stdout).text())).toEqual({ token: "at-1" });   // the still-valid token, nothing sent
     expect(await p.exited).toBe(0);
     expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
@@ -459,10 +492,13 @@ describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lo
   }, 30000);
   test("a shutdown that begins while the refresh waits for discovery sends no token request", async () => {
     seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); const before = fs.readFileSync(tokenFile(), "utf8");
-    fake.auth.discoveryDelayMs(1500);
-    const p = child("--exit-on-stdin"); await Bun.sleep(600);                  // its discovery is held at the fake
-    shutdown(p);
+    const release = fake.auth.gateDiscovery();
+    const p = child("--exit-on-stdin");
+    await until(() => fake.auth.discoveries() === 1);                           // its discovery is held at the fake
+    shutdown(p); await until(() => hasSaid(p, "child: shutdown"));
+    release();
     expect(JSON.parse(await new Response(p.stdout).text())).toEqual({ token: "at-1" });
+    expect(fake.auth.discoveries()).toBe(1);
     expect(fake.requests("token").length).toBe(0); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
     expect(fs.existsSync(`${tokenFile()}.lock`)).toBe(false);
   }, 30000);
@@ -475,9 +511,12 @@ describe.skipIf(!process.env.MEOWCODE_SRC)("across processes, with upstream's lo
     expect(fake.requests("token").length).toBe(2); expect(readStore().accounts[CLIENT].refresh_token).toBe(fake.auth.tokens().refresh);
   }, 30000);
   test("a process killed while it waits for the lock changes nothing", async () => {
-    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); fake.auth.refreshDelayMs(2500);
+    seedOpenAI(configDir, { expiresAt: Math.floor(Date.now() / 1000) + 60 }); const release = fake.auth.gateRefresh();
     const a = child(); await until(() => fake.requests("token").length === 1);   // a holds the lock, its POST is at OpenAI
-    const b = child(); await Bun.sleep(1000); b.kill("SIGKILL"); await b.exited;   // b is up and waiting for the lock
+    const b = child(); await until(() => hasSaid(b, "child: lock"));             // b is up and asking for the lock a holds
+    b.kill("SIGKILL"); await b.exited;
+    expect(fake.auth.tokens().refresh).toBe("rt-1");                            // killed before a's refresh rotated
+    release();
     const out = JSON.parse(await new Response(a.stdout).text());
     expect(fake.requests("token").length).toBe(1); expect(out.token).toBe(fake.auth.tokens().access);
     expect(readStore().accounts[CLIENT]).toMatchObject({ access_token: fake.auth.tokens().access, refresh_token: fake.auth.tokens().refresh });
