@@ -10,7 +10,8 @@
 //                 no "Claude Code"/"Clawd" anywhere on screen
 //   cat           the living cat is on the first screen, in the gradient (scripted to nap, so the
 //                 screen settles)
-//   tests         bun test, against the tree this binary was built from (parallel, memory-capped)
+//   tests         bun test, against the tree this binary was built from (parallel, memory-capped);
+//                 a failure logs the failing tests' names (up to 20) and the totals
 //
 // The TUI runs against a throwaway config (onboarding done, the first-run auto mode notice seen so
 // the screen settles, its directory trusted, nobody logged in): what it shows can't depend on your
@@ -139,6 +140,20 @@ function testCommand() {
   return [bun[0], bun.slice(1)];
 }
 
+// What a failed suite run says: the names of its failing tests (bun prints `(fail) <name>` lines;
+// the first `max`, without repeats, then how many more) and its totals. `out` is the run's stdout
+// and stderr together.
+export function testsReport(out, max = 20) {
+  const lines = String(out).replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/);
+  const names = [...new Set(lines.map((l) => /^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$/.exec(l.trim())?.[1]).filter(Boolean))];
+  const totals = lines.map((l) => l.trim()).filter((l) => /^\d+ (pass|fail|skip|todo|snapshots?|expect\(\) calls)\b/.test(l) || /^Ran \d+ tests?/.test(l));
+  return {
+    failing: names.slice(0, max),
+    more: Math.max(0, names.length - max),
+    totals: totals.join(" | ") || lines.filter((l) => l.trim()).slice(-3).join(" | "),
+  };
+}
+
 export function verify(bin, { version, buildId, tree }) {
   const results = [];
   const check = (name, fn) => {
@@ -192,7 +207,12 @@ export function verify(bin, { version, buildId, tree }) {
         const env = suiteEnv(process.env, { NODE_PATH, TMPDIR: tmp, MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() });
         config = env.CLAUDE_CONFIG_DIR;
         const r = sh("env", ["-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), cmd, ...args], { allowFail: true, cwd: REPO, timeout: 5 * 60_000 });
-        return [r.status === 0, (r.stderr || r.stdout).trim().split("\n").filter(Boolean).slice(-3).join(" | ")];
+        const report = testsReport(`${r.stdout ?? ""}\n${r.stderr ?? ""}`);
+        if (r.status !== 0) {
+          for (const name of report.failing) log(`verify tests: (fail) ${name}`);
+          if (report.more) log(`verify tests: ... and ${report.more} more failing`);
+        }
+        return [r.status === 0, report.totals];
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
         if (config) fs.rmSync(config, { recursive: true, force: true });
