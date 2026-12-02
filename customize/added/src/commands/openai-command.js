@@ -59,7 +59,10 @@ function ageText(seconds) {
 // The gpt alias keeps its target for the whole process (aliasTarget), even once a refresh drops
 // it from the list: /model gpt is then refused until a restart picks the target again.
 const RE_PICK = "restart Meowcode to re-pick";
-const dropped = (target, rows) => typeof target === "string" && Array.isArray(rows) && !rows.some((row) => row?.id === target);
+// Ids compare without case (the registry keys them in lower case, a list may not); no rows at all
+// says nothing about the target.
+const dropped = (target, rows) =>
+  typeof target === "string" && Array.isArray(rows) && rows.length > 0 && !rows.some((row) => typeof row?.id === "string" && row.id.toLowerCase() === target.toLowerCase());
 
 // store: the token file as readStore gives it (or null); now: ms; summary: cacheSummary();
 // target: what the gpt alias resolves to (or null); modelCache: readModelCache's { fetchedAt, rows }.
@@ -91,9 +94,9 @@ export function modelsText({ rows = [], target = null, refreshed = true, why = "
   const lines = ["GPT models on your ChatGPT plan"];
   for (const row of rows) {
     const levels = row.effortLevels.map((level) => (level === row.defaultEffort ? `${level}*` : level)).join(" ");
-    lines.push(`${row.id}  ${row.displayName}  ${Math.round(row.contextWindow / 1000)}k  ${levels}${row.id === target ? "  (gpt)" : ""}`);
+    lines.push(`${row.id}  ${row.displayName}  ${Math.round(row.contextWindow / 1000)}k  ${levels}${typeof target === "string" && row.id.toLowerCase() === target.toLowerCase() ? "  (gpt)" : ""}`);
   }
-  if (rows.length && dropped(target, rows)) lines.push(`gpt: ${target} is no longer on your plan's list; ${RE_PICK}.`);
+  if (dropped(target, rows)) lines.push(`gpt: ${target} is no longer on your plan's list; ${RE_PICK}.`);
   if (refreshed) lines.push("Listed now.");
   else if (typeof fetchedAt === "number") lines.push(`Couldn't refresh the list (${why}); showing the one from ${ageText(Math.floor(now / 1000) - fetchedAt)} ago.`);
   else lines.push(`Couldn't refresh the list (${why}); no list is saved yet.`);

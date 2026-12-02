@@ -286,8 +286,15 @@ describe.skipIf(!present)("/openai on the built tree", () => {
       .toContain("gpt: gpt-6.2-sol (no longer on your plan's list; restart Meowcode to re-pick)");
     expect(cmd.modelsText({ rows: ROWS.slice(1), target: "gpt-6.2-sol", refreshed: true }).split("\n")).toEqual(["GPT models on your ChatGPT plan",
       "gpt-6-luna  GPT-6-Luna  272k  low medium* high xhigh max", "gpt: gpt-6.2-sol is no longer on your plan's list; restart Meowcode to re-pick.", "Listed now."]);
-    // a listed target is not marked
+    // a listed target is not marked, whatever the case of the list's ids
     expect(cmd.modelsText({ rows: ROWS, target: "gpt-6.2-sol", refreshed: true })).not.toContain("re-pick");
+    const upper = ROWS.map((row) => ({ ...row, id: row.id.toUpperCase() }));
+    expect(cmd.modelsText({ rows: upper, target: "gpt-6.2-sol", refreshed: true })).not.toContain("re-pick");
+    expect(cmd.modelsText({ rows: upper, target: "gpt-6.2-sol", refreshed: true })).toContain("GPT-6.2-SOL  GPT-6.2-Sol  500k  low* medium high xhigh max  (gpt)");
+    const at = { store: auth.readStore(), now: FIXED_NOW, target: "gpt-6.2-sol" };
+    expect(cmd.statusText({ ...at, modelCache: { fetchedAt: s(FIXED_NOW) - 600, rows: upper } }).split("\n")).toContain("gpt: gpt-6.2-sol");
+    // an empty list says nothing about the target
+    expect(cmd.statusText({ ...at, modelCache: { fetchedAt: s(FIXED_NOW) - 600, rows: [] } }).split("\n")).toContain("gpt: gpt-6.2-sol");
     // through the commands: the target is frozen (a settings read that works), then a refresh drops it
     cleanProviders(); seedOpenAI(configDir, { accessToken: fake.auth.tokens().access }); registry._resetRegistry();
     registry.setForeignSettingsReader(() => ({}));
