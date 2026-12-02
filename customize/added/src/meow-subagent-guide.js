@@ -243,7 +243,9 @@ const vendorName = (provider) => {
 export function vendorVoice(text, provider) {
   if (typeof text !== "string") return text;
   const name = vendorName(provider);
-  return text.replace(/^Our\b/, `${name}'s`).replace(/\bour\b/g, `${name}'s`).replace(/^We\b/, name).replace(/\bwe\b/g, name);
+  // every "our"/"we", any case and anywhere; a contraction ("we're", "we\u2019ve") is left as it
+  // is, since a rewrite would leave "OpenAI're"
+  return text.replace(/\b[Oo]ur\b(?!['\u2019])/g, `${name}'s`).replace(/\b[Ww]e\b(?!['\u2019])/g, name);
 }
 
 // An offered foreign model's entry: the alias and the plan it runs on in the headline (no price:

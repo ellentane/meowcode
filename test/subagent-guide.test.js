@@ -312,6 +312,12 @@ suite("the offered gpt alias", () => {
     expect(agentModelParamText()).toContain(" gpt: OpenAI's go-to model");
     expect(vendorVoice("Our most capable model; we built it.", "openai")).toBe("OpenAI's most capable model; OpenAI built it.");
     expect(vendorVoice("For coding.", "openai")).toBe("For coding.");
+    // every first-person word, at any place and either case
+    expect(vendorVoice("Fast. Our tools help. We tuned it, and our team and we test it.", "openai"))
+      .toBe("Fast. OpenAI's tools help. OpenAI tuned it, and OpenAI's team and OpenAI test it.");
+    // a contraction is left alone, and so are words that only contain the letters
+    expect(vendorVoice("We're shipping; we've tested it. Weights, ours, flour, sweet.", "openai")).toBe("We're shipping; we've tested it. Weights, ours, flour, sweet.");
+    expect(vendorVoice("We\u2019re here.", "openai")).toBe("We\u2019re here.");
   });
   test("not offered: signed out at start, not allowed, no target, no facts", () => {
     const offered = (setup) => { _resetRegistry(); _resetForeign(); setup(); return agentModelEnum(); };
