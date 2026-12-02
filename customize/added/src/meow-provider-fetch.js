@@ -21,6 +21,10 @@
 // grades the cut itself. A fold (non-streaming) reply emits nothing until its end, so every
 // retry rule applies to it as if nothing were emitted.
 //
+// An overflow is a 400 while nothing has gone to upstream, and once the 200 has gone an `error`
+// event carrying the overflow marker, which patch 78's stream row stops: upstream compacts at
+// once, as on the 400, and never sends the overflowing request again without streaming.
+//
 // A fold has a deadline. Upstream sends a request without streaming only after a stream broke,
 // and cuts it at its own API timeout (getApiTimeoutMs, which patch 78 hands over), counts the
 // cut as a dropped connection and sends it again, up to ten more times: each one a whole
@@ -42,7 +46,7 @@
 import { contextWindowOf, learnContextWindow, providerInfo, registryEntry } from "./meow-models.js";
 import {
   estimateTokens, foldEvents, jsonResponse, localAnswer, markedErrorBody, overflowBody, resolveEffort, sanitizeInbound, sse,
-  streamErrorBody, syntheticIds,
+  streamErrorBody, streamOverflowBody, syntheticIds,
 } from "./meow-provider-seam.js";
 
 export const PING_MS = 20000;
@@ -708,7 +712,7 @@ export function createProviderFetch(ctx, deps = {}) {
         } catch {}
       }
       const max = limit ?? contextWindowOf(tctx.model) ?? tctx.entry.contextWindow;
-      return { status: 400, body: overflowBody({ tokens: failure.tokens, limit: max, estimate: state.estimate }) };
+      return { status: 400, body: overflowBody({ tokens: failure.tokens, limit: max, estimate: state.estimate }), overflow: true };
     }
 
     // inResponse: the current provider response wrote something to the stream, so resending
@@ -881,7 +885,9 @@ export function createProviderFetch(ctx, deps = {}) {
     void (async () => {
       try {
         const end = await readLoop(first.opened);
-        if (end.body) out.write(end.body);
+        // An overflow after the 200 carries the overflow marker (meow-provider-seam.js), so upstream
+        // compacts at once instead of sending the request again without streaming.
+        if (end.body) out.write(end.overflow ? streamOverflowBody(end.body) : end.body);
       } catch (err) {
         if (inflight.ended) out.write(markedErrorBody(provider, inflight.ended));
         else if (!link.aborted) out.write(faultEnd(err).body);

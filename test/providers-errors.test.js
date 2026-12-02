@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/78-provider-errors.js";
-import { isMarkedProviderError, markedErrorBody } from "../customize/added/src/meow-provider-seam.js";
+import { isMarkedProviderError, isProviderOverflowError, markedErrorBody, overflowBody, streamOverflowBody } from "../customize/added/src/meow-provider-seam.js";
 import { foldDeadlineMs, useUpstreamApiTimeout } from "../customize/added/src/meow-provider-fetch.js";
 import { fail, finish, open, startFakeProvider, text } from "./support/fake-provider.js";
 import { removeTrees, roundTrip } from "./support/patch-tree.js";
@@ -78,11 +78,60 @@ suite("provider errors (patch 78)", () => {
     expect(firstStatement(read(ENGINE), "A mod's http.fetch hook stopped this request")).toContain("// meowcode: provider-errors format");
   }, 60000);
 
-  test("the stream stop sits right before the server-error test", () => {
+  // The stream row as the build wrote it: the line right before the server-error test.
+  const STREAM_ROW = /if \(isMarkedProviderError\((\w+)\) \|\| isProviderOverflowError\(\1\)\) \{ yield\* ([\w$]+)\(\{ responseUnfinished: true \}\); throw \1; \} \/\/ meowcode: provider-errors stream\n *$/;
+  const streamRow = () => {
     const text = read(ENGINE), at = text.indexOf("let isServerError = isOverloadedError(error)");
-    const before = text.slice(text.lastIndexOf("\n", text.lastIndexOf("\n", at) - 1) + 1, at);
-    expect(before).toMatch(/if \(isMarkedProviderError\((\w+)\)\) \{ yield\* [\w$]+\(\{ responseUnfinished: true \}\); throw \1; \} \/\/ meowcode: provider-errors stream\n *$/);
+    return text.slice(text.lastIndexOf("\n", text.lastIndexOf("\n", at) - 1) + 1, at);
+  };
+
+  test("the stream stop sits right before the server-error test", () => {
+    expect(streamRow()).toMatch(STREAM_ROW);
   });
+
+  // Ruling 63: the row stops an in-stream overflow carrying the seam's overflow marker as it stops
+  // a marked error (upstream would otherwise send it again without streaming, and it would
+  // overflow again), and leaves every other error, an unmarked overflow included, to upstream.
+  test("the stream row stops a marked error and a marked overflow, and nothing else", async () => {
+    const { APIError } = await import(path.join(SRC, "services/api/api-errors.js"));
+    const [, err, finish] = STREAM_ROW.exec(streamRow());
+    const line = streamRow().trim();
+    // the row as written, in a generator of the same shape: it stops (throws the error) or upstream goes on
+    const run = new Function("isMarkedProviderError", "isProviderOverflowError", `return function* (${err}, ${finish}) { ${line}\n return "upstream"; };`)(isMarkedProviderError, isProviderOverflowError);
+    const outcome = (error) => {
+      const finished = [];
+      try {
+        const it = run(error, function* (opts) { finished.push(opts); });
+        let step;
+        do step = it.next(); while (!step.done);
+        return { went: step.value, finished };
+      } catch (thrown) {
+        return { stopped: thrown === error, finished };
+      }
+    };
+    // as session:1554 builds an in-stream error: the event's body as `error`, its error.type as the type
+    const inStream = (body) => new APIError(undefined, body, undefined, new Headers(), body.error.type);
+    const overflow = overflowBody({ tokens: 210000, limit: 190000, estimate: 1 });
+    for (const error of [inStream(streamOverflowBody(overflow)), inStream(markedErrorBody("openai", { kind: "terminal", message: "stop now" }))])
+      expect(outcome(error)).toEqual({ stopped: true, finished: [{ responseUnfinished: true }] });
+    for (const error of [inStream(overflow), inStream({ type: "error", error: { type: "api_error", message: "Overloaded" } }), APIError.generate(400, overflow, undefined, new Headers()), new Error("socket hang up")])
+      expect(outcome(error)).toEqual({ went: "upstream", finished: [] });
+  });
+
+  // Ruling 63: once stopped, the in-stream overflow meets upstream's formatting as a 400's overflow
+  // does: the same prompt-too-long message, and the same token counts for reactive compaction.
+  test("an in-stream marked overflow formats and parses as a 400's overflow does", async () => {
+    const { APIError } = await import(path.join(SRC, "services/api/api-errors.js"));
+    const engine = await engineLink(FORMAT_STANDS);
+    const format = engine.get("formatApiErrorResult"), overage = engine.get("getPromptTokenOverage");
+    const overflow = overflowBody({ tokens: 210000, limit: 190000, estimate: 1 });
+    const http = format(APIError.generate(400, overflow, undefined, new Headers()), "gpt-6.2-sol", {});
+    const stream = format(new APIError(undefined, streamOverflowBody(overflow), undefined, new Headers(), "invalid_request_error"), "gpt-6.2-sol", {});
+    expect(textOf(stream)).toBe(textOf(http));
+    expect(textOf(stream)).toMatch(/^Prompt is too long/);
+    expect(stream.errorDetails).toContain("prompt is too long: 210000 tokens > 190000 maximum");
+    expect([overage(stream), overage(http)]).toEqual([20000, 20000]);
+  }, 60000);
 
   // Final review I1: the fold deadline reads upstream's own non-streaming timeout.
   test("the fold deadline is 90% of the timeout upstream's non-streaming fallback uses", async () => {

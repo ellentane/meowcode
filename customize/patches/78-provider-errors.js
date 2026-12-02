@@ -6,8 +6,11 @@
 //                 the provider's message verbatim, before upstream's misleading texts
 //   stream        the stream-failure path stops on a marked error before it counts as a server
 //                 error (a marked in-stream `api_error` would otherwise be retried, re-sent
-//                 without streaming, or sent to the fallback model); the error goes on to the
-//                 outer catch, which retries only a RetryError
+//                 without streaming, or sent to the fallback model), and on an in-stream overflow
+//                 the seam marks with its overflow marker (it would otherwise be re-sent without
+//                 streaming and overflow again); the error goes on to the outer catch, which
+//                 retries only a RetryError, and an overflow's prompt-too-long text compacts there
+//                 as a 400's does
 //   chain         buildAvailabilityFallbackChain gives a registry primary model no fallbacks
 //   chain-claude  and drops registry ids from a Claude primary model's fallbacks
 //   config        getFallbackModelConfig gives no fallback when either model is a registry id
@@ -34,7 +37,7 @@ const FOLD_NEEDLE = "Non-streaming fallback: parsed a JSON body served under a n
 
 const IMPORTS = {
   format: [["isMarkedProviderError", "meow-provider-seam.js"], ["markedProviderMessage", "meow-provider-seam.js"]],
-  stream: [["isMarkedProviderError", "meow-provider-seam.js"]],
+  stream: [["isMarkedProviderError", "meow-provider-seam.js"], ["isProviderOverflowError", "meow-provider-seam.js"]],
   chain: [["foreignProviderOf", "meow-models.js"]],
   "chain-claude": [["foreignProviderOf", "meow-models.js"]],
   config: [["foreignProviderOf", "meow-models.js"]],
@@ -146,7 +149,7 @@ async function formatShape(tree) {
 
 // The stream-failure path: `let isServerError = isOverloadedError(<err>) || ...;`, right after a
 // block that ends `yield* <finish>({ responseUnfinished: true }); throw <err>;`. The line goes
-// between them and ends the stream the same way.
+// between them and ends the stream the same way, for a marked error or a marked overflow.
 async function streamShape(tree) {
   const fn = await declarationOf(tree, STREAM_NEEDLE);
   const { node, text, where } = fn;
@@ -175,7 +178,7 @@ async function streamShape(tree) {
     && yielded.arguments[0].properties[0].value.value === true;
   if (!finishes || throwStep?.type !== "ThrowStatement" || !id(throwStep.argument, err))
     throw new AnchorMissing(`${where}: the block before the server-error test no longer ends \`yield* <finish>({ responseUnfinished: true }); throw ${err};\``);
-  return before("stream", fn, statement, `if (isMarkedProviderError(${err})) { yield* ${yielded.callee.name}({ responseUnfinished: true }); throw ${err}; }`);
+  return before("stream", fn, statement, `if (isMarkedProviderError(${err}) || isProviderOverflowError(${err})) { yield* ${yielded.callee.name}({ responseUnfinished: true }); throw ${err}; }`);
 }
 
 // buildAvailabilityFallbackChain(primary, fallbacks): the chain line goes first; the chain-claude

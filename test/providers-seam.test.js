@@ -2,9 +2,9 @@ import "./support/provider-env.js";
 import { expect, test } from "bun:test";
 import { registryEntry } from "../customize/added/src/meow-models.js";
 import {
-  BILLING_PREFIX, BLOCK_TYPES, OUTPUT_CONFIG_KEYS, REQUEST_KEYS, estimateTokens, foldEvents, isMarkedProviderError,
-  jsonResponse, localAnswer, markedErrorBody, markedProviderMessage, overflowBody, resolveEffort, sanitizeInbound, sse,
-  streamErrorBody, syntheticIds,
+  BILLING_PREFIX, BLOCK_TYPES, OUTPUT_CONFIG_KEYS, OVERFLOW_MARKER, REQUEST_KEYS, estimateTokens, foldEvents, isMarkedProviderError,
+  isProviderOverflowError, jsonResponse, localAnswer, markedErrorBody, markedProviderMessage, overflowBody, resolveEffort,
+  sanitizeInbound, sse, streamErrorBody, streamOverflowBody, syntheticIds,
 } from "../customize/added/src/meow-provider-seam.js";
 
 test("the tables name every key and block type of the brief", () => {
@@ -169,6 +169,19 @@ test("overflow message and counts", () => {
   expect(overflowBody({ tokens: 250000, limit: 200000, estimate: 1 }).error).toEqual({ type: "invalid_request_error", message: "prompt is too long: 250000 tokens > 200000 maximum" });
   expect(overflowBody({ limit: 200000, estimate: 150000 }).error.message).toBe("prompt is too long: 200001 tokens > 200000 maximum");
   expect(/prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)/i.test(overflowBody({ limit: 5, estimate: 9 }).error.message)).toBe(true);
+});
+
+test("an in-stream overflow carries its own marker, not the marked-error one", () => {
+  const body = overflowBody({ tokens: 9, limit: 8, estimate: 1 });
+  const marked = streamOverflowBody(body);
+  expect(marked).toEqual({ type: "error", error: { type: "invalid_request_error", message: "prompt is too long: 9 tokens > 8 maximum", [OVERFLOW_MARKER]: true } });
+  expect(OVERFLOW_MARKER).toBe("meow_provider_overflow");
+  expect(body.error).not.toHaveProperty(OVERFLOW_MARKER); // the 400's body is left as it was
+  // as the SDK holds an in-stream error: the event's body as `error`, also under cause or originalError
+  for (const err of [{ error: marked }, { cause: { error: marked } }, { originalError: { error: marked } }]) expect(isProviderOverflowError(err)).toBe(true);
+  for (const err of [{ error: body }, { error: { error: { [OVERFLOW_MARKER]: "yes" } } }, {}, null, undefined]) expect(isProviderOverflowError(err)).toBe(false);
+  expect(isProviderOverflowError({ get error() { throw new Error("boom"); } })).toBe(false);
+  expect(isMarkedProviderError({ error: marked })).toBe(false); // formatting never prints it verbatim
 });
 
 test("stream error body is an unmarked api_error", () => {

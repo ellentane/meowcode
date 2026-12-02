@@ -67,7 +67,7 @@ test("overflow: 400 with provider counts, else the estimate floored at M + 1; M 
   fake.script("fake", { status: 400, json: { error: { kind: "overflow", message: "too long", tokens: 250000, limit: 150000 } } });
   const res = await send({ stream: true });
   expect(res.status).toBe(400);
-  expect((await res.json()).error).toEqual({ type: "invalid_request_error", message: "prompt is too long: 250000 tokens > 150000 maximum" });
+  expect((await res.json()).error).toEqual({ type: "invalid_request_error", message: "prompt is too long: 250000 tokens > 150000 maximum" }); // no marker on a 400
   expect(contextWindowOf("fake-sol")).toBe(150000);
   fake.script("fake", { status: 400, json: { error: { kind: "overflow", message: "too long" } } });
   expect((await (await send({ stream: true })).json()).error.message).toBe("prompt is too long: 150001 tokens > 150000 maximum");
@@ -253,7 +253,8 @@ test("a throwing refresh is a marked auth_error", async () => {
 test("overflow after the 200 is the overflow error event", async () => {
   fake.script("fake", { events: [fail("overflow", "too long", { tokens: 210000, limit: 190000 })] });
   const events = await sseEvents(await send({ stream: true }));
-  expect(events.at(-1)).toEqual({ type: "error", error: { type: "invalid_request_error", message: "prompt is too long: 210000 tokens > 190000 maximum" } });
+  // the overflow marker (not meow_provider): patch 78 stops it, so upstream compacts without a re-send
+  expect(events.at(-1)).toEqual({ type: "error", error: { type: "invalid_request_error", message: "prompt is too long: 210000 tokens > 190000 maximum", meow_provider_overflow: true } });
   expect(contextWindowOf("fake-sol")).toBe(190000);
 });
 test("follow-up indices continue the reply's running index", async () => {
@@ -273,7 +274,7 @@ test("fold mode: a skipped stop stitches the follow-up; terminal is a 422; overf
   expect(t.status).toBe(422); expect((await t.json()).error.message).toBe("stop now");
   fake.script("fake", { events: [fail("overflow", "too long", { tokens: 9, limit: 8 })] });
   const o = await send({ stream: false });
-  expect(o.status).toBe(400); expect((await o.json()).error.message).toBe("prompt is too long: 9 tokens > 8 maximum");
+  expect(o.status).toBe(400); expect((await o.json()).error).toEqual({ type: "invalid_request_error", message: "prompt is too long: 9 tokens > 8 maximum" });
 });
 test("fold mode: a second retry_once is a marked 422, never a 5xx the SDK would retry", async () => {
   for (let i = 0; i < 2; i++) fake.script("fake", { events: [...text("a"), finish({ kind: "retry_once", reason: "malformed" })] });

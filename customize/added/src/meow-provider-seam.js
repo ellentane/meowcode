@@ -241,6 +241,25 @@ export function overflowBody({ tokens, limit, estimate }) {
   return errorBody("invalid_request_error", `prompt is too long: ${count} tokens > ${limit} maximum`);
 }
 
+// An overflow that arrives once the stream to upstream is open (OpenAI reports it as an in-stream
+// error) can no longer be a 400, so it goes out as an `error` event carrying OVERFLOW_MARKER.
+// Upstream would treat any other in-stream error with nothing emitted as a broken stream and send
+// the request again without streaming, which overflows again: a second upload of a history over
+// the window. Patch 78's stream row stops an error carrying the marker, as it stops a marked one,
+// so upstream goes straight to its prompt-too-long path and compacts, as it does on a 400. The
+// message is the overflow text unchanged, so upstream detects and parses it as it does a 400's.
+// It is not the `meow_provider` marker, which upstream's formatting prints verbatim.
+export const OVERFLOW_MARKER = "meow_provider_overflow";
+
+export const streamOverflowBody = (body) => ({ ...body, error: { ...body.error, [OVERFLOW_MARKER]: true } });
+
+export function isProviderOverflowError(err) {
+  try {
+    for (const holder of [err, err?.cause, err?.originalError]) if (holder?.error?.error?.[OVERFLOW_MARKER] === true) return true;
+  } catch {}
+  return false;
+}
+
 export const streamErrorBody = (message) => errorBody("api_error", message);
 
 export const sse = (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
