@@ -460,8 +460,8 @@ suite("the launch clamp on a registry id", () => {
 
   // B3: the admin allowlist, as upstream's isModelAllowed answers it at the call site
   test("a registry id the model settings don't allow is refused (B3)", () => {
-    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow(new SubagentRefusal("GPT-6.2-Sol is not allowed by the model settings (availableModels), so subagents can't use it."));
-    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false, inherited: true })).toThrow("is not allowed by the model settings");
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow(new SubagentRefusal("GPT-6.2-Sol is not allowed by this session's model settings (availableModels or a managed policy); name another model."));
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false, inherited: true })).toThrow("is not allowed by this session's model settings");
     expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: true })).not.toThrow();
     expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).not.toThrow();                   // no answer given: nothing to refuse on
     // the allowlist of a model of ours is upstream's business: its resolution already applied it
@@ -503,7 +503,7 @@ suite("the launch clamp on a registry id", () => {
   });
   test("the checks go provider, allowlist, sign-in, list, facts", () => {
     seedOpenAI(configDir, { signedIn: false, rows: [ROWS[1]] }); _resetRegistry(); settingsStand({ subagentProviders: ["openai"] });
-    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow("is not allowed by the model settings");
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow("is not allowed by this session's model settings");
     expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow("GPT models need `/openai login`");
     seedOpenAI(configDir, { rows: [ROWS[1]] }); _resetRegistry();
     expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow("is not on your ChatGPT plan's model list");

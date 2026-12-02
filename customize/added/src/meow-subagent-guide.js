@@ -97,7 +97,7 @@ function refusalOf(entry, { requested, inherited, allowed }) {
   }
   const info = providerInfo(entry.provider);
   if (!effectiveSubagentProviders(readSettingsNow()).includes(entry.provider)) return `${info.name} models are not allowed for subagents; Subagent providers in /config allows them.`;
-  if (allowed === false) return `${entry.displayName} is not allowed by the model settings (availableModels), so subagents can't use it.`;
+  if (allowed === false) return `${entry.displayName} is not allowed by this session's model settings (availableModels or a managed policy); name another model.`;
   if (!signedInNow(entry.provider)) return info.signedOut;
   const unlisted = unlistedRefusal(entry);
   if (unlisted) return unlisted.message;
