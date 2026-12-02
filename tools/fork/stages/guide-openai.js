@@ -374,9 +374,11 @@ export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, 
     const text = renderFactsModule({ ...merged, inputs: r.inputs });
     const left = brandLeft(text);
     if (left.length) throw new Error(`the facts would fail customize's brand gate: ${left.join(", ")}`);
-    // the same rows under another hash (a page failed, its committed rows kept) aren't worth a commit
+    // The same rows under another hash: a stale recorded hash is rewritten (else every update would
+    // regenerate), unless a model step failed this run, whose hash is meant to differ next time and
+    // would then make a commit of every update.
     const body = (t) => t?.replace(/^export const FOREIGN_DOCS_INPUTS = .*$/m, "");
-    if (body(text) === body(old)) return { status: "unchanged", cost: r.cost, kept: r.kept, file };
+    if (body(text) === body(old) && (r.retry.length || recordedForeignInputs(old) === r.inputs)) return { status: "unchanged", cost: r.cost, kept: r.kept, file };
     fs.writeFileSync(`${file}.tmp`, text);
     fs.renameSync(`${file}.tmp`, file);
     return { status: "written", cost: r.cost, kept: r.kept, file };

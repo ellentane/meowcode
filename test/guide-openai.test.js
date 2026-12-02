@@ -179,7 +179,9 @@ test("the module round-trips its inputs; unchanged inputs ask no model", async (
   expect(Object.keys(parseFactsModule(text).DOCS_FACTS).sort()).toEqual(["gpt-6.1-sol", "gpt-6.2-sol"]);
   expect(parseFactsModule(text).FOREIGN_DOCS.map((d) => d.id)).toEqual(["gpt-6.2-sol", "gpt-6.1-sol"]);
   const other = (await refreshForeignFacts({ file, fetchImpl: docsFetch(["gpt-6.1-sol.md"]), ask, dir: tmp("gfacts-"), listOverride: LIST }));
-  expect(other).toMatchObject({ status: "unchanged", kept: [{ id: "gpt-6.1-sol" }] });   // a failed page keeps the committed rows: the same text
+  expect(other).toMatchObject({ status: "written", kept: [{ id: "gpt-6.1-sol" }] });     // a failed page keeps the committed rows; its hash is recorded
+  expect(parseFactsModule(fs.readFileSync(file, "utf8"))).toEqual(parseFactsModule(text));
+  expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(["gpt-6.1-sol.md"]), ask, dir: tmp("gfacts-"), listOverride: LIST })).status).toBe("unchanged");
 });
 test("an ask that failed is asked again by the next update, not taken as done", async () => {
   const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
@@ -193,6 +195,25 @@ test("an ask that failed is asked again by the next update, not taken as done", 
   expect(r2).toMatchObject({ status: "written", kept: [] }); expect(asked).toBe(before + 1);   // 6.2 Sol's answer is cached
   expect(parseFactsModule(fs.readFileSync(file, "utf8")).FOREIGN_DOCS.find((d) => d.id === "gpt-6.1-sol").advice).not.toBeNull();
   expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: LIST })).status).toBe("unchanged");
+});
+test("a stale recorded hash over the same rows is rewritten once, forced or not", async () => {
+  for (const force of [false, true]) {
+    const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
+    await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST });
+    const fresh = fs.readFileSync(file, "utf8"), hash = recordedForeignInputs(fresh);
+    fs.writeFileSync(file, fresh.replace(hash, "0000000000000000"));
+    expect((await refreshForeignFacts({ file, force, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST })).status).toBe("written");
+    expect(fs.readFileSync(file, "utf8")).toBe(fresh);
+    expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST })).status).toBe("unchanged");
+  }
+});
+test("a run whose ask failed leaves the same rows unwritten, under the old hash", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
+  await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST });
+  const fresh = fs.readFileSync(file, "utf8");
+  const thrown = async () => { throw new Error("no answer within 300s"); };
+  const r = await refreshForeignFacts({ file, force: true, fetchImpl: docsFetch(), ask: thrown, dir: tmp("gfacts-"), listOverride: LIST });
+  expect(r.status).toBe("unchanged"); expect(r.kept.length).toBe(2); expect(fs.readFileSync(file, "utf8")).toBe(fresh);
 });
 test("a permanent miss is not tried again: a missing page or an entry that fails its checks", async () => {
   const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
