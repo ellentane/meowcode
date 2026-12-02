@@ -964,17 +964,18 @@ async function revokeRefreshToken(fetchImpl, token, clientId) {
   }
 }
 
-// Signs out: abort() first (the caller stops this process's GPT requests), then, under the token
-// file's lock so no refresh can rotate the pair between the read and the clear, revokes the refresh
-// token and nulls the active record's three tokens whatever the revocation did. The registration
-// stays (the record's identity and client id, active_client_id, pending, the host id), so the next
-// sign-in reuses it. deps = { fetchImpl, lock, now (ms), log?, file? }.
+// Signs out under the token file's lock, so no refresh can rotate the pair between the read and the
+// clear: abort() first, once the lock is held and the sign-out will go through (the caller stops
+// this process's GPT requests; a lock that cannot be had rejects with nothing stopped), then it
+// revokes the refresh token and nulls the active record's three tokens whatever the revocation did.
+// The registration stays (the record's identity and client id, active_client_id, pending, the host
+// id), so the next sign-in reuses it. deps = { fetchImpl, lock, now (ms), log?, file? }.
 // Resolves { wasSignedIn, revoked, why? }; `why` says why a revocation was not confirmed.
 export async function logout(deps, { abort }) {
   const { fetchImpl = fetch, lock, log = () => {}, file = tokenFile() } = deps;
   const say = (m) => { try { log(m); } catch {} };
-  try { abort?.(); } catch (e) { say(`openai sign-out: stopping requests failed (${netReason(e)})`); }
   return withFileLock(lock, file, async () => {
+    try { abort?.(); } catch (e) { say(`openai sign-out: stopping requests failed (${netReason(e)})`); }
     const store = readStore(file);
     const clientId = store?.active_client_id ?? null;
     const result = { wasSignedIn: isSignedIn(store), revoked: false };

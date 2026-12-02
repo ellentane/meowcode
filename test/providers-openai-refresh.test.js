@@ -384,11 +384,18 @@ test("no token reaches the log", async () => {
   for (const secret of ["at-1", "rt-1", "idt-1", first.access, first.refresh]) expect(text).not.toContain(secret);
   expect(logged.length).toBeGreaterThan(0);
 });
-test("logout aborts first, revokes, clears tokens and keeps the registration", async () => {
-  const order = []; const r = await logout({ fetchImpl: async (u, i) => (String(u).endsWith("/revoke") && order.push("revoke"), fetch(u, i)), lock: dirLock, now: () => clock }, { abort: () => order.push("abort") });
-  expect(order).toEqual(["abort", "revoke"]); expect(r).toEqual({ wasSignedIn: true, revoked: true });
+test("logout takes the lock, then aborts, revokes, clears tokens and keeps the registration", async () => {
+  const order = []; const lock = async (file) => { const release = await dirLock(file); order.push("lock"); return release; };
+  const r = await logout({ fetchImpl: async (u, i) => (String(u).endsWith("/revoke") && order.push("revoke"), fetch(u, i)), lock, now: () => clock }, { abort: () => order.push("abort") });
+  expect(order).toEqual(["lock", "abort", "revoke"]); expect(r).toEqual({ wasSignedIn: true, revoked: true });
   expect(fake.requests("revoke")[0].form).toEqual({ token: "rt-1", token_type_hint: "refresh_token", client_id: CLIENT });
   expect(readStore()).toMatchObject({ active_client_id: CLIENT, accounts: { [CLIENT]: { access_token: null, refresh_token: null, id_token: null, subject: "user-1" } } });
+});
+test("logout that cannot take the lock stops nothing, revokes nothing and rejects", async () => {   // finding 3
+  const before = fs.readFileSync(tokenFile(), "utf8"); let aborted = 0;
+  const busy = async () => { throw Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }); };
+  await expect(logout({ fetchImpl: fetch, lock: busy, now: () => clock }, { abort: () => { aborted += 1; } })).rejects.toThrow("already being held");
+  expect(aborted).toBe(0); expect(fake.requests("revoke")).toEqual([]); expect(fs.readFileSync(tokenFile(), "utf8")).toBe(before);
 });
 test("logout when revocation fails still clears and says why", async () => {
   fake.auth.failNextRevoke(500);

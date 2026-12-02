@@ -310,6 +310,30 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     expect(fake.requests("revoke").length).toBe(1);
   });
 
+  // Finding 3: with the lock held by another process (its <file>.lock, fresh), the sign-out fails after
+  // upstream's lock retries (about 10 s) and stops no GPT request: the stream goes on to its end.
+  test("logout: when another process holds the lock, nothing is stopped and the sign-out says it failed", async () => {
+    seedOpenAI(configDir);
+    fake.script({ raw: [oaStream(oaText("a")), { sleep: 12000 }, oaStream(oaText("b"))] });
+    const f = fetchMod.createProviderFetch({ provider: "openai", model: "gpt-6.2-sol", cacheKey: "sess-1" }, { sleep: async () => {} });
+    const res = await f(MSG_URL, post({ model: "gpt-6.2-sol", stream: true, messages: [user("hi")] }));
+    const events = sseEvents(res);
+    const lockDir = `${auth.tokenFile()}.lock`;
+    fs.mkdirSync(lockDir);
+    try {
+      const el = await cmd.call(() => {}, {}, "logout");                        // the panel's work, told as the panel tells it
+      const said = await new Promise((resolve) => cmd.runWork({ work: el.props.work, failure: el.props.failure, onDone: resolve }));
+      expect(said).toBe("Couldn't sign out (Lock file is already being held).");
+      expect(fetchMod.abortProviderRequests("openai", { kind: "terminal", code: "probe", message: "probe" })).toBe(1);   // the stream was still live
+    } finally {
+      fs.rmdirSync(lockDir);
+    }
+    const ended = await events;
+    expect(ended.at(-1)).toEqual(seam.markedErrorBody("openai", { kind: "terminal", code: "probe", message: "probe" }));   // only the probe ended it, never "Signed out"
+    expect(JSON.stringify(ended)).not.toContain("Signed out of ChatGPT");
+    expect(fake.requests("revoke")).toEqual([]); expect(auth.isSignedIn(auth.readStore())).toBe(true);
+  }, 30000);
+
   test("logout: a revocation that fails still clears the tokens, and says why", async () => {
     seedOpenAI(configDir);
     fake.auth.failNextRevoke(500);
