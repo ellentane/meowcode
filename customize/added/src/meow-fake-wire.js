@@ -128,5 +128,6 @@ export const fakeTranslator = {
 // the fake's signed-out line ("Fake models need MEOWCODE_FAKE_PROVIDER").
 export const fakeAuth = {
   token: async () => (fakeBaseUrl() ? "fake-token" : null),
+  signedIn: () => !!fakeBaseUrl(),
   refresh: async () => true,
 };

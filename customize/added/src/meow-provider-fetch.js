@@ -942,25 +942,27 @@ export function createProviderFetch(ctx, deps = {}) {
     return serve(registration, body, entry, ids, link, entered);
   };
 
-  // count_tokens: a local estimate of the translated request, for a signed-in provider. The token
-  // is asked for once (a failure is the answer, never a retry).
+  // Whether the provider is signed in, read without asking for a token: an auth with no
+  // signedIn() (the fake's) counts as signed in, and one that throws as signed out.
+  function signedInNow(registration) {
+    try {
+      return typeof registration.auth.signedIn !== "function" || registration.auth.signedIn() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // count_tokens: a local estimate of the translated request, for a signed-in provider. It asks
+  // for no token, so it never refreshes one (it is no GPT request); the translated request it
+  // measures carries none.
   async function countTokensAnswer(registration, body, entry, ids, signal) {
     const info = providerInfo(provider);
-    let token;
-    try {
-      token = await raceAbort(() => registration.auth.token(), signal);
-    } catch (err) {
-      if (signal?.aborted) throw abortError();
-      const failure = authFailureOf(err);
-      if (!failure) return refuse(ids.requestId, faultFailure(new SeamFault("auth_error", "sign-in could not be read", err)));
-      if (failure.kind !== "retryable") return refuse(ids.requestId, failure);
-      return refuse(ids.requestId, { kind: "terminal", code: failure.code, message: `${info.name} is unavailable right now: ${failure.message}` });
-    }
-    if (!token) return refuse(ids.requestId, { kind: "auth", message: info.signedOut });
+    if (signal?.aborted) throw abortError();
+    if (!signedInNow(registration)) return refuse(ids.requestId, { kind: "auth", message: info.signedOut });
     if (!entry) return refuse(ids.requestId, { kind: "terminal", message: `${ctx.model} is not a ${info.name} model` });
     const { request, report } = sanitizeInbound(body);
     logReport(log, provider, report);
-    const tctx = translateContext(entry, body, token, report);
+    const tctx = translateContext(entry, body, null, report);
     let built;
     try {
       built = guard("translator_error", "translator failed to build the request", () => checkBuilt(registration.translator.buildRequest(request, tctx)));

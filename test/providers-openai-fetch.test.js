@@ -184,6 +184,17 @@ test("a skipped stop's follow-up keeps the session-id", async () => {
   expect(fake.requests("responses")[1].body.input.at(-1)).toEqual({ role: "user", content: [{ type: "input_text", text: "continue" }] });
 });
 
+const refusedWith = async (res, failure) => { expect(res.status).toBe(422); expect(await res.json()).toEqual(markedErrorBody("openai", failure)); };
+// Finding 4: count_tokens is no GPT request, so it never refreshes a token.
+test("count_tokens with a due token answers its estimate and refreshes nothing", async () => {
+  seedOpenAI(configDir, { expiresAt: s(clock) + 10 });                                  // inside the refresh window
+  const res = await f(MSG_URL.replace("/messages", "/messages/count_tokens"), post({ model: "gpt-6.2-sol", messages: [user("hi")] }));
+  expect(res.status).toBe(200); expect((await res.json()).input_tokens).toBeGreaterThan(0);
+  expect(fake.requests("token")).toEqual([]);
+  seedOpenAI(configDir, { signedIn: false });
+  await refusedWith(await f(MSG_URL.replace("/messages", "/messages/count_tokens"), post({ model: "gpt-6.2-sol", messages: [user("hi")] })), { kind: "auth", code: null, message: "GPT models need `/openai login`" });
+});
+
 // Seeds `dir` (a temp dir) with `store` written raw or seedOpenAI(dir, seed), plus a model cache
 // fetched at `modelsFetchedAt`, then imports the tree's composition root in a fresh process and
 // waits for its start-up work to finish. In the binary, patch 82 calls startUpDecided once
