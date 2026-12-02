@@ -13,8 +13,10 @@
 //     wakes it), or a running in-process teammate (effortTarget, meow-send-effort.js), refuses the
 //     whole call with
 //     EFFORT_ONLY_RUNNING, a tool error. Otherwise the level goes through the user's effort cap
-//     (clampSubagentChoice) and becomes the recipient's own turn effort (setOwnTurnEffort,
-//     meow-turn-effort.js): its next request states it in the per-message effort marker (and
+//     (clampSubagentChoice, given the recipient task's model so the level is fitted to that
+//     model's levels; a running recipient is never refused) and becomes the recipient's own turn
+//     effort (setOwnTurnEffort, meow-turn-effort.js): its next request states it in the
+//     per-message effort marker (and
 //     upstream's top-level copy of it), or, where per-message effort is unavailable, sends it
 //     top-level only (patch 54);
 //   - the effort counts only for a message that was delivered: the own turn effort goes in before
@@ -171,7 +173,7 @@ ${i}  });
 ${i}  if (meowTarget === undefined) {
 ${i}    throw Error(EFFORT_ONLY_RUNNING);
 ${i}  }
-${i}  let meowLevel = clampSubagentChoice({ effort: ${input}.effort }, { maxEffort: readSubagentSettings().maxEffort }).effort;
+${i}  let meowLevel = clampSubagentChoice({ model: meowTarget.model, effort: ${input}.effort }, { maxEffort: readSubagentSettings().maxEffort }, { refuse: false }).effort;
 ${i}  // in before the delivery, which may run a resumed agent to its end; put back if it is not delivered
 ${i}  meowEffortSent = {
 ${i}    target: meowTarget,
@@ -268,6 +270,8 @@ ${i}clearOwnTurnEffort(${result}.identity.agentId, ${result}.identity.resumableA
     for (const s of ["let meowEffortNow;", "throw Error(EFFORT_SET_BY_ENV);", "throw Error(EFFORT_ONLY_RUNNING);", "setOwnTurnEffort(meowTarget.agentId, meowLevel);", "return withEffortNow(meowDelivered, meowEffortNow);"]) {
       if (!body.includes(s)) throw new AnchorMissing(`${file}: deliver: missing ${s}`);
     }
+    // the level is fitted to the recipient's model and never refused
+    if ((body.match(/clampSubagentChoice\(/g) ?? []).length !== 1 || !/^ *let meowLevel = clampSubagentChoice\(\{ model: meowTarget\.model, effort: \w+\.effort \}, \{ maxEffort: readSubagentSettings\(\)\.maxEffort \}, \{ refuse: false \}\)\.effort;$/m.test(body)) throw new AnchorMissing(`${file}: deliver: the effort clamp is not given the recipient's model`);
     if (body.indexOf("throw Error(EFFORT_SET_BY_ENV);") > body.indexOf("let meowTarget = effortTarget(")) throw new AnchorMissing(`${file}: deliver: the env level is checked after the recipient's effort is touched`);
     // the task and the result change only after the delivery, which an undelivered message undoes
     const after = body.indexOf("meowDelivered = await (async () => {");

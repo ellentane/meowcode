@@ -1,9 +1,11 @@
 // The subagent guide module (meow-subagent-guide.js): the model lineup, the clamp that applies the
 // user's caps, the per-model paragraphs, the guide text and the launch line, and what the session
 // offers besides the Claude models (the gpt alias), which reads the registry and the OpenAI store.
-import { cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
+import { CLIENT, cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
+import path from "node:path";
+import { fileWith } from "../tools/fork/lib/patch.js";
 // the tree under test: the generated src/ by default, or the one verify just built
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 // src/ is the installed build's tree: until a build with this module is installed it lacks it
@@ -11,11 +13,20 @@ const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
 const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
-  offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader } = guide;
+  offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
 const { MODEL_DOCS } = present ? await import(`${SRC}/meow-subagent-models.js`) : {};
 const { normalizeSubagentSettings } = present ? await import(`${SRC}/meow-subagent-settings.js`) : {};
+// the tree's token store (the one meow-models.js reads the sign-in from)
+const { readStore, writeStore } = present ? await import(`${SRC}/meow-openai-auth.js`) : {};
+
+// The files patches 59 and 61 patch, found as those patches find them (needle and last-release
+// path); a file that moved fails here rather than counting no sites.
+const builtFile = (needle, hint) => fileWith({ exists: (rel) => fs.existsSync(path.join(SRC, rel)), read: (rel) => fs.readFileSync(path.join(SRC, rel), "utf8"), grepFiles: () => [] }, needle, hint);
+const AGENT_TOOL_FILE = "agent/tools/agent-tool.js";
+const WORKFLOW_FILE = present ? builtFile("agent() opts.bashCommandClamp can bind nothing", "agent/workflows/workflow-execution-engine.js") : null;
+const SENDMESSAGE_FILE = present ? builtFile('broadcast (to: "*") is no longer supported', "tools/messaging/send-message.js") : null;
 
 // the subagent settings the offering reads: a raw config value (normalized as the real reader
 // does), or a reader function itself
@@ -398,5 +409,189 @@ suite("the offered gpt alias", () => {
     expect(currentMeasured(MODEL_DOCS, [both], ["gpt-6.2-sol"])).toEqual([both]);
     const param = { ids: ["gpt-6.2-sol"], id: "gpt-6.2-sol", slot: "param", text: "everyday coding on the plan" };
     expect(modelParamText(MODEL_DOCS, [param], [{ ...sol(), alias: "gpt" }])).toContain(" gpt: everyday coding on the plan. Omit");
+  });
+});
+
+// The launch clamp on a registry id (Task 5): the refusals a launch gets before it runs, and the
+// effort fitted to the model's own levels. A model of ours goes through as before.
+suite("the launch clamp on a registry id", () => {
+  beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
+  afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
+  const NO_PROVIDER = "OpenAI models are not allowed for subagents; Subagent providers in /config allows them.";
+
+  test("a registry id isn't capped by maxModel and gets no note", () => {
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol" }, { maxModel: "haiku" })).toEqual({ model: "gpt-6.2-sol", effort: undefined, notes: [] });
+    expect(clampSubagentChoice({ model: "gpt" }, { maxModel: "haiku" })).toEqual({ model: "gpt", effort: undefined, notes: [] });
+  });
+  test("refusals", () => {                                                   // Review Focus 3
+    settingsStand({ subagentProviders: [] });
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow(new SubagentRefusal(NO_PROVIDER));
+    settingsStand({}); const st = readStore(); st.accounts[CLIENT].refresh_token = null; writeStore(st);
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow("GPT models need `/openai login`");
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { inherited: true })).toThrow("GPT models need `/openai login`");   // inheriting skips only the facts check
+    seedOpenAI(configDir, { rows: [...ROWS, { ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }); _resetRegistry();
+    expect(() => clampSubagentChoice({ model: "gpt-7-new" })).toThrow("GPT-7-New has no committed docs facts yet, so subagents can't use it.");
+    expect(() => clampSubagentChoice({ model: "gpt" })).not.toThrow();
+  });
+  test("a refusal is a SubagentRefusal", () => {
+    settingsStand({ subagentProviders: [] });
+    let err;
+    try { clampSubagentChoice({ model: "gpt-6.2-sol" }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(SubagentRefusal); expect(err).toBeInstanceOf(Error); expect(err.name).toBe("SubagentRefusal"); expect(err.message).toBe(NO_PROVIDER);
+  });
+  test("an alias resolves to its target before the checks", () => {
+    settingsStand({ subagentProviders: [] });
+    expect(() => clampSubagentChoice({ model: "gpt" })).toThrow(NO_PROVIDER);
+    expect(() => clampSubagentChoice({ model: "GPT" }, {}, { inherited: true })).toThrow(NO_PROVIDER);
+  });
+  test("an inherited fact-less main model runs (Ruling 12)", () => {
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }); _resetRegistry();
+    expect(clampSubagentChoice({ model: "gpt-7-new", effort: "medium" }, {}, { inherited: true })).toEqual({ model: "gpt-7-new", effort: "medium", notes: [] });
+    expect(() => clampSubagentChoice({ model: "gpt-7-new", effort: "high" }, {}, { refuse: false })).not.toThrow();
+  });
+  test("the fake provider is always allowed while it is enabled", () => {
+    settingsStand({ subagentProviders: [] });
+    expect(clampSubagentChoice({ model: "fake-sol", effort: "high" })).toEqual({ model: "fake-sol", effort: "high", notes: [] });
+  });
+  test("an effort clamp never refuses", () => {
+    settingsStand({ subagentProviders: [] }); seedOpenAI(configDir, { signedIn: false, rows: [ROWS[1]] });
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "medium" }, {}, { refuse: false, requested: "opus", allowed: false })).toEqual({ model: "gpt-6.2-sol", effort: "medium", notes: [] });
+  });
+
+  // B3: the admin allowlist, as upstream's isModelAllowed answers it at the call site
+  test("a registry id the model settings don't allow is refused (B3)", () => {
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow(new SubagentRefusal("GPT-6.2-Sol is not allowed by the model settings (availableModels), so subagents can't use it."));
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false, inherited: true })).toThrow("is not allowed by the model settings");
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: true })).not.toThrow();
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).not.toThrow();                   // no answer given: nothing to refuse on
+    // the allowlist of a model of ours is upstream's business: its resolution already applied it
+    expect(clampSubagentChoice({ model: "claude-opus-5-5" }, {}, { allowed: false })).toEqual({ model: "claude-opus-5-5", effort: undefined, notes: [] });
+  });
+
+  // B4: a model of ours asked for, a registry id resolved (upstream inherits a GPT parent's model when the asked one isn't allowed)
+  test("no silent switch from a model of ours to a registry id (B4)", () => {
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested: "opus" }))
+      .toThrow(new SubagentRefusal("opus is not one of the allowed models, and a subagent does not switch to GPT-6.2-Sol in its place; name an allowed model."));
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested: "claude-sonnet-5-5", inherited: true })).toThrow("claude-sonnet-5-5 is not one of the allowed models");
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested: "my-proxy-model" })).toThrow("my-proxy-model is not one of the allowed models");
+    // it is named first: the user asked for no GPT model, so the GPT checks would mislead
+    settingsStand({ subagentProviders: [] });
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested: "opus" })).toThrow("opus is not one of the allowed models");
+    settingsStand({});
+    // asking for nothing, the parent's model, or a registry model is no switch
+    for (const requested of [undefined, "inherit", "Inherit", "", "gpt", "gpt-6.2-sol", "GPT-6-Luna"]) {
+      expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested }), String(requested)).not.toThrow();
+    }
+    // a model of ours resolved from a model of ours is upstream's business
+    expect(clampSubagentChoice({ model: "claude-sonnet-5-5" }, {}, { requested: "opus" }).notes).toEqual([]);
+  });
+
+  // I5: a model off the account's list is refused at launch (the fetch would refuse it mid-run)
+  test("an unlisted id is refused, explicit or inherited (I5)", () => {
+    seedOpenAI(configDir, { rows: [ROWS[1]] }); _resetRegistry();
+    expect(registryEntry("gpt-6.2-sol").hasFacts).toBe(true);                // facts own it; only the list lacks it
+    const NOT_LISTED = "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use.";
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow(new SubagentRefusal(NOT_LISTED));
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { inherited: true })).toThrow(NOT_LISTED);
+    expect(() => clampSubagentChoice({ model: "gpt-6-luna" }, {}, { inherited: true })).not.toThrow();
+  });
+  test("an alias with no target gets the no-list text, not signed out (I5)", () => {
+    seedOpenAI(configDir, { rows: [] }); _resetRegistry();
+    const NO_LIST = "OpenAI is unavailable right now: the ChatGPT model list hasn't been fetched yet; run /openai models";
+    expect(() => clampSubagentChoice({ model: "gpt" })).toThrow(new SubagentRefusal(NO_LIST));
+    expect(() => clampSubagentChoice({ model: "gpt" }, {}, { inherited: true })).toThrow(NO_LIST);
+  });
+  test("the checks go provider, allowlist, sign-in, list, facts", () => {
+    seedOpenAI(configDir, { signedIn: false, rows: [ROWS[1]] }); _resetRegistry(); settingsStand({ subagentProviders: ["openai"] });
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow("is not allowed by the model settings");
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow("GPT models need `/openai login`");
+    seedOpenAI(configDir, { rows: [ROWS[1]] }); _resetRegistry();
+    expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" })).toThrow("is not on your ChatGPT plan's model list");
+  });
+
+  test("effort is clamped to the model's levels", () => {                    // Review Focus 4
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["low", "medium", "high"], defaultEffort: "medium" }] }); _resetRegistry();
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "xhigh" })).toEqual({ model: "gpt-6.2-sol", effort: "high", notes: ["effort xhigh is not one of GPT-6.2-Sol's levels"] });
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "max" }).effort).toBe("high");
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "high" }, { maxEffort: "medium" })).toEqual({ model: "gpt-6.2-sol", effort: "medium", notes: ["effort capped from high"] });
+    expect(launchLine({ model: "gpt-6.2-sol", effort: "high", context: "fresh", notes: ["effort xhigh is not one of GPT-6.2-Sol's levels"] })).not.toMatch(/notes:/);
+  });
+  test("a level below all of the model's goes to its lowest; one it has stays", () => {
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["medium", "high", "xhigh"], defaultEffort: "medium" }] }); _resetRegistry();
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "low" })).toEqual({ model: "gpt-6.2-sol", effort: "medium", notes: ["effort low is not one of GPT-6.2-Sol's levels"] });
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "xhigh" }, {}, { refuse: false })).toEqual({ model: "gpt-6.2-sol", effort: "xhigh", notes: [] });
+    // the alias fits to its target's levels; an upstream spelling of a level is read as that level
+    expect(clampSubagentChoice({ model: "gpt", effort: "low" }, {}, { refuse: false }).effort).toBe("medium");
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "MED" }, {}, { refuse: false })).toEqual({ model: "gpt-6.2-sol", effort: "MED", notes: [] });
+  });
+  test("a fitted level is one a subagent can run at: never max, never a word upstream lacks", () => {
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["minimal", "medium", "max"], defaultEffort: "medium" }] }); _resetRegistry();
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "xhigh" }, {}, { refuse: false }).effort).toBe("medium");
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "low" }, {}, { refuse: false }).effort).toBe("medium");
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["max"], defaultEffort: "max" }] }); _resetRegistry();
+    expect(clampSubagentChoice({ model: "gpt-6.2-sol", effort: "high" }, {}, { refuse: false })).toEqual({ model: "gpt-6.2-sol", effort: "high", notes: [] });
+  });
+  test("Claude choices are unchanged, with or without the model on an effort clamp", () => {
+    expect(clampSubagentChoice({ model: "claude-opus-5-5", effort: "max" }, { maxModel: "sonnet" })).toEqual({ model: "sonnet", effort: "xhigh", notes: ["capped from opus", "max is not available"] });
+    expect(clampSubagentChoice({ model: "mystery-model" }, { maxModel: "haiku" }).notes).toEqual(["unknown model, not capped"]);
+    for (const [effort, cap] of [["max", undefined], ["xhigh", "high"], ["bogus", undefined]]) {
+      const { effort: e1, notes: n1 } = clampSubagentChoice({ model: "claude-opus-5-5", effort }, { maxEffort: cap }, { refuse: false });
+      const { effort: e2, notes: n2 } = clampSubagentChoice({ effort }, { maxEffort: cap });
+      expect([e1, n1]).toEqual([e2, n2]);
+    }
+  });
+  test("a Claude clamp never builds the registry", () => {
+    const read = spyOn(fs, "readFileSync");
+    try {
+      _resetRegistry();
+      clampSubagentChoice({ model: "claude-opus-5-5", effort: "max" }, { maxModel: "sonnet" }, { requested: "opus", allowed: false });
+      clampSubagentChoice({ model: "sonnet", effort: "high" }, {}, { refuse: false });
+      expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
+    } finally { read.mockRestore(); }
+  });
+});
+
+// The call sites in the built tree (patches 52, 53, 59, 61)
+suite("the launch clamp's call sites", () => {
+  const at = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+  test("every effort clamp site passes the model", () => {                   // Review Focus 4, against the built tree
+    const sites = [...at(AGENT_TOOL_FILE).matchAll(/clampSubagentChoice\(\{ (?:model: \w+, )?effort: /g), ...at(WORKFLOW_FILE).matchAll(/clampSubagentChoice\(\{ (?:model: \w+, )?effort: /g),
+      ...at(SENDMESSAGE_FILE).matchAll(/clampSubagentChoice\(\{ (?:model: [\w.]+, )?effort: /g)];
+    expect(sites.length).toBe(5); for (const m of sites) expect(m[0]).toMatch(/\{ model: /);
+    // and none of them refuses: the launch's model clamp has checked the model
+    const calls = [at(AGENT_TOOL_FILE), at(WORKFLOW_FILE), at(SENDMESSAGE_FILE)].flatMap((t) => t.split("\n").filter((l) => /clampSubagentChoice\(\{ model: [\w.]+, effort: /.test(l)));
+    expect(calls).toHaveLength(5); for (const l of calls) expect(l).toContain("{ refuse: false })");
+  });
+  test("every model clamp of a launch passes the allowlist answer and whether it inherits (B3)", () => {
+    const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);
+    const modelClamps = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l));
+    expect(modelClamps).toHaveLength(4);                                         // 52 main and teammate, 53, 59
+    for (const l of modelClamps) {
+      expect(l).toMatch(/allowed: isModelAllowed\((\w+)\)/);
+      expect(l).toContain("inherited: ");
+      expect(l).toMatch(/clampSubagentChoice\(\{ model: (\w+) \}.*allowed: isModelAllowed\(\1\)/);   // the same model it clamps
+    }
+    expect(tool).toMatch(/^import \{ isModelAllowed \} from "[^"]*cloud-provider-cache\.js";$/m);
+    expect(flow).toMatch(/^import \{ isModelAllowed \} from "[^"]*cloud-provider-cache\.js";$/m);
+  });
+  test("the launch's model clamps name the model asked for (B4)", () => {
+    const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);
+    const modelClamps = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l));
+    for (const l of modelClamps) expect(l).toContain("requested: ");
+  });
+  test("under CLAUDE_CODE_SUBAGENT_MODEL_FORCE only maxModel is skipped (m18)", () => {
+    const flow = at(WORKFLOW_FILE), tool = at(AGENT_TOOL_FILE);
+    expect(flow).not.toMatch(/CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? \{ model: \w+, notes: \[\] \} : clampSubagentChoice/);
+    expect(flow).toMatch(/clampSubagentChoice\(\{ model: \w+ \}, \{ maxModel: env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? undefined : meowCaps\.maxModel \}/);
+    // the teammate's model is resolved and clamped whatever the env; only its cap waits on it
+    const team = tool.slice(tool.indexOf("let meowTeamModelIn = "), tool.indexOf("let meowTeamDefinition = "));
+    expect(team).not.toMatch(/^ *if \(!\(env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE/m);
+    expect(team).toMatch(/clampSubagentChoice\(\{ model: meowTeamResolved \}, \{ maxModel: env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE [^\n]*\? undefined : meowTeamCaps\.maxModel \}/);
+  });
+  test("a teammate's efforts are fitted to its resolved model (m11)", () => {
+    const tool = at(AGENT_TOOL_FILE);
+    const declared = /^( *)let meowTeamResolved = /m.exec(tool), modelIn = /^( *)let meowTeamModelIn = /m.exec(tool);
+    expect(declared[1]).toBe(modelIn[1]);                                     // declared beside the teammate's model, not in a block
+    expect((tool.match(/clampSubagentChoice\(\{ model: meowTeamResolved, effort: /g) ?? []).length).toBe(2);
   });
 });

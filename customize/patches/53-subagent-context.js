@@ -64,12 +64,14 @@ function planModeFile(tree) {
 const importsOf = (file, tree) => [
   `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`,
   `import { getPlanModeModel } from "${specifier(file, planModeFile(tree))}";`,
+  // patch 52's import, the same statement
+  `import { isModelAllowed } from "${specifier(file, fileWith(tree, "function isModelAllowed(model, options) {", "services/api/cloud/cloud-provider-cache.js"))}";`,
 ];
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 
 // module-level names (imports, classes) the inserted code uses; every local is captured
 const MODULE_NAMES = ["getPlanModeModel", "resolveSubagentModel", "getExploreAgentModel", "generalPurposeAgent", "normalizeAgentType", "env", "isCoordinatorModeEnabled",
-  "AgentPreconditionError", "logFeatureFailure", "clampSubagentChoice", "readSubagentSettings", "findMatchingDenyRuleByNameAndContent", "AGENT_TOOL_NAME"];
+  "AgentPreconditionError", "logFeatureFailure", "clampSubagentChoice", "readSubagentSettings", "findMatchingDenyRuleByNameAndContent", "AGENT_TOOL_NAME", "isModelAllowed"];
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 
@@ -134,8 +136,10 @@ ${i}  let meowInherit = { inheritedModel: () => getPlanModeModel({ permissionMod
 ${i}  let meowGeneral = !${c.isFork} && normalizeAgentType(${c.subagentType} ?? generalPurposeAgent.agentType) === normalizeAgentType(generalPurposeAgent.agentType);
 ${i}  // the model the launch will run on, as upstream resolves it and patch 52 caps it: a fork inherits
 ${i}  let meowModel = ${c.isFork} ? resolveSubagentModel(undefined, meowParentModel, "inherit", undefined, meowInherit) : meowGeneral ? resolveSubagentModel(getExploreAgentModel(${c.activeAgents}.find(agent => agent.agentType === generalPurposeAgent.agentType) ?? generalPurposeAgent, meowParentModel), meowParentModel, ${c.requestedModel}, undefined, meowInherit) : undefined;
-${i}  if (meowModel !== undefined && !(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || (isCoordinatorModeEnabled() && env.CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL))) {
-${i}    meowModel = clampSubagentChoice({ model: meowModel }, { maxModel: readSubagentSettings().maxModel }).model;
+${i}  // checked as patch 52 checks it, a refusal being the launch's error; the forced env model skips only the cap and the check of the model asked for
+${i}  if (meowModel !== undefined) {
+${i}    let meowForced = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || (isCoordinatorModeEnabled() && env.CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL);
+${i}    meowModel = clampSubagentChoice({ model: meowModel }, { maxModel: meowForced ? undefined : readSubagentSettings().maxModel }, { inherited: ${c.isFork} || ${c.requestedModel} === "inherit" || ${c.requestedModel} === undefined && meowGeneral, requested: meowForced ? undefined : ${c.isFork} ? "inherit" : ${c.requestedModel}, allowed: isModelAllowed(meowModel) }).model;
 ${i}  }
 ${i}  // a fork child, by upstream's own fork-in-fork check; or a briefed one
 ${i}  let meowCallerFork = ${c.forkReason}({ querySource: ${tuc}.options.querySource, messages: ${tuc}.messages }) !== null;
@@ -212,5 +216,7 @@ ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefing
     const flag = text.match(/^ *let (\w+) = \w+ && \w+;\n *\/\/ meowcode: context path/m)?.[1];
     if (!flag || text.indexOf(`if (${flag}) {`) < at) throw new AnchorMissing(`${file}: the context path is not chosen before the fork flag is used`);
     for (const name of MODULE_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the context path uses it`);
+    // its model clamp refuses as patch 52's does: whether the launch inherits, the model it asked for, the allowlist
+    if (!/^ *meowModel = clampSubagentChoice\(\{ model: meowModel \}, \{ maxModel: meowForced \? undefined : readSubagentSettings\(\)\.maxModel \}, \{ inherited: (\w+) \|\| (\w+) === "inherit" \|\| \2 === undefined && meowGeneral, requested: meowForced \? undefined : \1 \? "inherit" : \2, allowed: isModelAllowed\(meowModel\) \}\)\.model;$/m.test(text)) throw new AnchorMissing(`${file}: the context path's model clamp lacks what it refuses on (inherited, requested, allowed)`);
   },
 };

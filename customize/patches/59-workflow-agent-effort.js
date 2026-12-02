@@ -6,8 +6,13 @@
 //     malformed options. Upstream already reads it into the agent definition's effort;
 //   - runAgent: once the model is resolved (CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL keeps its
 //     precedence over the script's model, inside that resolution), the model goes through
-//     clampSubagentChoice (the cap; CLAUDE_CODE_SUBAGENT_MODEL_FORCE wins and skips it), then the
-//     effort: the script's, else what the session gives the agent, max -> xhigh, then the cap.
+//     clampSubagentChoice (the cap, which CLAUDE_CODE_SUBAGENT_MODEL_FORCE skips), which refuses an
+//     agent that must not run (SubagentRefusal: the agent() call fails before the agent starts),
+//     as patch 52 does for the Agent tool: it is told the model asked for (the workflow env model,
+//     else the script's, else the definition's, else CLAUDE_CODE_SUBAGENT_MODEL; none under the
+//     forced env model, which replaced it), whether the agent inherits its parent's model, and
+//     upstream's allowlist answer (isModelAllowed); then the effort: the script's, else what the
+//     session gives the agent, max -> xhigh, then the cap, then the model's own levels.
 //     Under CLAUDE_CODE_EFFORT_LEVEL the env level wins: the effort is the one getModelEffortLevel
 //     resolves (which puts the env first), and the cap is skipped. A changed effort goes onto the agent
 //     definition, where the runner takes the agent's effort from. A capped model replaces the one
@@ -40,7 +45,7 @@ const POOL_FN_RE = (def) => new RegExp(`^ *let (\\w+) = (\\w+) => resolveTools\\
 const TOOLS_RE = /^ *let (\w+) = (\w+) \? \[\.\.\.(\w+)\.filter\(\w+ => ![\w$]+\(\w+, STRUCTURED_OUTPUT_TOOL_NAME\)\), \2\] : \3;\n/m;
 const PROGRESS_RE = (model) => new RegExp(`^( *)model: ${escapeRe(model)},\\n( *)fallbackModel,\\n`, "m");
 const RUNNER_CALL_RE = (spawn) => new RegExp(`^( *)model: ${escapeRe(spawn)},\\n( *)modelFacts: `, "m");
-const ENGINE_NAMES = ["env", "TelemetrySafeError", "parseEffortSetting", "readSubagentSettings", "clampSubagentChoice", "isEffortChoice", "paragraphsFor", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getEffortLevelFromEnvironment", "getSessionDate"];
+const ENGINE_NAMES = ["env", "TelemetrySafeError", "parseEffortSetting", "readSubagentSettings", "clampSubagentChoice", "isEffortChoice", "paragraphsFor", "getModelEffortLevel", "resolveSessionEffort", "getPermissionLayerEffort", "getEffortLevelFromEnvironment", "getSessionDate", "isModelAllowed", "getWorkflowSubagentModelOverride"];
 
 // the runner (runAgentQuery): its model resolution in a workflow run (the parent model may be a
 // property, `getExploreAgentModel(definition, facts.model)`; upstream may add options after
@@ -83,7 +88,11 @@ const engineImports = (file, tree) => [
   `import { getModelEffortLevel, resolveSessionEffort, getEffortLevelFromEnvironment } from "${specifier(file, fileWith(tree, "function getModelEffortLevel(", "agent/models/permission-effort-config.js"))}";`,
   `import { getPermissionLayerEffort } from "${specifier(file, fileWith(tree, "function getPermissionLayerEffort(", "agent/permissions/permission-mode.js"))}";`,
   `import { getSessionDate } from "${specifier(file, fileWith(tree, "function getSessionDate(", "tools/memory/get-session-time-zone.js"))}";`,
+  // patch 52's import, the same statement
+  `import { isModelAllowed } from "${specifier(file, fileWith(tree, "function isModelAllowed(model, options) {", "services/api/cloud/cloud-provider-cache.js"))}";`,
 ];
+// upstream's engine imports it already; imported only where it does not
+const workflowModelImport = (file, tree) => `import { getWorkflowSubagentModelOverride } from "${specifier(file, fileWith(tree, "function getWorkflowSubagentModelOverride(", "platform/get-workflow-subagent-model-override.js"))}";`;
 const rowImports = (file, tree) => [
   `import { withEffort, effortIconOf } from "${specifier(file, "meow-subagent-footer.js")}";`,
   `import { ${GLYPHS.join(", ")} } from "${specifier(file, glyphFile(tree))}";`,
@@ -126,7 +135,9 @@ ${m}`);
     body = body
       .replace(MODEL_RE, (m) => `${m}${mi}${MARK}: the user's caps, after the env model (inside the resolution above); the env overrides win
 ${mi}let meowCaps = readSubagentSettings();
-${mi}let meowModelClamp = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? { model: ${m2}, notes: [] } : clampSubagentChoice({ model: ${m2} }, { maxModel: meowCaps.maxModel });
+${mi}// refuses an agent that must not run; the forced env model skips only the cap and the check of the model asked for
+${mi}let meowRequested = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : getWorkflowSubagentModelOverride() ?? ${spawn} ?? ${def}.model ?? env.CLAUDE_CODE_SUBAGENT_MODEL;
+${mi}let meowModelClamp = clampSubagentChoice({ model: ${m2} }, { maxModel: env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : meowCaps.maxModel }, { inherited: getWorkflowSubagentModelOverride() === undefined && (${spawn} === "inherit" || ${spawn} === undefined && (${def}.model === undefined || ${def}.model === "inherit")), requested: meowRequested, allowed: isModelAllowed(${m2}) });
 ${mi}if (meowModelClamp.model !== ${m2}) {
 ${mi}  ${spawn} = meowModelClamp.model;
 ${mi}  // resolved again, as a retry resolves it, and in a workflow run the env model would drop this one
@@ -143,7 +154,7 @@ ${mi}  ${facts} = await ${resolve}(${resolveOpts});
 ${mi}  ${m2} = ${facts}.model;
 ${mi}}
 ${mi}let meowEffortIn = getEffortLevelFromEnvironment() === undefined && typeof ${def}.effort === "string" ? ${def}.effort : getModelEffortLevel(${m2}, resolveSessionEffort(${ctx}.getAppState(), ${m2}), ${def}.effort ?? getPermissionLayerEffort(${ctx}.permissionLayers));
-${mi}let meowEffort = getEffortLevelFromEnvironment() !== undefined ? meowEffortIn : clampSubagentChoice({ effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }).effort;
+${mi}let meowEffort = getEffortLevelFromEnvironment() !== undefined ? meowEffortIn : clampSubagentChoice({ model: ${m2}, effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }, { refuse: false }).effort;
 ${mi}if (meowEffort !== undefined && meowEffort !== (${def}.effort ?? meowEffortIn)) {
 ${mi}  ${def} = {
 ${mi}    ...${def},
@@ -165,6 +176,7 @@ ${mi}}
     tree.write(file, text);
   }
   for (const s of engineImports(file, tree)) ensureImport(tree, file, s);
+  if (!moduleBound(tree.read(file), "getWorkflowSubagentModelOverride")) ensureImport(tree, file, workflowModelImport(file, tree));
 
   const runner = runnerFile(tree);
   const rtext = tree.read(runner);
@@ -244,10 +256,15 @@ export default {
   async assert(tree) {
     const file = engineFile(tree);
     const text = tree.read(file);
-    for (const s of ["!isEffortChoice(meowEffortOption, parseEffortSetting)", "let meowEffortIn = getEffortLevelFromEnvironment() === undefined && typeof", "clampSubagentChoice({ effort: meowEffortIn }", "meowWorkflowCapped: true", "effort: meowEffort, " + MARK, "effort: meowEffort, " + MARK + ": the sidecar records it", ...engineImports(file, tree)]) {
+    for (const s of ["!isEffortChoice(meowEffortOption, parseEffortSetting)", "let meowEffortIn = getEffortLevelFromEnvironment() === undefined && typeof", "meowWorkflowCapped: true", "effort: meowEffort, " + MARK, "effort: meowEffort, " + MARK + ": the sidecar records it", ...engineImports(file, tree)]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
-    if (!/clampSubagentChoice\(\{ model: \w+ \}, \{ maxModel: meowCaps\.maxModel \}\)/.test(text)) throw new AnchorMissing(`${file}: the model clamp is missing`);
+    // the model clamp: skipped by no env (the forced model skips only the cap), told what it refuses on
+    const modelClamp = /^ *let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}, \{ maxModel: env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? undefined : meowCaps\.maxModel \}, \{ inherited: getWorkflowSubagentModelOverride\(\) === undefined && \((\w+) === "inherit" \|\| \2 === undefined && \((\w+)\.model === undefined \|\| \3\.model === "inherit"\)\), requested: meowRequested, allowed: isModelAllowed\(\1\) \}\);$/m.exec(text);
+    if (!modelClamp) throw new AnchorMissing(`${file}: the model clamp is missing, is skipped under an env, or lacks what it refuses on (inherited, requested, allowed)`);
+    if (!new RegExp(`^ *let meowRequested = env\\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \\? undefined : getWorkflowSubagentModelOverride\\(\\) \\?\\? ${modelClamp[2]} \\?\\? ${modelClamp[3]}\\.model \\?\\? env\\.CLAUDE_CODE_SUBAGENT_MODEL;$`, "m").test(text)) throw new AnchorMissing(`${file}: the model clamp is not told the model asked for`);
+    if ((text.match(/clampSubagentChoice\(/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: not one model clamp and one effort clamp`);
+    if (!text.includes(`clampSubagentChoice({ model: ${modelClamp[1]}, effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }, { refuse: false })`)) throw new AnchorMissing(`${file}: the effort clamp is missing, or is not given the resolved model`);
     if (!/\.\.\.\w+,\n *meowParagraphs\n/.test(text)) throw new AnchorMissing(`${file}: the workflow agent's definition does not carry the paragraphs`);
     // the clamp follows the model resolution and comes before the prompt cache key and the run
     const clamp = text.indexOf("let meowCaps = readSubagentSettings();");
