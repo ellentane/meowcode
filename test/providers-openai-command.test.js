@@ -53,6 +53,14 @@ describe.skipIf(!present)("/openai on the built tree", () => {
   beforeEach(() => { cleanProviders(); registry._resetRegistry(); fake.reset(); });
   afterEach(() => { cleanProviders(); registry._resetRegistry(); });
 
+  // What a subcommand ends by telling: [text, options], through onDone (the text subcommands) or
+  // through the panel's work (models, logout), which the panel hands to onDone as a system message.
+  const tell = async (args) => {
+    const told = [];
+    const el = await cmd.call((v, o) => told.push([v, o]), {}, args);
+    return el ? [await el.props.work(), { display: "system" }] : told.at(-1);
+  };
+
   test("registered right after /cat", () => roundTrip(patch, { src: SRC, files: [ENGINE], patchId: "openai-command", unpatch: unpatchOpenai }), 120000);
 
   test("the patch's assert refuses an engine where /openai is missing or has moved off /cat", async () => {
@@ -198,12 +206,50 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     });
   });
 
+  test("call: models and logout return a one-line panel that does the work; the text subcommands answer at once", async () => {
+    seedOpenAI(configDir);
+    const told = [];
+    const onDone = (...a) => told.push(a);
+    const models = await cmd.call(onDone, {}, "models");
+    const logout = await cmd.call(onDone, {}, "logout");
+    expect(models.props).toMatchObject({ line: "Listing GPT models on your ChatGPT plan...", work: expect.any(Function), onDone });
+    expect(logout.props).toMatchObject({ line: "Signing out of ChatGPT...", work: expect.any(Function), onDone });
+    expect(told).toEqual([]);   // nothing has run yet: the panel runs it when it mounts
+    expect(fake.requests("models").length + fake.requests("revoke").length).toBe(0);
+    expect(auth.isSignedIn(auth.readStore())).toBe(true);
+    for (const args of ["status", "", "nope", "login"]) {
+      const el = await cmd.call(onDone, {}, args);
+      expect(el === null || el.props.work === undefined, args).toBe(true);
+    }
+  });
+
+  describe("runWork", () => {
+    test("tells onDone once with the work's text as a system message", async () => {
+      const told = [];
+      cmd.runWork({ work: async () => "all done", failure: "Couldn't", onDone: (...a) => told.push(a) });
+      expect(told).toEqual([]);
+      await Bun.sleep(10);
+      expect(told).toEqual([["all done", { display: "system" }]]);
+    });
+    test("a work that throws says so; a panel that has gone is not told", async () => {
+      const told = [];
+      cmd.runWork({ work: async () => { throw new Error("lock busy"); }, failure: "Couldn't sign out", onDone: (...a) => told.push(a) });
+      await Bun.sleep(10);
+      expect(told).toEqual([["Couldn't sign out (lock busy).", { display: "system" }]]);
+      const gone = []; let ran = false;
+      const run = cmd.runWork({ work: async () => { await Bun.sleep(20); ran = true; return "late"; }, failure: "x", onDone: (...a) => gone.push(a) });
+      run.close(); await Bun.sleep(50);
+      expect(ran).toBe(true);   // closing the panel never stops the work (a revoke, a refresh) ...
+      expect(gone).toEqual([]); // ... it only stops telling
+    });
+  });
+
   test("models: asks for a token (refreshing a due one), lists, writes the cache and reloads the registry", async () => {
     seedOpenAI(configDir, { expiresAt: s(Date.now()) + 10, rows: ROWS.slice(0, 1), fetchedAt: s(Date.now()) - 7200 });   // the token is due, the list old
     registry.reloadForeignList();
     expect(registry.listedEntries("openai").map((e) => e.id)).toEqual(["gpt-6.2-sol"]);
     let said = null;
-    await cmd.call((v, o) => { said = [v, o]; }, {}, "models");
+    said = await tell("models");
     expect(said[1]).toEqual({ display: "system" });
     expect(said[0]).toBe(["GPT models on your ChatGPT plan",
       "gpt-6.2-sol  GPT-6.2-Sol  500k  low* medium high xhigh max  (gpt)", "gpt-6-luna  GPT-6-Luna  272k  low medium* high xhigh max", "Listed now."].join("\n"));
@@ -218,13 +264,13 @@ describe.skipIf(!present)("/openai on the built tree", () => {
   test("models: when the refresh fails, the cached list and why", async () => {
     seedOpenAI(configDir, { accessToken: "not-the-fakes-token", fetchedAt: s(Date.now()) - 600 });   // the fake answers 401 to it
     let said = null;
-    await cmd.call((v) => { said = v; }, {}, "models");
+    said = (await tell("models"))[0];
     expect(said.split("\n")).toEqual(["GPT models on your ChatGPT plan",
       "gpt-6.2-sol  GPT-6.2-Sol  500k  low* medium high xhigh max  (gpt)", "gpt-6-luna  GPT-6-Luna  272k  low medium* high xhigh max",
       "Couldn't refresh the list (model list: HTTP 401); showing the one from 10 min ago."]);
     // an empty list does not replace the cached one
     fake.auth.tokens(); fake.setModels({ models: [] }); seedOpenAI(configDir, { accessToken: fake.auth.tokens().access, fetchedAt: s(Date.now()) - 600 });
-    await cmd.call((v) => { said = v; }, {}, "models");
+    said = (await tell("models"))[0];
     expect(said.split("\n").at(-1)).toBe("Couldn't refresh the list (the list came back empty); showing the one from 10 min ago.");
     expect(models.readModelCache(CLIENT).rows.length).toBe(2);
   });
@@ -232,10 +278,10 @@ describe.skipIf(!present)("/openai on the built tree", () => {
   test("models: no cached list and a failed refresh says so; signed out says to sign in", async () => {
     seedOpenAI(configDir, { accessToken: "not-the-fakes-token", rows: null });
     let said = null;
-    await cmd.call((v) => { said = v; }, {}, "models");
+    said = (await tell("models"))[0];
     expect(said).toBe("GPT models on your ChatGPT plan\nCouldn't refresh the list (model list: HTTP 401); no list is saved yet.");
     cleanProviders(); seedOpenAI(configDir, { signedIn: false });
-    await cmd.call((v) => { said = v; }, {}, "models");
+    said = (await tell("models"))[0];
     expect(said).toBe("Not signed in to ChatGPT. Run /openai login.");
     expect(fake.requests("models").length).toBe(1);   // the signed-out one asked nothing
   });
@@ -248,14 +294,14 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     const events = sseEvents(res);
     await Bun.sleep(50);
     let said = null;
-    await cmd.call((v, o) => { said = [v, o]; }, {}, "logout");
+    said = await tell("logout");
     expect(said).toEqual(["Signed out of ChatGPT. The sign-in was revoked at OpenAI.", { display: "system" }]);
     expect(fake.requests("revoke").map((r) => r.form.token)).toEqual(["rt-1"]);
     const record = auth.activeRecord(auth.readStore());
     expect([record.access_token, record.refresh_token, record.id_token]).toEqual([null, null, null]);
     expect(record.client_id).toBe(CLIENT);
     expect((await events).at(-1)).toEqual(seam.markedErrorBody("openai", { kind: "terminal", code: "signed_out", message: "Signed out of ChatGPT: run `/openai login`" }));
-    await cmd.call((v) => { said = v; }, {}, "logout");
+    said = (await tell("logout"))[0];
     expect(said).toBe("Not signed in to ChatGPT.");
     expect(fake.requests("revoke").length).toBe(1);
   });
@@ -264,7 +310,7 @@ describe.skipIf(!present)("/openai on the built tree", () => {
     seedOpenAI(configDir);
     fake.auth.failNextRevoke(500);
     let said = null;
-    await cmd.call((v) => { said = v; }, {}, "logout");
+    said = (await tell("logout"))[0];
     expect(said).toBe("Signed out of ChatGPT. Revoking it at OpenAI didn't work (HTTP 500); the local tokens are cleared.");
     expect(auth.isSignedIn(auth.readStore())).toBe(false);
   });

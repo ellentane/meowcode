@@ -6,8 +6,10 @@
 //   /openai logout           revoke the sign-in at OpenAI and clear the local tokens
 //   /openai models           refresh the plan's model list and show it
 //
-// The text subcommands answer through onDone. login is a local-jsx panel like /update's: a notice
-// before the very first sign-in, then the browser opens and the panel waits for the callback.
+// status and the usage answer through onDone at once. login is a local-jsx panel like /update's: a
+// notice before the very first sign-in, then the browser opens and the panel waits for the
+// callback. models and logout show a one-line panel while they work (a token wait and a list fetch,
+// or a revoke, can take a while) and answer through onDone when they are done.
 // The sign-in URL can carry the saved ID token (id_token_hint), so only the browser gets it whole:
 // the panel shows the URL without that parameter, and no log line carries either one.
 // ASCII only: a middle dot is written \u00b7.
@@ -136,7 +138,7 @@ export async function models({ now = Date.now } = {}) {
   }
   const cached = readModelCache(clientId);
   const target = aliasTarget("gpt");
-  if (!cached) return `GPT models on your ChatGPT plan\nCouldn't refresh the list (${why}); no list is saved yet.`;
+  if (!cached) return modelsText({ rows: [], why, refreshed: false });
   return modelsText({ rows: cached.rows, target, refreshed: why === null, why, fetchedAt: cached.fetchedAt, now: now() });
 }
 
@@ -251,6 +253,37 @@ function LoginPanel({ fresh, notice, onDone }) {
   ] });
 }
 
+// ---- the work behind a wait ----------------------------------------------------------------------
+
+// Runs `work` (it resolves the text to show) and tells onDone once, as a system message. A work
+// that throws is told as `<failure> (<why>).`. close() is the panel going away: the work still
+// finishes (it may be a revoke or a token refresh), only the telling stops.
+export function runWork({ work, failure, onDone }) {
+  let closed = false;
+  const finish = (text) => {
+    if (closed) return;
+    closed = true;
+    onDone(text, { display: "system" });
+  };
+  Promise.resolve().then(work).then(finish, (e) => finish(`${failure} (${reasonOf(e)}).`));
+  return { close() { closed = true; } };
+}
+
+// The one line /openai models and /openai logout show while they work. Esc does not stop the work,
+// it says so.
+function WorkPanel({ line, work, failure, onDone }) {
+  const [noted, setNoted] = useState(false);
+  useEffect(() => {
+    const run = runWork({ work, failure, onDone });
+    return () => run.close();
+  }, []);
+  useKeybindings({ "select:cancel": () => setNoted(true) }, { context: "Select" });
+  return jsxs(Box, { flexDirection: "column", children: [
+    jsx(Hint, { children: `  ${line}` }),
+    noted ? jsx(Hint, { children: "  esc doesn't stop this; it finishes on its own." }) : null,
+  ] });
+}
+
 // ---- the command -------------------------------------------------------------------------------
 
 export const call = async (onDone, ctx, args) => {
@@ -258,8 +291,12 @@ export const call = async (onDone, ctx, args) => {
   const say = (value) => { onDone(value, { display: "system" }); return null; };
   const sub = words[0] ?? "status";
   if (words.length === 0 || (sub === "status" && words.length === 1)) return say(status());
-  if (sub === "models" && words.length === 1) return say(await models());
-  if (sub === "logout" && words.length === 1) return say(await signOut());
+  if (sub === "models" && words.length === 1) {
+    return jsx(WorkPanel, { line: "Listing GPT models on your ChatGPT plan...", work: () => models(), failure: "Couldn't list the models", onDone });
+  }
+  if (sub === "logout" && words.length === 1) {
+    return jsx(WorkPanel, { line: "Signing out of ChatGPT...", work: () => signOut(), failure: "Couldn't sign out", onDone });
+  }
   if (sub === "login" && (words.length === 1 || (words.length === 2 && words[1] === "--new"))) {
     return jsx(LoginPanel, { fresh: words[1] === "--new", notice: isFirstSignIn(readStore()), onDone });
   }
