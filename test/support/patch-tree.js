@@ -87,13 +87,17 @@ export function unpatch(tree, files, patchId) {
   }
 }
 
-// The round trip every provider patch's test runs on the built tree.
-export async function roundTrip(patch, { src, files, patchId }) {
+// The round trip every provider patch's test runs on the built tree. `custom(text, file)`, when
+// given, takes the patch out of each file's text in place of the marker-line removal: for a patch
+// whose insertions sit inside lines upstream owns (patch 81 adds a name to upstream's command list,
+// one line the marker removal would delete whole).
+export async function roundTrip(patch, { src, files, patchId, unpatch: custom = null }) {
   const built = Object.fromEntries(files.map((rel) => [rel, fs.readFileSync(path.join(src, rel), "utf8")]));
   const tree = treeFrom(src, files);
   const trees = [tree];
   try {
-    unpatch(tree, files, patchId);
+    if (custom) for (const rel of files) tree.write(rel, custom(tree.read(rel), rel));
+    else unpatch(tree, files, patchId);
     const unpatched = Object.fromEntries(files.map((rel) => [rel, tree.read(rel)]));
     expect(files.some((rel) => unpatched[rel] !== built[rel]), `${patchId}: no line of it was found in the built files`).toBe(true);
 
