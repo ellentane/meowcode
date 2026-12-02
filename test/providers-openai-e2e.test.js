@@ -20,7 +20,7 @@ import { appendOnlyBreaks, openaiView } from "./support/append-only.js";
 import { startFakeOpenAI } from "./support/fake-openai.js";
 import { claudeReply, startFakeProvider } from "./support/fake-provider.js";
 import { seedOpenAI } from "./support/openai-env.js";
-import { loadFixture, oaCall, oaCompleted, oaReasoning, oaStream, oaText } from "./support/openai-stream.js";
+import { loadFixture, oaCall, oaCompleted, oaIncomplete, oaReasoning, oaStream, oaText } from "./support/openai-stream.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 
 // Plan 1a Task 10 found that a resume does not rebuild the system prompt: no miss (controller
@@ -277,6 +277,27 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
   // Controller ruling 60 (ruling 43's note): start-up lists a stale model cache only once upstream has decided the session
   // is interactive (patch 82 calls startUpDecided), so -p lists nothing. The seeded token is the fake's own and good for an
   // hour: a GET /models would be answered, so only the interactivity decision keeps it away.
+  // Ruling 66: openaiView's null path through the binary. A skipped stop (content_filter) after some text makes the
+  // fetch send a wire-only follow-up: the same request plus the partial reply and a user "continue". It is not history,
+  // so the request after it must extend the one before it; compared with the follow-up itself it would be a break.
+  test.skipIf(!BIN)("a skipped stop's follow-up is wire-only, and the chain stays append-only", async () => {
+    fs.writeFileSync(path.join(home.cwd, "note.txt"), "NOTE_42");
+    oa.script({ events: oaStream(oaText("part"), oaIncomplete("content_filter")) });
+    oa.script({ events: oaStream(oaText(" rest"), oaCall({ callId: "call_s", name: "Read", args: { file_path: path.join(home.cwd, "note.txt") }, outputIndex: 1 }), oaCompleted()) });
+    oa.script({ events: oaStream(oaText("done"), oaCompleted()) });
+    const r = await runMeowcode({ args: ["-p", "read note.txt", "--model", "gpt-6.2-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "done" });
+    const qs = oa.requests("responses");
+    expect(qs.length).toBe(3); // the request, its follow-up, the turn after the tool
+    expect(qs[1].body.input.slice(-2)).toEqual([
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "part" }] },
+      { role: "user", content: [{ type: "input_text", text: "continue" }] },
+    ]);
+    expect(qs.map((q) => openaiView(q) === null)).toEqual([false, true, false]);
+    expect(appendOnlyBreaks(qs, openaiView)).toEqual([]);
+    expect(appendOnlyBreaks(qs, (q) => ({ head: null, items: q.body.input }))).toEqual([2]); // the null path is what keeps it clean
+  }, 60000);
+
   test.skipIf(!BIN)("a -p run with a stale model list and a good token lists nothing and refreshes nothing", async () => {
     seedOpenAI(home.configDir, { fetchedAt: Math.floor(Date.now() / 1000) - MODEL_LIST_MAX_AGE_S - 60 });
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
