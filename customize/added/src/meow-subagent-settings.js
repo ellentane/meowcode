@@ -14,6 +14,10 @@
 //   foreignClassifierModel  the auto-mode classifier's model while the main model is a registry
 //                        id: haiku | sonnet | opus | fable or a claude- id the registry does not
 //                        own, default haiku (patch 77-provider-helpers.js)
+//   subagentProviders    the providers subagents may use: a list of openai | google (in that order),
+//                        [] = none, null = the default (openai when signed in at start)
+//   foreignAutoMode      "yolo" | "classifier", default yolo: how auto mode runs a foreign model
+//                        while yolo is on
 //   gptDefault           the model the `gpt` alias names: a model id (lower-cased), null = the first
 //                        model on the account's list; an id that is not listed falls back at use
 // The router replaces self-routing: an old subagentSelfRouting true, with no routerMode saved
@@ -22,13 +26,15 @@
 import { getGlobalConfig, resolveModelAlias } from "./services/api/cloud/cloud-provider-cache.js";
 import { ROUTER_MODELS } from "./meow-router-client.js";
 import { AUDIT_MODELS } from "./meow-router-quality.js";
-import { foreignProviderOf } from "./meow-models.js";
+import { SUBAGENT_PROVIDERS, foreignProviderOf } from "./meow-models.js";
 
 export const MAX_MODELS = ["haiku", "sonnet", "opus", "fable"];
 export const MAX_EFFORTS = ["low", "medium", "high", "xhigh"];
 export const PROMPT_CHECKS = ["on", "warn", "off"];
 export const ROUTER_MODES = ["off", "shadow", "on"];
 export const ROUTER_TIMINGS = ["step", "points"];
+export const FOREIGN_AUTO_MODE_CHOICES = ["yolo", "classifier"];
+export const SUBAGENT_PROVIDER_CHOICES = ["default", "none", "openai", "openai + google"];
 
 const pick = (list, value, fallback) => (list.includes(value) ? value : fallback);
 // a dollar budget: a finite number, zero or more
@@ -45,6 +51,23 @@ const modelId = (value) => {
 const helperModel = (value, fallback) =>
   MAX_MODELS.includes(value) || (typeof value === "string" && CLAUDE_ID.test(value) && foreignProviderOf(value) === null) ? value : fallback;
 
+// a list whose items are all known providers keeps them once each, in the known order; else null
+const providerList = (value) =>
+  Array.isArray(value) && value.every((p) => SUBAGENT_PROVIDERS.includes(p)) ? SUBAGENT_PROVIDERS.filter((p) => value.includes(p)) : null;
+
+// the /config choice for a saved list and back
+export function subagentProvidersValue(choice) {
+  if (choice === "none") return [];
+  if (choice === "openai") return ["openai"];
+  if (choice === "openai + google") return ["openai", "google"];
+  return null;
+}
+export function subagentProvidersChoice(value) {
+  const list = providerList(value);
+  if (list === null) return "default";
+  return list.length === 0 ? "none" : list.join(" + ");
+}
+
 // Pure: a raw global config object in, the typed settings out.
 export function normalizeSubagentSettings(raw) {
   const c = raw && typeof raw === "object" ? raw : {};
@@ -59,7 +82,9 @@ export function normalizeSubagentSettings(raw) {
     routerBudget: budget(c.routerBudget, 20),
     routerAuditBudget: budget(c.routerAuditBudget, 5),
     routerAuditModel: pick(Object.keys(AUDIT_MODELS), c.routerAuditModel, "opus-medium"),
+    subagentProviders: providerList(c.subagentProviders),
     foreignClassifierModel: helperModel(c.foreignClassifierModel, "haiku"),
+    foreignAutoMode: pick(FOREIGN_AUTO_MODE_CHOICES, c.foreignAutoMode, "yolo"),
     gptDefault: modelId(c.gptDefault),
   };
 }

@@ -6,13 +6,13 @@ import fs from "node:fs";
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 const present = fs.existsSync(`${SRC}/meow-subagent-settings.js`);
 const suite = present ? describe : describe.skip;
-const { normalizeSubagentSettings } = present ? await import(`${SRC}/meow-subagent-settings.js`) : {};
+const { normalizeSubagentSettings, SUBAGENT_PROVIDER_CHOICES, FOREIGN_AUTO_MODE_CHOICES, subagentProvidersValue, subagentProvidersChoice } = present ? await import(`${SRC}/meow-subagent-settings.js`) : {};
 
 const DEFAULTS = {
   maxModel: null, maxEffort: null, promptCheck: "on",
   routerMode: "off", routerModel: "haiku-high", routerTiming: "points", routerRows: true,
   routerBudget: 20, routerAuditBudget: 5, routerAuditModel: "opus-medium",
-  foreignClassifierModel: "haiku", gptDefault: null,
+  subagentProviders: null, foreignClassifierModel: "haiku", foreignAutoMode: "yolo", gptDefault: null,
 };
 
 suite("subagent settings", () => {
@@ -31,6 +31,29 @@ suite("subagent settings", () => {
     const junk = normalizeSubagentSettings({ subagentMaxModel: "gpt", subagentMaxEffort: 3, subagentPromptCheck: "maybe" });
     expect(junk).toEqual(DEFAULTS);
     expect(normalizeSubagentSettings({ subagentMaxModel: {}, subagentPromptCheck: 1 })).toEqual(DEFAULTS);
+  });
+  test("subagentProviders keeps known providers in order and drops junk", () => {
+    expect(normalizeSubagentSettings({ subagentProviders: ["google", "openai", "openai"] }).subagentProviders).toEqual(["openai", "google"]);
+    expect(normalizeSubagentSettings({ subagentProviders: [] }).subagentProviders).toEqual([]);
+    for (const v of [undefined, "openai", ["anthropic"], ["openai", 3], null, {}]) expect(normalizeSubagentSettings({ subagentProviders: v }).subagentProviders).toBeNull();
+  });
+  test("the /config choices map both ways", () => {
+    expect(SUBAGENT_PROVIDER_CHOICES).toEqual(["default", "none", "openai", "openai + google"]);
+    for (const [choice, value] of [["default", null], ["none", []], ["openai", ["openai"]], ["openai + google", ["openai", "google"]]]) {
+      expect(subagentProvidersValue(choice)).toEqual(value); expect(subagentProvidersChoice(value)).toBe(choice);
+    }
+    expect(subagentProvidersChoice(["google"])).toBe("google");
+  });
+  test("foreignAutoMode keeps yolo and classifier, anything else is yolo", () => {
+    expect(FOREIGN_AUTO_MODE_CHOICES).toEqual(["yolo", "classifier"]);
+    expect(normalizeSubagentSettings({}).foreignAutoMode).toBe("yolo");
+    for (const m of ["yolo", "classifier"]) expect(normalizeSubagentSettings({ foreignAutoMode: m }).foreignAutoMode).toBe(m);
+    for (const m of ["Classifier", "auto", "", 1, null, true, {}]) expect(normalizeSubagentSettings({ foreignAutoMode: m }).foreignAutoMode).toBe("yolo");
+  });
+  test("patch 57 spells the same choice lists", () => {
+    const patch = fs.readFileSync(new URL("../customize/patches/57-subagent-config.js", import.meta.url), "utf8");
+    expect(patch).toContain(`const SUBAGENT_PROVIDER_CHOICES = ${JSON.stringify(SUBAGENT_PROVIDER_CHOICES).replace(/,/g, ", ")};`);
+    expect(patch).toContain(`const FOREIGN_AUTO_MODE_CHOICES = ${JSON.stringify(FOREIGN_AUTO_MODE_CHOICES).replace(/,/g, ", ")};`);
   });
   test("foreignClassifierModel keeps Claude choices and drops anything else", () => {
     for (const m of ["haiku", "sonnet", "opus", "fable", "claude-haiku-5-5"]) expect(normalizeSubagentSettings({ foreignClassifierModel: m }).foreignClassifierModel).toBe(m);

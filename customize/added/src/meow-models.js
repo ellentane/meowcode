@@ -251,6 +251,16 @@ export function signedInNow(provider) {
   return provider === "openai" ? isSignedIn(readStore()) : false;
 }
 
+// The providers a subagent may run on. The saved list when there is one, else OpenAI when it was
+// signed in at start, else none; the fake joins while MEOWCODE_FAKE_PROVIDER is set.
+export const SUBAGENT_PROVIDERS = ["openai", "google"];
+export function effectiveSubagentProviders(settings, { signedInAtStart: signedIn = signedInAtStart } = {}) {
+  const set = settings?.subagentProviders;
+  const list = Array.isArray(set) ? [...set] : signedIn("openai") ? ["openai"] : [];
+  if (process.env.MEOWCODE_FAKE_PROVIDER) list.push("fake");
+  return list;
+}
+
 // The placeholder for an alias with no listed target: conservative facts under the alias's name.
 const placeholders = new Map();
 function placeholderFor(key) {

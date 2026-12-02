@@ -5,7 +5,7 @@ import path from "node:path";
 import { windowsFile } from "./support/provider-env.js";
 import {
   FOREIGN_FORKS_OFF, addForeignEntries, buildRegistry, catalogEntryFor, contextWindowOf, foreignAnswer,
-  foreignForkOff, foreignProviderOf, learnContextWindow, providerInfo, registryEntries, registryEntry, _resetRegistry,
+  effectiveSubagentProviders, foreignForkOff, foreignProviderOf, learnContextWindow, providerInfo, registryEntries, registryEntry, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
 
 const SRC = new URL("../customize/added/src", import.meta.url).pathname;
@@ -139,4 +139,14 @@ test("added provider modules are ASCII and never name the upstream provider look
     expect(/[^\x00-\x7f]/.test(text)).toBe(false);
     expect(text.includes("getModelProvider(")).toBe(false);
   }
+});
+
+test("the effective subagent providers: openai when signed in at start, unless set; fake while enabled", () => {
+  const at = (v) => ({ signedInAtStart: (p) => p === "openai" && v });
+  expect(effectiveSubagentProviders({ subagentProviders: null }, at(true))).toEqual(["openai", "fake"]);
+  expect(effectiveSubagentProviders({ subagentProviders: null }, at(false))).toEqual(["fake"]);
+  expect(effectiveSubagentProviders({ subagentProviders: [] }, at(true))).toEqual(["fake"]);
+  expect(effectiveSubagentProviders({ subagentProviders: ["openai", "google"] }, at(false))).toEqual(["openai", "google", "fake"]);
+  const saved = process.env.MEOWCODE_FAKE_PROVIDER; delete process.env.MEOWCODE_FAKE_PROVIDER;
+  try { expect(effectiveSubagentProviders({ subagentProviders: null }, at(true))).toEqual(["openai"]); } finally { process.env.MEOWCODE_FAKE_PROVIDER = saved; }
 });
