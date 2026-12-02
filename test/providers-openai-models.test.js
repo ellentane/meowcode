@@ -9,7 +9,7 @@ import {
 } from "../customize/added/src/meow-openai-models.js";
 import {
   FOREIGN_ALIASES, addForeignEntries, aliasTarget, buildRegistry, foreignAnswer, foreignProviderOf, isForeignAlias, listedEntries, registryEntry,
-  reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, _resetRegistry,
+  reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, unlistedRefusal, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
 
 beforeEach(() => {
@@ -157,28 +157,32 @@ test("addForeignEntries on a second index does not touch the first", () => {
   writeModelCache(CLIENT, [...ROWS, { ...ROWS[0], id: "gpt-6.3-new" }], { nowS: 10 }); reloadForeignList();
   expect(b.entriesById.has("gpt-6.3-new")).toBe(true); expect(a.entriesById.has("gpt-6.3-new")).toBe(false);   // only the newest index is kept current
 });
-test("a refresh that drops the frozen target never leaves gpt on an id the list does not hold", () => {
+// Ruling 72 (a): the alias keeps its target for the process. A refresh that drops it leaves the alias
+// on an owned, unlisted id that the fetch refuses, never on another model (a silent switch and an
+// uncached re-send of the history).
+test("a refresh that drops the frozen target keeps gpt on it, unlisted and refused", () => {
   seedOpenAI(configDir);
   setForeignSettingsReader(() => ({ gptDefault: null }));
   expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");                                           // found and frozen
   writeModelCache(CLIENT, [ROWS[1]], { nowS: 10 }); reloadForeignList();
-  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ provider: "openai", listed: false }); // the list dropped it: owned, unlisted
-  const target = aliasTarget("gpt");
-  expect(target).toBe("gpt-6-luna");                                                        // re-resolved to what is listed now
-  expect(foreignProviderOf(target)).toBe("openai"); expect(registryEntry("gpt").id).toBe(target);
-  expect(aliasTarget("gpt")).toBe("gpt-6-luna");                                            // and frozen again
+  expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");                                           // kept, though the list dropped it
+  expect(registryEntry("gpt-6.2-sol")).toMatchObject({ provider: "openai", listed: false }); // owned, unlisted
+  expect(registryEntry("gpt")).toMatchObject({ id: "gpt-6.2-sol", listed: false }); expect(foreignProviderOf("gpt")).toBe("openai");
+  expect(unlistedRefusal(registryEntry("gpt"))).toEqual({ code: "not_listed", message: "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
   writeModelCache(CLIENT, ROWS, { nowS: 11 }); reloadForeignList();
-  expect(aliasTarget("gpt")).toBe("gpt-6-luna");                                            // a still-owned target is not re-picked
-  writeModelCache(CLIENT, [], { nowS: 12 }); reloadForeignList();                           // nothing listed: no target, never an unowned id
-  expect(aliasTarget("gpt")).toBeNull(); expect(registryEntry("gpt")).toMatchObject({ id: "gpt", listed: false, hasFacts: false });
-  expect(foreignProviderOf("gpt")).toBe("openai");
+  expect(aliasTarget("gpt")).toBe("gpt-6.2-sol"); expect(registryEntry("gpt").listed).toBe(true);   // listed again
+  writeModelCache(CLIENT, [], { nowS: 12 }); reloadForeignList();                           // nothing listed: kept, with the no-list line
+  expect(aliasTarget("gpt")).toBe("gpt-6.2-sol"); expect(unlistedRefusal(registryEntry("gpt")).code).toBe("no_model_list");
+  _resetRegistry(); writeModelCache(CLIENT, [ROWS[1]], { nowS: 13 });                       // a new process resolves afresh
+  expect(aliasTarget("gpt")).toBe("gpt-6-luna");
 });
-test("a refresh that drops the frozen target re-resolves to gptDefault when it is still listed", () => {
+test("a refresh that drops the frozen target never re-resolves it, even to a listed gptDefault", () => {
   seedOpenAI(configDir);
   setForeignSettingsReader(() => ({ gptDefault: "gpt-6.2-sol" })); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
   setForeignSettingsReader(() => ({ gptDefault: "gpt-6-luna" }));
   writeModelCache(CLIENT, [{ ...ROWS[1], id: "gpt-6.3-new" }, ROWS[1]], { nowS: 10 }); reloadForeignList();
-  expect(aliasTarget("gpt")).toBe("gpt-6-luna");
+  expect(aliasTarget("gpt")).toBe("gpt-6.2-sol"); expect(registryEntry("gpt").listed).toBe(false);
+  _resetRegistry(); expect(aliasTarget("gpt")).toBe("gpt-6-luna");                          // a new process takes the setting
 });
 test("buildRegistry lowercases every source's keys itself, without a cleaned row", () => {
   const r = buildRegistry({

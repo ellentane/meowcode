@@ -191,25 +191,22 @@ export function unlistedRefusal(entry) {
 export const notListedText = (entry) => `${entry.id} is not on your ${entry.planLabel}'s model list; ${providerInfo(entry.provider).modelsCommand} shows the models you can use.`;
 
 // The alias's target: the setting when it names a listed id of the alias's provider, else the first
-// listed one, else null. Frozen for the session once found (until a refresh unlists it, below), but
-// only by a call that could read the settings: no reader installed yet (patch 80's alias row can run first) or one that throws counts
+// listed one, else null. Frozen for the process once found, but only by a call that could read the
+// settings: no reader installed yet (patch 80's alias row can run first) or one that throws counts
 // as "no setting" and is not remembered, and an empty list is not remembered either, so a list that
-// arrives later still gives the alias a target.
+// arrives later still gives the alias a target. This is the one holder of the target: callers ask
+// on every use and never keep the string.
+// A found target stays for the rest of the process (the Agent enum and the guide are built from
+// it) even when a refresh drops it from the list: ownership never shrinks, so it is still the
+// provider's, now unlisted, and the fetch and /model refuse it as they refuse any unlisted id.
+// The alias never moves to another model mid-session: that would be a silent model switch and an
+// uncached re-send of the whole history. A new process resolves it afresh.
 const frozenTargets = new Map();
 export function aliasTarget(name) {
   const key = aliasKey(name);
   if (key === null) return null;
   const provider = FOREIGN_ALIASES[key];
-  // A found target stays for the session (the Agent enum and the guide are built from it) for as
-  // long as the list still holds it. A refresh that dropped it leaves an id the fetch refuses, so
-  // the freeze is lifted and the alias resolves again from the current list: the setting if
-  // listed, else the first listed id, else null (the placeholder, which the fetch refuses too).
-  if (frozenTargets.has(key)) {
-    const frozen = frozenTargets.get(key);
-    const entry = registry().get(frozen);
-    if (entry?.provider === provider && entry.listed) return frozen;
-    frozenTargets.delete(key);
-  }
+  if (frozenTargets.has(key)) return frozenTargets.get(key);
   let setting = null, read = false;
   if (settingsReader) {
     try {
@@ -386,8 +383,8 @@ export function addForeignEntries(index) {
 // cached list now holds, own the new ones, keep every id already owned (unlisted when the list
 // dropped it, with the fields it was first built with), and bring upstream's catalog index, if it is
 // built, up to date so a new id has its capabilities, its window and no "unrecognized model"
-// warning. The sign-in snapshot stays as it was at start; an alias target already found stays
-// unless the list dropped it (aliasTarget then resolves it again).
+// warning. The sign-in snapshot stays as it was at start, and so does an alias target already
+// found, listed or not (aliasTarget).
 export function reloadForeignList() {
   openaiStart(); // take the sign-in snapshot first: a reload caused by a login must not be what start saw
   const { rows, dropped } = readOpenAIStart();

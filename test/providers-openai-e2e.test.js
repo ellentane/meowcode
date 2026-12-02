@@ -388,6 +388,19 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     }, 90000);
   }
 
+  // Ruling 72 (a): the gpt alias never moves a session to another GPT model. The resume restores the
+  // model the session ran, the target the alias had, and refuses it once the list dropped it.
+  test.skipIf(!BIN)("a gpt session whose target a later list drops: the resume is refused, never moved to another model", async () => {
+    const r1 = await runMeowcode({ args: ["-p", "hi", "--model", "gpt"], env: ENV, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "ok" });
+    expect(oa.requests("responses").map((q) => q.body.model)).toEqual(["gpt-6.2-sol"]);
+    writeModelCache(CLIENT, [ROWS[1]], { nowS: Math.floor(Date.now() / 1000), file: modelsFile() });
+    fake.reset(); oa.reset();
+    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id], env: ENV, ...home });
+    expect(r2.result, r2.stderr).toMatchObject({ is_error: true, result: NOT_LISTED });
+    sentNothing();
+  }, 90000);
+
   test.skipIf(!BIN)("a -p run with a stale model list and a good token lists nothing and refreshes nothing", async () => {
     seedOpenAI(home.configDir, { fetchedAt: Math.floor(Date.now() / 1000) - MODEL_LIST_MAX_AGE_S - 60 });
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });

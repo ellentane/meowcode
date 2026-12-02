@@ -15,7 +15,7 @@ import { loadFixture, oaCompleted, oaIncomplete, oaStream, oaText } from "./supp
 import { MSG_URL, post, sseEvents, user } from "./support/fake-provider.js";
 import { openTree } from "../tools/fork/lib/patch.js";
 import { factoryOf } from "../customize/patches/75-provider-routing.js";
-import { _resetRegistry, reloadForeignList } from "../customize/added/src/meow-models.js";
+import { _resetRegistry, reloadForeignList, setForeignSettingsReader } from "../customize/added/src/meow-models.js";
 import { createOpenAIAuth, readStore } from "../customize/added/src/meow-openai-auth.js";
 import { writeModelCache } from "../customize/added/src/meow-openai-models.js";
 import { openaiTranslator } from "../customize/added/src/meow-openai-wire.js";
@@ -218,6 +218,19 @@ test("a list that drops the id mid-session refuses its next request", async () =
   writeModelCache(CLIENT, [ROWS[1]], { nowS: s(clock) }); reloadForeignList();
   await refusedWith(await send(), { kind: "terminal", code: "not_listed", message: "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
   expect(fake.requests("responses").length).toBe(1);
+});
+// Ruling 72 (a): the gpt alias keeps its target for the process; a reload that drops it leaves a
+// target the fetch refuses, never a move to the next listed model.
+test("a list that drops the gpt alias's target refuses its next request, never moving it", async () => {
+  setForeignSettingsReader(() => ({ gptDefault: null }));
+  try {
+    f = createProviderFetch({ provider: "openai", model: "gpt", cacheKey: "sess-1" }, { timeScale: 0.005, sleep: async () => {} });
+    await sseEvents(await send({ model: "gpt" }));
+    expect(fake.requests("responses").map((q) => q.body.model)).toEqual(["gpt-6.2-sol"]);
+    writeModelCache(CLIENT, [ROWS[1]], { nowS: s(clock) }); reloadForeignList();
+    await refusedWith(await send({ model: "gpt" }), { kind: "terminal", code: "not_listed", message: "gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use." });
+    expect(fake.requests("responses").length).toBe(1); expect(fake.requests("token")).toEqual([]);
+  } finally { setForeignSettingsReader(null); }
 });
 // Finding 4: count_tokens is no GPT request, so it never refreshes a token.
 test("count_tokens with a due token answers its estimate and refreshes nothing", async () => {
