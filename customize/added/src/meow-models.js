@@ -80,8 +80,9 @@ function fromSources(id, provider, facts, listedRow, hand, listed = !!listedRow)
 // Nor does it own one of upstream's alias names: a cache row named `opus` would shadow the alias.
 const UPSTREAM_ALIASES = new Set(["opus", "sonnet", "haiku", "fable", "opusplan", "best"]);
 const isRefusedKey = (key) => key.startsWith("claude") || UPSTREAM_ALIASES.has(key.trim());
-// A key a source may own: not refused, and one lookups can reach (registryEntry reads every id
-// through keyOf, so a padded key or one carrying [1m] could never be found, yet would be listed).
+// A key any source may own (docs facts, lists, the ledger: one rule): not refused, and one lookups
+// can reach (registryEntry reads every id through keyOf, so a padded key or one carrying [1m]
+// could never be found, yet would be listed).
 const isUsableKey = (key) => typeof key === "string" && key !== "" && !isRefusedKey(key) && keyOf(key) === key;
 const isProvider = (provider) => typeof provider === "string" && Object.hasOwn(CONSERVATIVE, provider);
 
@@ -95,7 +96,7 @@ export function buildRegistry({ handKept, facts, listed, unlisted, ledger, fakeE
   const lowered = (table) => new Map(Object.entries(table ?? {}).map(([id, row]) => [id.toLowerCase(), row]));
   const factsByKey = lowered(facts), handByKey = lowered(handKept);
   const owned = new Map(); // key -> { provider, listedRow, isListed }
-  for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider] && !isRefusedKey(key)) owned.set(key, { provider: row.provider });
+  for (const [key, row] of factsByKey) if (isProvider(row?.provider) && isUsableKey(key)) owned.set(key, { provider: row.provider });
   for (const provider of Object.keys(CONSERVATIVE)) {
     for (const [rows, isListed] of [[listed?.[provider], true], [unlisted?.[provider], false]]) {
       for (const row of rows ?? []) {

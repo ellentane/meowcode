@@ -301,6 +301,9 @@ test("a list or cache never owns one of upstream's alias names", () => {
 test("a list or cache row lookups could never reach is refused, so the picker never meets it", () => {   // ruling 56
   const r = buildRegistry({ facts: {}, handKept: {}, listed: { openai: [{ id: "gpt-x[1m]" }, { id: "opus[1m]" }, { id: " gpt-pad " }, { id: "GPT-OK" }] }, fakeEnabled: false });
   expect([...r.keys()]).toEqual(["gpt-ok"]);
+  // ruling 72 (d): docs facts keys get the same check, and a facts row must name a provider of its own
+  const facts = { "gpt-f[1m]": { provider: "openai" }, " gpt-fpad ": { provider: "openai" }, "opus[1m]": { provider: "openai" }, "GPT-FOK": { provider: "openai" }, "gpt-fproto": { provider: "constructor" } };
+  expect([...buildRegistry({ facts, handKept: {}, listed: {}, fakeEnabled: false }).keys()]).toEqual(["gpt-fok"]);
   seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "opus[1m]" }, { ...ROWS[0], id: "gpt-x[1m]" }, ROWS[1]] });   // a cache edited by hand
   expect(registryEntry("opus[1m]")).toBeNull(); expect(foreignProviderOf("opus[1m]")).toBeNull();
   // gpt-x is OpenAI's by its prefix (ruling 68), never from the refused row: conservative and unlisted
