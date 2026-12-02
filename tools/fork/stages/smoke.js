@@ -19,9 +19,14 @@ import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { CURRENT } from "../lib/store.js";
+import { CURRENT, HOME } from "../lib/store.js";
 import { activeRecord, isSignedIn, readStore } from "../../../customize/added/src/meow-openai-auth.js";
-import { readModelCache } from "../../../customize/added/src/meow-openai-models.js";
+import { MODELS_FILE_NAME, readModelCache } from "../../../customize/added/src/meow-openai-models.js";
+
+// The config directory the installed `meowcode` reads (its launcher sets it): CLAUDE_CONFIG_DIR when
+// set, else Meowcode's own, as repair.js resolves it. The sign-in is read from it and every Meowcode
+// run gets it, so a plain shell checks the sign-in Meowcode really uses.
+export const smokeConfigDir = (env = process.env) => env.CLAUDE_CONFIG_DIR || path.join(HOME, "config");
 
 // The whole run's ceiling, Codex included.
 export const SMOKE_CAPS = Object.freeze({ requests: 40, inputTokens: 600000 });
@@ -310,18 +315,20 @@ function parseArgs(args) {
   return o;
 }
 
-// `bin`, `codex` and `upstream` are the installed build, the Codex command and the provider's API
-// base; the tests give them local stand-ins.
-export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex", upstream } = {}) {
+// `bin`, `codex`, `upstream` and `configDir` are the installed build, the Codex command, the
+// provider's API base and the config directory (smokeConfigDir); the tests give them local stand-ins.
+export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex", upstream, configDir = smokeConfigDir() } = {}) {
   let opts;
   try { opts = parseArgs(args); } catch (e) { console.error(`fork: ${e.message}\nusage: bun fork smoke providers [--model <id>] [--effort <level>] [--skip-codex]`); return 2; }
 
-  const store = readStore();
+  const tokenPath = path.join(configDir, "providers", "openai.json");
+  console.log(`config: ${configDir}`);
+  const store = readStore(tokenPath);
   if (!isSignedIn(store)) {
     console.log("OpenAI: not signed in, skipped");
     return 0;
   }
-  const model = opts.model ?? readModelCache(store.active_client_id)?.rows[0]?.id;
+  const model = opts.model ?? readModelCache(store.active_client_id, path.join(configDir, "providers", MODELS_FILE_NAME))?.rows[0]?.id;
   if (!model) { console.error("fork: OpenAI: no model list is cached yet; pass --model <id>"); return 1; }
   if (!fs.existsSync(bin)) { console.error(`fork: no installed build at ${bin}; install one first (bun fork update <version> --force)`); return 1; }
 
@@ -332,7 +339,7 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-smoke-"));
     relay = await startRelay({ upstream });
     console.log(`OpenAI: model ${model}, effort ${opts.effort}, relay ${relay.url}`);
-    const env = envFor({ MEOWCODE_OPENAI_API_BASE: `${relay.url}/v1`, CLAUDE_CODE_EFFORT_LEVEL: opts.effort });
+    const env = envFor({ CLAUDE_CONFIG_DIR: configDir, MEOWCODE_OPENAI_API_BASE: `${relay.url}/v1`, CLAUDE_CODE_EFFORT_LEVEL: opts.effort });
     const meow = async (prompt, extra = [], cwd = dir) => {
       const from = relay.records.length;
       const r = await runBinary(bin, meowcodeArgs(prompt, { model, extra: ["--output-format", "json", ...extra] }), { cwd, env });
@@ -383,7 +390,7 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
       judge("5 (parity, meowcode)", viaMeow, null);
       if (!words.every((w) => (viaMeow.res?.result ?? "").includes(w))) fail("the parity result did not hold the three words");
       // the token Meowcode left in the store, read through the store's reader; never refreshed here
-      const token = activeRecord(readStore())?.access_token;
+      const token = activeRecord(readStore(tokenPath))?.access_token;
       const from = relay.records.length;
       let viaCodex = [];
       if (typeof token !== "string" || !token) fail("no access token in the store for Codex");

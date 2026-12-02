@@ -15,7 +15,7 @@ import { ROWS, seedOpenAI } from "./support/openai-env.js";
 import { loadFixture, oaCompleted, oaStream, oaText } from "./support/openai-stream.js";
 import {
   PARITY_MARGIN, PARITY_TASK, SMOKE_CAPS, cachedShare, codexArgs, compactionLine, compactionOf, hasSummaryTags, isSummarizeRequest,
-  meowcodeArgs, smokeProviders, solidPng, startRelay, textFromStream, usageFromStream,
+  meowcodeArgs, smokeConfigDir, smokeProviders, solidPng, startRelay, textFromStream, usageFromStream,
 } from "../tools/fork/stages/smoke.js";
 
 const listen = (server) => new Promise((ok) => server.listen(0, "127.0.0.1", ok));
@@ -228,7 +228,15 @@ describe("smokeProviders without a sign-in", () => {
     let code;
     try { code = await smokeProviders(["providers", "--skip-codex"]); } finally { console.log = real; }
     expect(code).toBe(0);
-    expect(lines).toEqual(["OpenAI: not signed in, skipped"]);
+    expect(lines).toEqual([`config: ${dir}`, "OpenAI: not signed in, skipped"]);
+  });
+  // finding 2: from a plain shell (no CLAUDE_CONFIG_DIR) the smoke reads Meowcode's own config, as
+  // the installed launcher does, not ~/.claude. Pure: nothing is read from that directory here.
+  test("the config dir is CLAUDE_CONFIG_DIR when set, else Meowcode's own", () => {
+    expect(smokeConfigDir({})).toBe(path.join(os.homedir(), ".local/share/meowcode/config"));
+    expect(smokeConfigDir({ CLAUDE_CONFIG_DIR: "" })).toBe(path.join(os.homedir(), ".local/share/meowcode/config"));
+    expect(smokeConfigDir({ CLAUDE_CONFIG_DIR: "/tmp/x" })).toBe("/tmp/x");
+    expect(smokeConfigDir()).toBe(dir);
   });
   test("a bad argument is refused with exit 2", async () => {
     const real = console.error; console.error = () => {};
@@ -245,7 +253,7 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 const prompt = args[args.indexOf("-p") + 1];
 const resume = args.includes("--resume") ? args[args.indexOf("--resume") + 1] : null;
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ who: "meowcode", args, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null, nested: process.env.CLAUDECODE ?? null, siwc: process.env.MEOW_SIWC_TOKEN ?? null }) + "\\n");
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ who: "meowcode", args, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null, nested: process.env.CLAUDECODE ?? null, siwc: process.env.MEOW_SIWC_TOKEN ?? null, config: process.env.CLAUDE_CONFIG_DIR ?? null }) + "\\n");
 const session = resume ?? crypto.randomUUID();
 const send = async (n, text) => {
   for (let i = 0; i < n; i++) {
@@ -301,11 +309,11 @@ console.log(["a", "b", "c"].map((f) => fs.readFileSync(dir + "/" + f + ".txt", "
     for (const [k, v] of saved.reverse()) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
-  const run = async (args) => {
+  const run = async (args, more = {}) => {
     const lines = [], real = console.log;
     console.log = (...a) => lines.push(a.join(" "));
     let code;
-    try { code = await smokeProviders(args, { bin: path.join(tmp, "meowcode"), codex: path.join(tmp, "codex"), upstream: `http://127.0.0.1:${openai.address().port}/v1` }); } finally { console.log = real; }
+    try { code = await smokeProviders(args, { bin: path.join(tmp, "meowcode"), codex: path.join(tmp, "codex"), upstream: `http://127.0.0.1:${openai.address().port}/v1`, ...more }); } finally { console.log = real; }
     return { code, out: lines.join("\n") };
   };
   const logged = () => fs.readFileSync(process.env.FAKE_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -325,8 +333,20 @@ console.log(["a", "b", "c"].map((f) => fs.readFileSync(dir + "/" + f + ".txt", "
     expect(calls[0].args).toContain(ROWS[0].id);
     expect(calls[0].args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--max-turns", "6", "--output-format", "json"]));
     expect(calls.slice(0, 5).every((c) => c.effort === "high" && c.nested === null)).toBe(true);
+    expect(calls.slice(0, 5).every((c) => c.config === process.env.CLAUDE_CONFIG_DIR)).toBe(true);   // each run gets the config the sign-in was read from
+    expect(out.split("\n")[0]).toBe(`config: ${process.env.CLAUDE_CONFIG_DIR}`);
     expect(calls[2].args).toContain("--resume"); expect(calls[3].args).toContain("--resume"); expect(calls[3].args[1]).toBe("/compact");
     expect(calls[5].tokenOk).toBe(true);
+  });
+
+  // finding 2: the sign-in is read from the config dir the smoke resolved, and every run gets that dir,
+  // whatever CLAUDE_CONFIG_DIR the smoke itself was started with
+  test("the sign-in and every Meowcode run use the resolved config dir", async () => {
+    const resolved = process.env.CLAUDE_CONFIG_DIR;
+    env("CLAUDE_CONFIG_DIR", path.join(tmp, "elsewhere"));                     // no sign-in there
+    const { code, out } = await run(["providers", "--skip-codex"], { configDir: resolved });
+    expect(code).toBe(0); expect(out.split("\n")[0]).toBe(`config: ${resolved}`);
+    expect(logged().map((c) => c.config)).toEqual([resolved, resolved, resolved, resolved]);
   });
 
   test("--skip-codex leaves the parity check out", async () => {
