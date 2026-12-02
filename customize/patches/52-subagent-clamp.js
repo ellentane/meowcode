@@ -14,7 +14,8 @@
 //     line to both the async launch text and the completed text;
 //   - a teammate (the Agent tool with a `name` in a team) returns before all of that: its model
 //     (the spawn hook's, else the definition's inherit cap) is resolved the way upstream resolves
-//     a subagent's (resolveSubagentModel, imported from the engine, an inherited model being the
+//     a subagent's (resolveSubagentModel, imported from the engine, with no teammate model under
+//     CLAUDE_CODE_SUBAGENT_MODEL_FORCE, as spawn-teammate drops it, an inherited model being the
 //     plan-mode model for the permission mode, getPlanModeModel, as upstream's runner gives it)
 //     and capped, a capped one spawning with the cap's alias as a tool-given model, and a
 //     registry id it names (the gpt alias included) spawning as the id the clamp checked;
@@ -190,12 +191,13 @@ ${ti}let meowTeamModelIn = ${teamModel[2]};
 ${ti}let meowTeamModel = meowTeamModelIn;
 ${ti}let meowTeamShown;
 ${ti}let meowTeamNotes = [];
-${ti}// the forced env model is checked too, and only skips the cap. The model asked for is the one upstream's resolution
-${ti}// takes: under the forced env, the env's model (an inherit call still inherits); else the call's, else the env's
-${ti}let meowTeamResolved = resolveSubagentModel(undefined, ${teamParent}, meowTeamModelIn, undefined, {
+${ti}// the forced env model is checked too, and only skips the cap. Resolved and asked for as spawn-teammate takes it:
+${ti}// under the forced env it drops the teammate's model, inherit included, so the env's model runs; else the
+${ti}// teammate's, else the env's
+${ti}let meowTeamResolved = resolveSubagentModel(undefined, ${teamParent}, env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : meowTeamModelIn, undefined, {
 ${ti}  inheritedModel: () => getPlanModeModel({ permissionMode: ${permissionMode}, setting: ${tuc}.options.getPlanModeSetting?.(), mainLoopModel: ${teamParent} })
 ${ti}});
-${ti}let meowTeamRequested = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? meowTeamModelIn === "inherit" ? "inherit" : env.CLAUDE_CODE_SUBAGENT_MODEL : meowTeamModelIn ?? env.CLAUDE_CODE_SUBAGENT_MODEL;
+${ti}let meowTeamRequested = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? env.CLAUDE_CODE_SUBAGENT_MODEL : meowTeamModelIn ?? env.CLAUDE_CODE_SUBAGENT_MODEL;
 ${ti}let meowTeamClamp = clampSubagentChoice({ model: meowTeamResolved }, { maxModel: ${forced} ? undefined : meowTeamCaps.maxModel }, { inherited: !meowTeamRequested || meowTeamRequested === "inherit", requested: meowTeamRequested, allowed: isModelAllowed(meowTeamResolved) });
 ${ti}meowTeamNotes.push(...meowTeamClamp.notes);
 ${ti}if (meowTeamClamp.model !== meowTeamResolved) {
@@ -346,11 +348,11 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     const body = text.slice(a, b);
     const team = TEAM_CALL_RE.exec(body);
     if (!team || !/^ *model: meowTeamModel,\n *modelSource: meowTeamShown !== undefined \? "tool" : /m.test(team[2]) || !/^ *effort: meowTeamSpawnEffort,\n/m.test(team[2]) || !/^ *agentDefinition: meowTeamDefinition,\n/m.test(team[2]) || body.indexOf("let meowTeamDefinition = ") > team.index) throw new AnchorMissing(`${file}: the teammate does not spawn with the capped model, effort and definition`);
-    if (!/let meowTeamResolved = resolveSubagentModel\(undefined, (\w+), meowTeamModelIn, undefined, \{\n *inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \w+, setting: \w+\.options\.getPlanModeSetting\?\.\(\), mainLoopModel: \1 \}\)\n/.test(body)) throw new AnchorMissing(`${file}: the teammate's model is not resolved with the plan-mode model for an inherited one`);
+    if (!/let meowTeamResolved = resolveSubagentModel\(undefined, (\w+), env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? undefined : meowTeamModelIn, undefined, \{\n *inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \w+, setting: \w+\.options\.getPlanModeSetting\?\.\(\), mainLoopModel: \1 \}\)\n/.test(body)) throw new AnchorMissing(`${file}: the teammate's model is not resolved with the plan-mode model for an inherited one`);
     // resolved and checked whatever the env (not in a block), so its efforts can be fitted to it
     const teamIn = /^( *)let meowTeamModelIn = /m.exec(body);
     if (!teamIn || !new RegExp(`^${teamIn[1]}let meowTeamResolved = `, "m").test(body)) throw new AnchorMissing(`${file}: the teammate's resolved model is not kept beside its model`);
-    if (!/^ *let meowTeamRequested = env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? meowTeamModelIn === "inherit" \? "inherit" : env\.CLAUDE_CODE_SUBAGENT_MODEL : meowTeamModelIn \?\? env\.CLAUDE_CODE_SUBAGENT_MODEL;\n *let meowTeamClamp = clampSubagentChoice\(\{ model: meowTeamResolved \}, \{ maxModel: [^\n]* \? undefined : meowTeamCaps\.maxModel \}, \{ inherited: !meowTeamRequested \|\| meowTeamRequested === "inherit", requested: meowTeamRequested, allowed: isModelAllowed\(meowTeamResolved\) \}\);$/m.test(body)) throw new AnchorMissing(`${file}: the teammate's model clamp lacks what it refuses on (inherited, requested, allowed)`);
+    if (!/^ *let meowTeamRequested = env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? env\.CLAUDE_CODE_SUBAGENT_MODEL : meowTeamModelIn \?\? env\.CLAUDE_CODE_SUBAGENT_MODEL;\n *let meowTeamClamp = clampSubagentChoice\(\{ model: meowTeamResolved \}, \{ maxModel: [^\n]* \? undefined : meowTeamCaps\.maxModel \}, \{ inherited: !meowTeamRequested \|\| meowTeamRequested === "inherit", requested: meowTeamRequested, allowed: isModelAllowed\(meowTeamResolved\) \}\);$/m.test(body)) throw new AnchorMissing(`${file}: the teammate's model clamp lacks what it refuses on (inherited, requested, allowed)`);
     // a registry id the teammate asked for spawns as the id the clamp checked, not as the alias it named
     if (!/^ *\} else if \(meowTeamModelIn !== undefined && meowTeamModelIn !== "inherit" && foreignProviderOf\(meowTeamResolved\) !== null\) \{\n(?: *\/\/[^\n]*\n)* *meowTeamModel = meowTeamResolved;\n/m.test(body)) throw new AnchorMissing(`${file}: a gpt teammate is not spawned on the id the clamp checked`);
     if ((body.match(/clampSubagentChoice\(\{ model: meowTeamResolved, effort: /g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the teammate's two effort clamps are not given its resolved model`);

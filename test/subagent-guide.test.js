@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { fileWith } from "../tools/fork/lib/patch.js";
+import { linked } from "./support/upstream.js";
 // the tree under test: the generated src/ by default, or the one verify just built
 const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
 // src/ is the installed build's tree: until a build with this module is installed it lacks it
@@ -574,8 +575,11 @@ suite("the launch clamp on a registry id", () => {
     for (const [r, inh] of [[evalMain(FORCE, noWf, {}, "sonnet", {}), inMain], [evalTeam(FORCE, "sonnet"), inTeam], [evalWf(FORCE, noWf, "sonnet", {}), inWf]]) {
       expect(r).toBe("opus"); expect(inh(r)).toBe(false); expect(launch(r, inh(r))).toThrow(B4);
     }
-    // under the forced env an inherit call still inherits, and an unset env model is no request
-    expect(evalMain(FORCE, noWf, {}, "inherit", {})).toBe("inherit"); expect(evalTeam(FORCE, "inherit")).toBe("inherit"); expect(evalWf(FORCE, noWf, "inherit", {})).toBe("inherit");
+    // under the forced env an inherit call still inherits where upstream's resolution keeps it (the Agent tool, a
+    // workflow agent); spawn-teammate drops a teammate's inherit too, so the env's model is the one asked for
+    expect(evalMain(FORCE, noWf, {}, "inherit", {})).toBe("inherit"); expect(evalWf(FORCE, noWf, "inherit", {})).toBe("inherit");
+    expect(evalTeam(FORCE, "inherit")).toBe("opus");
+    // and an unset env model is no request
     const forcedNoModel = { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" };
     for (const r of [evalMain(forcedNoModel, noWf, {}, "sonnet", {}), evalTeam(forcedNoModel, "sonnet"), evalWf(forcedNoModel, noWf, "sonnet", {})]) {
       expect(r).toBeUndefined(); expect(inMain(r)).toBe(true); expect(launch(r, true)).not.toThrow();
@@ -601,6 +605,35 @@ suite("the launch clamp on a registry id", () => {
     expect(evalWf(envModel, noWf, undefined, { model: "inherit" })).toBe("inherit");
     expect(evalMain({}, noWf, {}, "inherit", {})).toBe("inherit");                    // a fork's run model
   });
+  // Ruling 91: spawn-teammate drops a teammate's model under CLAUDE_CODE_SUBAGENT_MODEL_FORCE, inherit included, so
+  // the env's model runs; the clamp resolves it the same way, through upstream's own resolver
+  test("an inherit teammate under the forced env is checked and fitted as the env's model", async () => {
+    const tool = fs.readFileSync(path.join(SRC, AGENT_TOOL_FILE), "utf8");
+    const arg = /let meowTeamResolved = resolveSubagentModel\(undefined, \w+, ([^,]+), undefined, \{/.exec(tool)?.[1];
+    const req = /^ *let meowTeamRequested = ([^\n]*);$/m.exec(tool)?.[1];
+    const inh = /\{ inherited: (![\w]+ \|\| [\w]+ === "inherit"), requested: meowTeamRequested,/.exec(tool)?.[1];
+    expect([arg, req, inh].every(Boolean)).toBe(true);
+    const env = { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: "gpt-6.2-sol" };
+    const leader = "claude-opus-5-5";
+    // a Claude leader, an inherit teammate (Explore's inherit cap gives one)
+    const toolModel = new Function("env", "meowTeamModelIn", `return ${arg};`)(env, "inherit");
+    const resolve = await linked('? "family_step_down" : "parent_inherit"', { env2: env, isModelAllowed: () => true });
+    const resolved = resolve(undefined, leader, toolModel, undefined, { inheritedModel: () => leader });
+    expect(resolved).toBe("gpt-6.2-sol");
+    const requested = new Function("env", "meowTeamModelIn", `return ${req};`)(env, "inherit");
+    const inherited = new Function("meowTeamRequested", `return ${inh};`)(requested);
+    expect(requested).toBe("gpt-6.2-sol"); expect(inherited).toBe(false);
+    // OpenAI not allowed for subagents: refused at launch, not mid-run
+    settingsStand({ subagentProviders: [] });
+    expect(() => clampSubagentChoice({ model: resolved }, {}, { inherited, requested, allowed: true }))
+      .toThrow(new SubagentRefusal("OpenAI models are not allowed for subagents; Subagent providers in /config allows them."));
+    // allowed: it runs, and its efforts are fitted to GPT's levels, not Claude's
+    settingsStand({}); seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["low", "medium", "high"] }] }); _resetRegistry();
+    expect(() => clampSubagentChoice({ model: resolved }, {}, { inherited, requested, allowed: true })).not.toThrow();
+    expect(clampSubagentChoice({ model: resolved, effort: "xhigh" }, {}, { refuse: false })).toEqual({ model: "gpt-6.2-sol", effort: "high", notes: ["effort xhigh is not one of GPT-6.2-Sol's levels"] });
+    // without the force env the teammate's inherit stands: the leader's model, ours
+    expect(resolve(undefined, leader, new Function("env", "meowTeamModelIn", `return ${arg};`)({}, "inherit"), undefined, { inheritedModel: () => leader })).toBe(leader);
+  }, 120000);
   test("a Claude clamp never builds the registry", () => {
     const read = spyOn(fs, "readFileSync");
     try {
