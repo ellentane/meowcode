@@ -227,30 +227,34 @@ function factsRow(m) {
 }
 
 // What the module is made from, as one hash: the format, the advice model, each model's facts
-// and prompt, and the Claude lineup's ids (the prompt names them). `kept`: the models a run kept
-// from the committed module (a failed page, ask or check); folded in, they make the recorded hash
-// one no later run's inputs can match, so the next update tries them again.
-export function foreignInputsHash(docs, claude = MODEL_DOCS, kept = []) {
+// and prompt, and the Claude lineup's ids (the prompt names them). A page that failed is in the
+// inputs (docs.failed), so it counts until the page reads again. `retry`: the ids whose model step
+// failed (a throw, a time-out, an incomplete answer), which the same inputs may not repeat; folded
+// in, they make the recorded hash one no later run's inputs can match, so the next update asks
+// again. A permanent miss (a page that isn't there, a guide without the sections, an entry that
+// fails its checks) is not folded in: asking again would give it again.
+export function foreignInputsHash(docs, claude = MODEL_DOCS, retry = []) {
   const h = crypto.createHash("sha256").update(`${FACTS_FORMAT}\0${ADVICE_MODEL}\0${claude.map((d) => d.id).join(",")}\0`);
   for (const m of docs.models) {
     h.update(JSON.stringify({ ...factsRow(m), id: m.id, alias: m.alias, plan: m.plan, description: m.description, page: m.page })).update("\0")
       .update(m.source === null ? "" : openaiAdvicePrompt(m, { claude, source: m.source })).update("\0");
   }
   for (const f of docs.failed) h.update(`${f.id}\0`);
-  for (const k of kept) h.update(`kept\0${k.id}\0`);
+  for (const id of retry) h.update(`retry\0${id}\0`);
   return h.digest("hex").slice(0, 16);
 }
 
 // The facts and guide entries for `list`, model by model. `committed` is the current module's
 // { DOCS_FACTS, FOREIGN_DOCS }: a model whose page failed, or whose entry fails its checks, keeps
 // its committed facts and entry (left out when it has none); one whose advice failed keeps its
-// committed advice (null when none). Each is listed in `kept` with the reason.
+// committed advice (null when none). Each is listed in `kept` with the reason; the ids whose model
+// step failed are also in `retry`.
 export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("guide"), deadline = Infinity, committed = { DOCS_FACTS: {}, FOREIGN_DOCS: [] }, claude = MODEL_DOCS, docs: given } = {}) {
   const docs = given ?? await readForeignDocs(list, { fetchImpl });
   const read = new Map(docs.models.map((m) => [m.id, m]));
   const why = new Map(docs.failed.map((f) => [f.id, f.why]));
   const oldEntry = (id) => committed.FOREIGN_DOCS.find((d) => d.id === id) ?? null;
-  const facts = {}, entries = [], kept = [];
+  const facts = {}, entries = [], kept = [], retry = [];
   let cost = 0;
   const keepCommitted = (id) => {
     if (Object.hasOwn(committed.DOCS_FACTS, id)) facts[id] = committed.DOCS_FACTS[id];
@@ -271,6 +275,7 @@ export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("
         advice = Object.fromEntries(Object.entries(r.answer).map(([k, v]) => [k, brand(v.replace(/\s+/g, " ").trim())]));
       } catch (e) {
         why.set(id, `advice: ${e.message}`);
+        retry.push(id);
       }
     }
     if (advice === null) {
@@ -288,7 +293,7 @@ export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("
     facts[id] = factsRow(m);
     entries.push(entry);
   }
-  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude, kept), cost, kept };
+  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude, retry), cost, kept, retry };
 }
 
 // JSON with every character past ASCII escaped: the module is an added source, which is ASCII.

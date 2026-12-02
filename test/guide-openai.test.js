@@ -194,6 +194,14 @@ test("an ask that failed is asked again by the next update, not taken as done", 
   expect(parseFactsModule(fs.readFileSync(file, "utf8")).FOREIGN_DOCS.find((d) => d.id === "gpt-6.1-sol").advice).not.toBeNull();
   expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: LIST })).status).toBe("unchanged");
 });
+test("a permanent miss is not tried again: a missing page or an entry that fails its checks", async () => {
+  const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
+  const list = readForeignModels().filter((m) => ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"].includes(m.id));   // luna's page 404s
+  const ask = async (p, o) => (/GPT-6\.1 Sol \(gpt-6\.1-sol\)/.test(p) ? { answer: { ...ADVICE, useFor: "x ".repeat(80) }, cost: 0 } : fakeAsk()(p, o));
+  const r1 = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: list });
+  expect(r1).toMatchObject({ status: "written" }); expect(r1.kept.map((k) => k.id)).toEqual(["gpt-6.1-sol", "gpt-6-luna"]);
+  expect(await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask, dir, listOverride: list })).toEqual({ status: "unchanged", cost: 0, file });
+});
 test("a new alias or plan name changes the inputs, so the module is rewritten", async () => {
   const file = path.join(tmp("gfacts-"), "facts.js"), dir = tmp("gfacts-");
   expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir, listOverride: LIST })).status).toBe("written");
