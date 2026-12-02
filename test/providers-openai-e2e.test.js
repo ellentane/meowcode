@@ -1,0 +1,286 @@
+import "./support/openai-env.js";
+// GPT turns end to end through the built binary: upstream's real query loop runs against the fake
+// OpenAI (fake-openai.js) through the OpenAI translator, auth and provider fetch, with every
+// Anthropic credential set to a marker and Claude's calls on the fake provider's anthropic face.
+// Above all it proves the cache discipline (spec section 6 "Cache discipline (OpenAI)"): every
+// request carries session-id equal to prompt_cache_key, the salted hash of the session's id (ruling
+// 26), and within a session each request's instructions, tools, effort and model stay the same
+// and its input only grows at the end (openaiView, append-only.js).
+// Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. The binary cases run one at
+// a time and are skipped where there is no binary.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { MISS_WARNING } from "../customize/added/src/meow-cache-monitor.js";
+import { MODEL_LIST_MAX_AGE_S } from "../customize/added/src/meow-openai-models.js";
+import { encodeToolId } from "../customize/added/src/meow-openai-wire.js";
+import { SALT_FILE, deriveCacheKey } from "../customize/added/src/meow-provider-cache-key.js";
+import { appendOnlyBreaks, openaiView } from "./support/append-only.js";
+import { startFakeOpenAI } from "./support/fake-openai.js";
+import { claudeReply, startFakeProvider } from "./support/fake-provider.js";
+import { seedOpenAI } from "./support/openai-env.js";
+import { loadFixture, oaCall, oaCompleted, oaReasoning, oaStream, oaText } from "./support/openai-stream.js";
+import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
+
+// Plan 1a Task 10 found that a resume does not rebuild the system prompt: no miss (controller
+// ruling 60), so no break is allowed at a resumed run's first request.
+const RESUME_REBUILDS_INSTRUCTIONS = false;
+
+// Ruling 26: the key OpenAI sees for an upstream session or agent id, under the salt the binary
+// made in this home's config directory.
+const providerKey = (home, id) => deriveCacheKey(fs.readFileSync(path.join(home.configDir, "providers", SALT_FILE), "utf8").trim(), id);
+
+// A 32x32 red PNG (RGB, 8 bits), built here so no binary fixture is needed.
+const RED_PNG = (() => {
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (const byte of buf) c = table[(c ^ byte) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const len = Buffer.alloc(4), crc = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(32, 0);
+  ihdr.writeUInt32BE(32, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: 32 }, () => [255, 0, 0]).flat())]);
+  const pixels = zlib.deflateSync(Buffer.concat(Array.from({ length: 32 }, () => row)));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))]);
+})();
+
+describe("openaiView", () => {
+  const body = (input, over = {}) => ({ body: { model: "gpt-6.2-sol", instructions: "I", input, tools: [{ type: "namespace", name: "meowcode" }], reasoning: { effort: "low", summary: "auto" }, ...over } });
+  const u = (t) => ({ role: "user", content: [{ type: "input_text", text: t }] });
+  const a = (t) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text: t }] });
+
+  test("the head is model, effort, instructions and tools; the items are the input", () => {
+    const q = body([u("1"), a("2")]);
+    expect(openaiView(q)).toEqual({ head: { model: "gpt-6.2-sol", effort: "low", instructions: "I", tools: q.body.tools }, items: q.body.input });
+    expect(appendOnlyBreaks([q, body([u("1"), a("2")], { reasoning: { effort: "high", summary: "auto" } })], openaiView)).toEqual([1]);
+    expect(appendOnlyBreaks([q, body([u("1"), a("2")], { instructions: "I2" })], openaiView)).toEqual([1]);
+    expect(appendOnlyBreaks([q, body([u("1"), a("2"), u("3")])], openaiView)).toEqual([]);
+  });
+
+  test("a wire-only tail is not history: the follow-up's continue and the continue-from fold", () => {
+    expect(openaiView(body([u("1"), a("partial"), u("continue")]))).toBeNull();
+    expect(openaiView(body([u("1"), u("continue from: partial")]))).toBeNull();
+    expect(openaiView(body([u("continue"), a("2")]))).not.toBeNull(); // only as the last item
+    expect(openaiView(body([u("1"), { role: "user", content: [{ type: "input_text", text: "continue" }, { type: "input_text", text: "x" }] }]))).not.toBeNull();
+    expect(openaiView({})).toBeNull();
+    const chain = [body([u("1")]), body([u("1"), a("p"), u("continue")]), body([u("1"), a("2"), u("3")])];
+    expect(appendOnlyBreaks(chain, openaiView)).toEqual([]);
+  });
+});
+
+describe.skipIf(!BIN)("gpt turns through the binary", () => {
+  let fake, oa, home, ENV;
+  beforeAll(async () => {
+    fake = await startFakeProvider();
+    oa = await startFakeOpenAI();
+    ENV = {
+      MEOWCODE_OPENAI_API_BASE: oa.apiBase,
+      MEOWCODE_OPENAI_AUTH_BASE: oa.authBase,
+      MEOWCODE_FAKE_PROVIDER: fake.fakeUrl,
+      ANTHROPIC_BASE_URL: fake.anthropicUrl,
+      ANTHROPIC_API_KEY: "sk-ant-SEAMKEY",
+      MEOWCODE_PROVIDER_TIME_SCALE: "0.01",
+    };
+  });
+  beforeEach(() => {
+    fake.reset();
+    oa.reset();
+    home = freshHome();
+    seedOpenAI(home.configDir);
+  });
+  afterEach(() => {
+    home.cleanup();
+  });
+  afterAll(async () => {
+    await fake?.close();
+    await oa?.close();
+  });
+
+  test.skipIf(!BIN)("a tool turn on gpt-6.2-sol: headers, keys, session-id, the tool's output", async () => {
+    fs.writeFileSync(path.join(home.cwd, "note.txt"), "NOTE_42");
+    oa.script({ events: oaStream(oaCall({ callId: "call_1", name: "Read", args: { file_path: path.join(home.cwd, "note.txt") } }), oaCompleted()) });
+    oa.script({ events: oaStream(oaText("read it"), oaCompleted({ input: 3000, cached: 2900 })) });
+    const r = await runMeowcode({ args: ["-p", "read note.txt", "--model", "gpt-6.2-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "read it" });
+    const [q1, q2] = oa.requests("responses");
+    const key = providerKey(home, r.result.session_id);
+    for (const q of [q1, q2]) {
+      expect([q.headers["session-id"], q.body.prompt_cache_key]).toEqual([key, key]);
+      expect(q.headers).not.toHaveProperty("originator");
+    }
+    // exactly the four headers the translator names, plus what the transport adds (Global Constraints)
+    expect(Object.keys(q1.headers).sort()).toEqual(await oa.controlHeaderNames({ "content-type": "application/json", accept: "text/event-stream", authorization: "Bearer x", "session-id": "x" }));
+    expect(Object.keys(q1.body)).toEqual(["model", "instructions", "input", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "include", "store", "stream", "prompt_cache_key"]);
+    expect(q2.body.input.find((i) => i.type === "function_call_output")).toEqual({ type: "function_call_output", call_id: "call_1", output: expect.stringContaining("NOTE_42") });
+    expect(JSON.stringify(oa.requests("responses"))).not.toMatch(/SEAMKEY|x-anthropic-billing-header/);
+    expect(JSON.stringify(oa.requests("responses"))).not.toContain(r.result.session_id); // ruling 26: only the hash leaves
+  }, 60000);
+
+  test.skipIf(!BIN)("append-only across tool turns and a resume, under one session-id", async () => {
+    fs.writeFileSync(path.join(home.cwd, "a.txt"), "A_1");
+    fs.writeFileSync(path.join(home.cwd, "b.txt"), "B_2");
+    oa.script({ events: oaStream(oaCall({ callId: "call_a", name: "Read", args: { file_path: path.join(home.cwd, "a.txt") } }), oaCompleted({ input: 3000 })) });
+    oa.script({ events: oaStream(oaReasoning({ id: "rs_1", summaries: ["next b"], encrypted: "ENC1" }), oaCall({ callId: "call_b", name: "Read", args: { file_path: path.join(home.cwd, "b.txt") }, outputIndex: 1 }), oaCompleted({ input: 3500, cached: 2900 })) });
+    oa.script({ events: oaStream(oaText("both read"), oaCompleted({ input: 4000, cached: 3400 })) });
+    const r1 = await runMeowcode({ args: ["-p", "read a.txt then b.txt", "--model", "gpt-6.2-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "both read" });
+    oa.script({ events: oaStream(oaText("second turn"), oaCompleted({ input: 4200, cached: 3900 })) });
+    const r2 = await runMeowcode({ args: ["-p", "and now?", "--model", "gpt-6.2-sol", "--resume", r1.result.session_id], env: ENV, ...home });
+    expect(r2.result, r2.stderr).toMatchObject({ is_error: false, result: "second turn" });
+    expect(oa.requests("responses").length).toBe(4);
+    // controller Ruling 1: a resume that rebuilds the system prompt may miss once. If 1a Task 10 recorded that (its report says
+    // whether a resume rebuilds `instructions`), allow exactly that break, at the resumed run's first request (index 3), and no other.
+    expect(appendOnlyBreaks(oa.requests("responses"), openaiView).filter((i) => !(RESUME_REBUILDS_INSTRUCTIONS && i === 3))).toEqual([]);
+    expect(new Set(oa.requests("responses").map((q) => q.headers["session-id"]))).toEqual(new Set([providerKey(home, r1.result.session_id)]));
+    expect(JSON.stringify(oa.requests("responses"))).not.toContain(r1.result.session_id);
+    expect(oa.requests("responses")[2].body.input.some((i) => i.type === "reasoning" && i.encrypted_content === "ENC1")).toBe(true);
+  }, 60000);
+
+  // The compaction case, run twice (controller ruling 60): once with the summary in upstream's <summary> tags and once
+  // without. Upstream never compacts a single exchange (a one-turn -p run ends in "Prompt is too long"), so the overflow
+  // comes on a resumed session's second turn, as in 1a's compaction case. The summary replies match "<summary> block",
+  // words of upstream's compact prompt only: "summar" also matches the skill listing and the summary message the
+  // continued turn carries. Two summary replies are queued either way; the chain shows how many upstream asked for.
+  async function compaction(summaryText) {
+    oa.script({ events: oaStream(oaText("first"), oaCompleted()) });
+    const r0 = await runMeowcode({ args: ["-p", "turn one", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r0.result, r0.stderr).toMatchObject({ is_error: false, result: "first" });
+    const overflow = () => oa.script({ raw: [loadFixture("22-context-overflow").response.stream] });
+    const summary = () => oa.script({ events: oaStream(oaText(summaryText), oaCompleted()) }, { match: "<summary> block" });
+    overflow();
+    overflow();
+    summary();
+    summary();
+    oa.script({ events: oaStream(oaText("after compaction"), oaCompleted()) });
+    const r = await runMeowcode({ args: ["-p", "go on", "--model", "gpt-6.2-sol", "--resume", r0.result.session_id], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("after compaction");
+    const qs = oa.requests("responses");
+    const key = providerKey(home, r.result.session_id);
+    expect(qs.map((q) => q.headers["session-id"])).toEqual(Array(qs.length).fill(key)); // spec §6 (a): the compaction fork inherits
+    expect(new Set(qs.map((q) => JSON.stringify(openaiView(q).head))).size).toBe(1); // instructions, tools, effort and model kept
+    // An in-stream error with nothing emitted makes upstream send the request again without streaming (spec §11); the
+    // fold's overflow is then a 400, which compacts. So the overflowing request goes out twice, byte for byte.
+    expect(qs[2].body).toEqual(qs[1].body);
+    const summarizing = qs.flatMap((q, i) => (JSON.stringify(q.body.input.at(-1)).includes("<summary> block") ? [i] : []));
+    return { qs, summarizing, breaks: appendOnlyBreaks(qs, openaiView) };
+  }
+
+  test.skipIf(!BIN)("an in-stream context_length_exceeded compacts, and the compaction keys on the session", async () => {
+    const { qs, summarizing, breaks } = await compaction("<summary>SUMMARY</summary>");
+    expect(qs.length).toBe(5); // turn one, the overflow, its re-send without streaming, the compaction request, the continued turn
+    expect(summarizing).toEqual([3]);
+    expect(breaks).toEqual([3, 4]); // only the compaction request and the turn after it
+  }, 60000);
+
+  test.skipIf(!BIN)("a summary without <summary> tags is asked for once more", async () => {
+    // Ruling 60's finding: upstream's reactive compaction (summarizeConversation) asks again when the reply has no
+    // <summary> block (hasSummaryBlock) and no line starting <summary>: a second request with the whole history.
+    const { qs, summarizing, breaks } = await compaction("SUMMARY");
+    expect(qs.length).toBe(6);
+    expect(summarizing).toEqual([3, 4]);
+    expect(JSON.stringify(qs[4].body.input.at(-1))).toContain("with the summary inside <summary></summary> tags");
+    expect(breaks).toEqual([3, 4, 5]);
+  }, 60000);
+
+  test.skipIf(!BIN)("--model gpt runs gptDefault", async () => {
+    fs.writeFileSync(path.join(home.configDir, ".claude.json"), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home.configDir, ".claude.json"), "utf8")), gptDefault: "gpt-6-luna" }));
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false });
+    expect(oa.requests("responses").map((q) => q.body.model)).toEqual(["gpt-6-luna"]);
+  }, 60000);
+
+  test.skipIf(!BIN)("start-up with a GPT default while signed out", async () => {
+    seedOpenAI(home.configDir, { signedIn: false });
+    const r = await runMeowcode({ args: ["-p", "hi"], env: { ...ENV, ANTHROPIC_MODEL: "gpt-6.2-sol" }, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: true, result: "GPT models need `/openai login`" });
+    expect(oa.requests("responses").length).toBe(0);
+    expect(fake.requests("anthropic").some((q) => /gpt/.test(q.body.model ?? ""))).toBe(false);
+  }, 60000);
+
+  test.skipIf(!BIN)("an expired token is refreshed before the request", async () => {
+    seedOpenAI(home.configDir, { expiresAt: Math.floor(Date.now() / 1000) - 10 });
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false });
+    expect(oa.requests("token").length).toBe(1);
+    expect(oa.requests("responses")[0].headers.authorization).toBe(`Bearer ${oa.auth.tokens().access}`);
+  }, 60000);
+
+  test.skipIf(!BIN)("the usage limit is printed as OpenAI said it, with the plan line, after one request", async () => {
+    oa.script({ status: 429, json: { error: { code: "subscription_sharing_usage_limit_exceeded", message: "You've hit your limit." } } });
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("You've hit your limit.\nUsing ChatGPT plan. Manage usage: https://chatgpt.com/settings/usage");
+    expect(oa.requests("responses").length).toBe(1);
+  }, 60000);
+
+  test.skipIf(!BIN)("switching provider both ways", async () => { // Review Focus 4
+    fs.writeFileSync(path.join(home.cwd, "a.txt"), "A_1");
+    fake.script("anthropic", claudeReply({ thinking: "plan", tool: { id: "toolu_01AAA", name: "Read", input: { file_path: path.join(home.cwd, "a.txt") } } }), { model: "opus" });
+    fake.script("anthropic", claudeReply({ text: "claude read it" }), { model: "opus" });
+    const r1 = await runMeowcode({ args: ["-p", "read a.txt", "--model", "claude-opus-5-5", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "claude read it" });
+    oa.script({ events: oaStream(oaCall({ callId: "call_9", name: "Read", args: { file_path: path.join(home.cwd, "a.txt") } }), oaCompleted()) });
+    oa.script({ events: oaStream(oaText("gpt read it"), oaCompleted()) });
+    const r2 = await runMeowcode({ args: ["-p", "again", "--model", "gpt-6.2-sol", "--resume", r1.result.session_id, "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r2.result, r2.stderr).toMatchObject({ is_error: false, result: "gpt read it" });
+    const first = oa.requests("responses")[0].body.input;
+    expect(first.find((i) => i.type === "function_call").call_id).toBe("toolu_01AAA");
+    expect(first.some((i) => i.type === "reasoning")).toBe(false);
+    fake.script("anthropic", claudeReply({ text: "back" }), { model: "opus" });
+    const r3 = await runMeowcode({ args: ["-p", "back", "--model", "claude-opus-5-5", "--resume", r1.result.session_id], env: ENV, ...home });
+    expect(r3.result?.is_error, r3.stderr).toBe(false);
+    expect(JSON.stringify(fake.requests("anthropic").at(-1).body.messages)).toContain(encodeToolId("call_9"));
+  }, 90000);
+
+  test.skipIf(!BIN)("an image from Read follows the outputs", async () => {
+    fs.writeFileSync(path.join(home.cwd, "red.png"), RED_PNG);
+    oa.script({ events: oaStream(oaCall({ callId: "call_i", name: "Read", args: { file_path: path.join(home.cwd, "red.png") } }), oaCompleted()) });
+    const r = await runMeowcode({ args: ["-p", "look", "--model", "gpt-6.2-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false });
+    const input = oa.requests("responses")[1].body.input, at = input.findIndex((i) => i.type === "function_call_output");
+    expect(input[at + 1]?.role).toBe("user");
+    expect(input[at + 1].content.some((p) => p.type === "input_image" && p.detail === "auto")).toBe(true);
+  }, 60000);
+
+  test.skipIf(!BIN)("two misses in a row print the warning once, and it never reaches OpenAI", async () => {
+    fs.writeFileSync(path.join(home.cwd, "note.txt"), "NOTE_42");
+    // Four misses after the first request: the warning is queued after the third request and again (were it not once
+    // only) after the fourth, which the loop still takes before the fifth. A row queued after the last request of a -p
+    // run is never shown, so three calls could not tell once from every time.
+    for (const n of [1, 2, 3, 4]) oa.script({ events: oaStream(oaCall({ callId: `call_${n}`, name: "Read", args: { file_path: path.join(home.cwd, "note.txt") } }), oaCompleted({ input: 5000 * n, cached: 0 })) });
+    oa.script({ events: oaStream(oaText("done"), oaCompleted({ input: 25000, cached: 0 })) });
+    const r = await runMeowcode({ args: ["-p", "read note.txt four times", "--model", "gpt-6.2-sol", "--allowedTools", "Read"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "done" });
+    expect(oa.requests("responses").length).toBe(5);
+    // the row reaches -p's stream-json events (upstream does not filter it from headless output)
+    expect(r.events.filter((e) => e.type === "system" && e.content === MISS_WARNING)).toEqual([expect.objectContaining({ subtype: "informational", level: "warning" })]);
+    expect(JSON.stringify(oa.requests("responses"))).not.toContain("GPT prompt cache missed");
+  }, 60000);
+
+  // Controller ruling 60 (ruling 43's note): start-up lists a stale model cache only once upstream has decided the session
+  // is interactive (patch 82 calls startUpDecided), so -p lists nothing. The seeded token is the fake's own and good for an
+  // hour: a GET /models would be answered, so only the interactivity decision keeps it away.
+  test.skipIf(!BIN)("a -p run with a stale model list and a good token lists nothing and refreshes nothing", async () => {
+    seedOpenAI(home.configDir, { fetchedAt: Math.floor(Date.now() / 1000) - MODEL_LIST_MAX_AGE_S - 60 });
+    const r = await runMeowcode({ args: ["-p", "hi", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "ok" });
+    expect(oa.requests("responses").length).toBe(1);
+    expect(oa.requests("models")).toEqual([]);
+    expect(oa.requests("token")).toEqual([]);
+  }, 60000);
+});
