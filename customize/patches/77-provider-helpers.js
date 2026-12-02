@@ -25,10 +25,11 @@
 //   delegated-check     a delegated session's classifier picks from its allowed check models: a
 //                       registry id is never one, so a registry default is passed over
 //   delegated-default   where any model may check as long as it is the session default (a
-//   delegated-any       self-hosted delegated session), that default goes through the
+//   delegated-any       self-hosted delegated session), a registry default goes through the
 //                       foreignClassifierModel rule (classifierDefault) and the swapped default is
 //                       the model that may check; elsewhere the default stays as it is, since it
-//                       also tells upstream whether to take the check models' 1M variants
+//                       also tells upstream whether to take the check models' 1M variants. A
+//                       first-party default stays even for a registry call: it is served
 //   small-fast-model    ANTHROPIC_SMALL_FAST_MODEL ignores a registry id
 //   forks               prompt_suggestion, resume_cache_warm, auto_dream and away_summary return
 //                       nothing, before their first request (foreignForkOff in meow-models.js)

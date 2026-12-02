@@ -3,7 +3,7 @@
 // 23 and 24). A call a registry model made, a subagent's under a first-party main loop included,
 // is judged by the local classifier on foreignClassifierModel even when upstream's session-wide
 // switch has the local classifier off; a delegated session never picks a registry id to check
-// with, and its session default goes through the same rule. A first-party call is judged as
+// with, and a registry session default goes through the same rule. A first-party call is judged as
 // before. Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree.
 import "./support/provider-env.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -127,15 +127,16 @@ suite("the acting model (meow-acting-model.js)", () => {
     expect(judgedModel()).toBeUndefined();
   });
 
-  test("the classifier's default: swapped for a registry default or a registry call, kept otherwise", async () => {
+  test("the classifier's default: swapped for a registry default only, even while a registry call is judged", async () => {
     const { classifierDefault, swapsClassifierDefault, judgeInScope, ACTING_KEY } = acting;
     expect(swapsClassifierDefault(MAIN)).toBe(false);
     expect(classifierDefault(MAIN)).toBe(MAIN);
     expect(swapsClassifierDefault(FOREIGN)).toBe(true);
     expect(classifierDefault(FOREIGN)).toMatch(HAIKU);
     await judgeInScope({ [ACTING_KEY]: FOREIGN }, async () => {
-      expect(swapsClassifierDefault(MAIN)).toBe(true);
-      expect(classifierDefault(MAIN)).toMatch(HAIKU);
+      expect(swapsClassifierDefault(MAIN)).toBe(false);
+      expect(classifierDefault(MAIN)).toBe(MAIN);
+      expect(classifierDefault(FOREIGN)).toMatch(HAIKU);
     });
     await judgeInScope({ [ACTING_KEY]: MAIN }, async () => expect(classifierDefault(MAIN)).toBe(MAIN));
   });
@@ -243,11 +244,14 @@ suite("a delegated session never checks on a registry model (patch 77)", () => {
     expect((await pick({ defaultModel: "claude-sonnet-5", any: false, overrides }))()).not.toBe(FOREIGN);
   }, 60000);
 
-  test("a registry subagent in a delegated session with a first-party default: its call is checked on foreignClassifierModel", async () => {
+  test("a registry subagent in an any-model session with a first-party default: its call is checked on that served default", async () => {
     const { judgeInScope, ACTING_KEY } = acting;
     const any = await pick({ defaultModel: MAIN, any: true });
     expect(any()).toBe(MAIN);
-    expect(await judgeInScope({ [ACTING_KEY]: FOREIGN }, async () => any())).toMatch(HAIKU);
+    expect(await judgeInScope({ [ACTING_KEY]: FOREIGN }, async () => any())).toBe(MAIN);
+    // and through the classifier's model getter, inside the registry call's judgment
+    const model = (await engineLink({ LK: () => true, Qfe: any, ...CLASSIFIER_STANDS })).get("getAutoModeClassifierModel");
+    expect(await judgeInScope({ [ACTING_KEY]: FOREIGN }, async () => model().value)).toBe(MAIN);
     expect(await judgeInScope({ [ACTING_KEY]: MAIN }, async () => any())).toBe(MAIN);
     // first-party default, no registry call: unchanged
     for (const allowed of [true, false]) expect((await pick({ defaultModel: MAIN, any: allowed }))()).toBe((await pick({ defaultModel: MAIN, any: allowed, inert: true }))());

@@ -11,8 +11,10 @@
 //     switch would leave it without any verdict: a registry model's call gets no API-side one);
 //   - the classifier then runs on the foreignClassifierModel setting, never on the registry model;
 //   - in a delegated session a registry id is never one of the models allowed to check, and
-//     where any model may check as long as it is the session default, that default goes through
-//     the same rule.
+//     where any model may check as long as it is the session default, a registry default goes
+//     through the same rule. A first-party default stays the default even while a registry call
+//     is judged: it is served, and dropping it would leave that call only models the session may
+//     not be served (cooled down one by one, then unavailable, or the session ended).
 // A call whose model is unknown, or a call made outside any scope, is judged by the main loop
 // model alone, as before.
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -63,9 +65,9 @@ export const judgedModel = () => judging.getStore()?.model;
 // Whether the call being judged was made by a registry model.
 export const judgesForeignCall = () => foreignProviderOf(judgedModel()) !== null;
 
-// Whether the classifier must not take `model` (the session default) as its default: it is a
-// registry id, or the call being judged was made by one.
-export const swapsClassifierDefault = (model) => foreignProviderOf(model) !== null || judgesForeignCall();
+// Whether a delegated session's classifier must not take `model` (the session default) as its
+// default: it is a registry id. The judged call's model does not count (see above).
+export const swapsClassifierDefault = (model) => foreignProviderOf(model) !== null;
 
 // The foreignClassifierModel setting; its default while the settings cannot be read (a delegated
 // session's pick must not throw: upstream reads a throw there as "no model may check").
