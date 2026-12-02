@@ -18,7 +18,7 @@ export const SOURCES = [
   {
     provider: "anthropic", file: MODULE, label: "subagent guide",
     subject: (version) => `chore(customize): regenerate the subagent guide's models for ${version}`,
-    refresh: ({ models, ...opts }) => refreshGuide(models, opts),
+    refresh: async ({ models, ...opts }) => ({ ...(await refreshGuide(models, opts)), file: opts.file ?? MODULE }),
   },
   {
     provider: "openai", file: FACTS_MODULE, label: "gpt docs facts",

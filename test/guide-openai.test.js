@@ -243,6 +243,14 @@ test("both sources run for bun fork guide and an update; each written file is se
   expect(gitLog(repo, 2)).toEqual(["chore(customize): regenerate the gpt docs facts for 2.1.999", "chore(customize): regenerate the subagent guide's models for 2.1.999"]);
   expect(settleGuides(null, { ok: true, version: "2.1.999", repo })).toEqual([]);
 });
+test("each source's refresh returns its file, as the DocsSource contract says", async () => {
+  const dir = tmp("gfacts-");
+  for (const s of SOURCES) {
+    const file = path.join(dir, `${s.provider}.js`);
+    const r = await s.refresh({ models: [HAIKU], file, fetchImpl: bothFetch(), ask: fakeAsk(), dir, listOverride: LIST });
+    expect(r).toMatchObject({ status: "written", file });
+  }
+});
 test("a failed build puts every written file back", async () => {
   const repo = gitRepo(["m.js", "f.js"]);
   const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js") };
