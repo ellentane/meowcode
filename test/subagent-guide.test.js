@@ -330,6 +330,16 @@ suite("the offered gpt alias", () => {
     // with nothing offered the texts are the Claude-only ones
     expect(agentModelParamText()).toBe(MODEL_PARAM_TEXT); expect(agentGuideText()).toBe(GUIDE_TEXT);
   });
+  test("a target with a docs entry but no committed facts is not offered", () => {
+    // FOREIGN_DOCS and DOCS_FACTS are generated together, so only a stand-in entry can split them
+    cleanProviders(); seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }); _resetRegistry(); _resetForeign();
+    FOREIGN_DOCS.push({ ...sol(), id: "gpt-7-new", name: "GPT-7 New" });
+    try {
+      expect(registryEntry("gpt-7-new").hasFacts).toBe(false);
+      expect(agentModelEnum()).toEqual([]);
+    } finally { FOREIGN_DOCS.splice(FOREIGN_DOCS.findIndex((d) => d.id === "gpt-7-new"), 1); }
+    expect(FOREIGN_DOCS.some((d) => d.id === "gpt-7-new")).toBe(false);
+  });
   test("a settings read that throws is not frozen", () => {                  // Review Focus 1
     settingsStand(() => { throw new Error("Config accessed before allowed"); }); expect(agentModelEnum()).toEqual(["gpt"]);
     settingsStand({ subagentProviders: [] }); expect(agentModelEnum()).toEqual([]);
