@@ -216,6 +216,15 @@ test("a list never owns a claude id, and its catalog row is never touched", () =
   expect(index.entriesById.get("claude-opus-5-5")).toBe(claudeRow); expect(index.catalogIdByProviderId.get("claude-opus-5-5")).toBe("claude-opus-5-5");
   expect(index.entriesById.has("gpt-6-luna")).toBe(false);
 });
+test("a list or cache never owns one of upstream's alias names", () => {
+  const names = ["opus", "Sonnet", "HAIKU", "fable", "OpusPlan", "best"];
+  const r = buildRegistry({ facts: { Opus: { provider: "openai" }, best: { provider: "openai" } }, handKept: {}, listed: { openai: [...names.map((id) => ({ id })), { id: "gpt-ok" }] }, fakeEnabled: false });
+  expect([...r.keys()]).toEqual(["gpt-ok"]);
+  seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "opus" }, { ...ROWS[0], id: "Best" }, ROWS[1]] });   // a cache edited by hand
+  for (const id of ["opus", "OPUS", "opus[1m]", "best", "Best"]) { expect(foreignProviderOf(id)).toBeNull(); expect(registryEntry(id)).toBeNull(); }
+  expect(foreignProviderOf("gpt-6-luna")).toBe("openai");
+  expect(aliasTarget("gpt")).toBe("gpt-6-luna");                                               // the alias skips the refused rows
+});
 test("the catalog re-sync leaves a key it did not add, even one that appeared under its own key", () => {
   seedOpenAI(configDir);
   const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };

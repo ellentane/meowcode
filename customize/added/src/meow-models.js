@@ -71,7 +71,9 @@ function fromSources(id, provider, facts, listedRow, hand) {
 
 // The registry owns no claude-* id, whatever a list or a facts row says: a provider's list can name
 // such models (Antigravity's does), and owning one would route it away from the first-party route.
-const isClaudeKey = (key) => key.startsWith("claude");
+// Nor does it own one of upstream's alias names: a cache row named `opus` would shadow the alias.
+const UPSTREAM_ALIASES = new Set(["opus", "sonnet", "haiku", "fable", "opusplan", "best"]);
+const isRefusedKey = (key) => key.startsWith("claude") || UPSTREAM_ALIASES.has(key.trim());
 
 // Pure. The ids owned are the docs facts', the listed ones and, when enabled, the fake's. A
 // hand-kept row alone owns nothing. Every key is lower case, however the source spelled it: a
@@ -81,10 +83,10 @@ export function buildRegistry({ handKept, facts, listed, fakeEnabled }) {
   const lowered = (table) => new Map(Object.entries(table ?? {}).map(([id, row]) => [id.toLowerCase(), row]));
   const factsByKey = lowered(facts), handByKey = lowered(handKept);
   const owned = new Map(); // key -> { provider, listedRow }
-  for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider] && !isClaudeKey(key)) owned.set(key, { provider: row.provider });
+  for (const [key, row] of factsByKey) if (CONSERVATIVE[row?.provider] && !isRefusedKey(key)) owned.set(key, { provider: row.provider });
   for (const provider of Object.keys(CONSERVATIVE)) {
     for (const row of listed?.[provider] ?? []) {
-      if (typeof row?.id !== "string" || !row.id || isClaudeKey(row.id.toLowerCase())) continue;
+      if (typeof row?.id !== "string" || !row.id || isRefusedKey(row.id.toLowerCase())) continue;
       owned.set(row.id.toLowerCase(), { provider, listedRow: row });
     }
   }
