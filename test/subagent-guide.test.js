@@ -550,6 +550,57 @@ suite("the launch clamp on a registry id", () => {
       expect([e1, n1]).toEqual([e2, n2]);
     }
   });
+  // Ruling 90: the model asked for is the one upstream's resolution takes, under the force envs too,
+  // evaluated from the built call sites' own expressions
+  test("each launch site names the model the resolution takes, the force envs included (B4)", () => {
+    const at = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+    const rhs = (text, name) => { const m = new RegExp(`^ *let ${name} = ([^\\n]*);$`, "m").exec(text); expect(m, name).not.toBeNull(); return m[1]; };
+    const inheritedOf = (text, name) => { const m = new RegExp(`inherited: (![\\w]+ \\|\\| [\\w]+ === "inherit"), requested: ${name},`).exec(text); expect(m, `${name}'s inherited`).not.toBeNull(); return new Function(name, `return ${m[1]};`); };
+    const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);
+    const main = rhs(tool, "meowRequested"), team = rhs(tool, "meowTeamRequested"), wf = rhs(flow, "meowRequested");
+    // the locals each expression reads, by their place in it
+    const mainCtx = /\((\w+)\.spawnedByWorkflowRunId/.exec(main)[1], mainReq = /\? (\w+) === "inherit"/.exec(main)[1], mainDef = /\?\? (\w+)\.model/.exec(main)[1];
+    const wfSpawn = /\? (\w+) === "inherit"/.exec(wf)[1], wfDef = /\?\? (\w+)\.model/.exec(wf)[1];
+    const evalMain = new Function("env", "getWorkflowSubagentModelOverride", mainCtx, mainReq, mainDef, `return ${main};`);
+    const evalTeam = new Function("env", "meowTeamModelIn", `return ${team};`);
+    const evalWf = new Function("env", "getWorkflowSubagentModelOverride", wfSpawn, wfDef, `return ${wf};`);
+    const inMain = inheritedOf(tool, "meowRequested"), inTeam = inheritedOf(tool, "meowTeamRequested"), inWf = inheritedOf(flow, "meowRequested");
+    const noWf = () => undefined, opusWf = () => "opus";
+    const FORCE = { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: "opus" };
+    const B4 = "opus is not one of the allowed models, and a subagent does not switch to GPT-6.2-Sol in its place; name an allowed model.";
+    const launch = (requested, inherited) => () => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested, inherited });
+
+    // the forced env model asked for opus; a GPT parent's model in its place is refused (the review's case)
+    for (const [r, inh] of [[evalMain(FORCE, noWf, {}, "sonnet", {}), inMain], [evalTeam(FORCE, "sonnet"), inTeam], [evalWf(FORCE, noWf, "sonnet", {}), inWf]]) {
+      expect(r).toBe("opus"); expect(inh(r)).toBe(false); expect(launch(r, inh(r))).toThrow(B4);
+    }
+    // under the forced env an inherit call still inherits, and an unset env model is no request
+    expect(evalMain(FORCE, noWf, {}, "inherit", {})).toBe("inherit"); expect(evalTeam(FORCE, "inherit")).toBe("inherit"); expect(evalWf(FORCE, noWf, "inherit", {})).toBe("inherit");
+    const forcedNoModel = { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" };
+    for (const r of [evalMain(forcedNoModel, noWf, {}, "sonnet", {}), evalTeam(forcedNoModel, "sonnet"), evalWf(forcedNoModel, noWf, "sonnet", {})]) {
+      expect(r).toBeUndefined(); expect(inMain(r)).toBe(true); expect(launch(r, true)).not.toThrow();
+    }
+    // coordinator force clears only the tool's model (upstream, before this): the normal chain names the definition's
+    const coord = { CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL: "1" };
+    expect(evalMain(coord, noWf, {}, undefined, { model: "opus" })).toBe("opus");
+    expect(launch(evalMain(coord, noWf, {}, undefined, { model: "opus" }), false)).toThrow(B4);
+    // a workflow run's env model wins over the call's and is no inheritance (minor 1)
+    expect(evalMain({}, opusWf, { spawnedByWorkflowRunId: "w1" }, "gpt", {})).toBe("opus");
+    expect(evalMain({}, opusWf, {}, "gpt", {})).toBe("gpt");                          // not in a workflow run
+    expect(evalWf({}, opusWf, "gpt", {})).toBe("opus");
+    // an env-chosen model is not inherited, so the facts check applies (minor 1)
+    const envModel = { CLAUDE_CODE_SUBAGENT_MODEL: "gpt-7-new" };
+    for (const [r, inh] of [[evalMain(envModel, noWf, {}, undefined, {}), inMain], [evalTeam(envModel, undefined), inTeam], [evalWf(envModel, noWf, undefined, {}), inWf]]) {
+      expect(r).toBe("gpt-7-new"); expect(inh(r)).toBe(false);
+    }
+    // nothing names a model: inherited; a definition's inherit stops the chain before the env
+    for (const [r, inh] of [[evalMain({}, noWf, {}, undefined, {}), inMain], [evalTeam({}, undefined), inTeam], [evalWf({}, noWf, undefined, {}), inWf]]) {
+      expect(r).toBeUndefined(); expect(inh(r)).toBe(true);
+    }
+    expect(evalMain(envModel, noWf, {}, undefined, { model: "inherit" })).toBe("inherit");
+    expect(evalWf(envModel, noWf, undefined, { model: "inherit" })).toBe("inherit");
+    expect(evalMain({}, noWf, {}, "inherit", {})).toBe("inherit");                    // a fork's run model
+  });
   test("a Claude clamp never builds the registry", () => {
     const read = spyOn(fs, "readFileSync");
     try {

@@ -9,9 +9,10 @@
 //     clampSubagentChoice (the cap, which CLAUDE_CODE_SUBAGENT_MODEL_FORCE skips), which refuses an
 //     agent that must not run (SubagentRefusal: the agent() call fails before the agent starts),
 //     as patch 52 does for the Agent tool: it is told the model asked for (the workflow env model,
-//     else the script's, else the definition's, else CLAUDE_CODE_SUBAGENT_MODEL; none under the
-//     forced env model, which replaced it), whether the agent inherits its parent's model, and
-//     upstream's allowlist answer (isModelAllowed); then the effort: the script's, else what the
+//     else under CLAUDE_CODE_SUBAGENT_MODEL_FORCE the env's own model, an inherit call still
+//     inheriting, else the script's, the definition's, CLAUDE_CODE_SUBAGENT_MODEL), that the agent
+//     inherits its parent's model only when none of those names one, and upstream's allowlist
+//     answer (isModelAllowed); then the effort: the script's, else what the
 //     session gives the agent, max -> xhigh, then the cap, then the model's own levels.
 //     Under CLAUDE_CODE_EFFORT_LEVEL the env level wins: the effort is the one getModelEffortLevel
 //     resolves (which puts the env first), and the cap is skipped. A changed effort goes onto the agent
@@ -135,9 +136,10 @@ ${m}`);
     body = body
       .replace(MODEL_RE, (m) => `${m}${mi}${MARK}: the user's caps, after the env model (inside the resolution above); the env overrides win
 ${mi}let meowCaps = readSubagentSettings();
-${mi}// refuses an agent that must not run; the forced env model skips only the cap and the check of the model asked for
-${mi}let meowRequested = env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : getWorkflowSubagentModelOverride() ?? ${spawn} ?? ${def}.model ?? env.CLAUDE_CODE_SUBAGENT_MODEL;
-${mi}let meowModelClamp = clampSubagentChoice({ model: ${m2} }, { maxModel: env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : meowCaps.maxModel }, { inherited: getWorkflowSubagentModelOverride() === undefined && (${spawn} === "inherit" || ${spawn} === undefined && (${def}.model === undefined || ${def}.model === "inherit")), requested: meowRequested, allowed: isModelAllowed(${m2}) });
+${mi}// refuses an agent that must not run; the forced env model skips only the cap. The model asked for is the one the
+${mi}// resolution takes: the workflow env model; under the forced env, the env's (an inherit call still inherits); else the script's chain
+${mi}let meowRequested = getWorkflowSubagentModelOverride() ?? (env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? ${spawn} === "inherit" ? "inherit" : env.CLAUDE_CODE_SUBAGENT_MODEL : ${spawn} ?? ${def}.model ?? env.CLAUDE_CODE_SUBAGENT_MODEL);
+${mi}let meowModelClamp = clampSubagentChoice({ model: ${m2} }, { maxModel: env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE ? undefined : meowCaps.maxModel }, { inherited: !meowRequested || meowRequested === "inherit", requested: meowRequested, allowed: isModelAllowed(${m2}) });
 ${mi}if (meowModelClamp.model !== ${m2}) {
 ${mi}  ${spawn} = meowModelClamp.model;
 ${mi}  // resolved again, as a retry resolves it, and in a workflow run the env model would drop this one
@@ -260,9 +262,9 @@ export default {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
     // the model clamp: skipped by no env (the forced model skips only the cap), told what it refuses on
-    const modelClamp = /^ *let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}, \{ maxModel: env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? undefined : meowCaps\.maxModel \}, \{ inherited: getWorkflowSubagentModelOverride\(\) === undefined && \((\w+) === "inherit" \|\| \2 === undefined && \((\w+)\.model === undefined \|\| \3\.model === "inherit"\)\), requested: meowRequested, allowed: isModelAllowed\(\1\) \}\);$/m.exec(text);
+    const modelClamp = /^ *let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}, \{ maxModel: env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? undefined : meowCaps\.maxModel \}, \{ inherited: !meowRequested \|\| meowRequested === "inherit", requested: meowRequested, allowed: isModelAllowed\(\1\) \}\);$/m.exec(text);
     if (!modelClamp) throw new AnchorMissing(`${file}: the model clamp is missing, is skipped under an env, or lacks what it refuses on (inherited, requested, allowed)`);
-    if (!new RegExp(`^ *let meowRequested = env\\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \\? undefined : getWorkflowSubagentModelOverride\\(\\) \\?\\? ${modelClamp[2]} \\?\\? ${modelClamp[3]}\\.model \\?\\? env\\.CLAUDE_CODE_SUBAGENT_MODEL;$`, "m").test(text)) throw new AnchorMissing(`${file}: the model clamp is not told the model asked for`);
+    if (!/^ *let meowRequested = getWorkflowSubagentModelOverride\(\) \?\? \(env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? (\w+) === "inherit" \? "inherit" : env\.CLAUDE_CODE_SUBAGENT_MODEL : \1 \?\? \w+\.model \?\? env\.CLAUDE_CODE_SUBAGENT_MODEL\);$/m.test(text)) throw new AnchorMissing(`${file}: the model clamp is not told the model asked for`);
     if ((text.match(/clampSubagentChoice\(/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: not one model clamp and one effort clamp`);
     if (!text.includes(`clampSubagentChoice({ model: ${modelClamp[1]}, effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }, { refuse: false })`)) throw new AnchorMissing(`${file}: the effort clamp is missing, or is not given the resolved model`);
     if (!/\.\.\.\w+,\n *meowParagraphs\n/.test(text)) throw new AnchorMissing(`${file}: the workflow agent's definition does not carry the paragraphs`);
