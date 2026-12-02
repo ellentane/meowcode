@@ -31,6 +31,17 @@ const RESUME_REBUILDS_INSTRUCTIONS = false;
 // made in this home's config directory.
 const providerKey = (home, id) => deriveCacheKey(fs.readFileSync(path.join(home.configDir, "providers", SALT_FILE), "utf8").trim(), id);
 
+// A session's transcript, one parsed entry per line.
+function transcript(home, sessionId) {
+  const projects = path.join(home.configDir, "projects");
+  const file = fs.readdirSync(projects).map((dir) => path.join(projects, dir, `${sessionId}.jsonl`)).find((f) => fs.existsSync(f));
+  if (!file) throw new Error(`no transcript for ${sessionId} under ${projects}`);
+  return fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+}
+
+// Upstream's compact prompt asks for "a <summary> block"; nothing else in a request says so.
+const summarizes = (q) => JSON.stringify(q.body.input.at(-1)).includes("<summary> block");
+
 // A 32x32 red PNG (RGB, 8 bits), built here so no binary fixture is needed.
 const RED_PNG = (() => {
   const table = Array.from({ length: 256 }, (_, n) => {
@@ -178,7 +189,7 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     // Ruling 63: the in-stream overflow reaches upstream as an error event with the overflow marker, which patch 78
     // stops, so upstream compacts at once: the overflowing request goes out once, never again without streaming.
     expect(qs.filter((q) => JSON.stringify(q.body) === JSON.stringify(qs[1].body)).length).toBe(1);
-    const summarizing = qs.flatMap((q, i) => (JSON.stringify(q.body.input.at(-1)).includes("<summary> block") ? [i] : []));
+    const summarizing = qs.flatMap((q, i) => (summarizes(q) ? [i] : []));
     return { qs, summarizing, breaks: appendOnlyBreaks(qs, openaiView) };
   }
 
@@ -198,6 +209,42 @@ describe.skipIf(!BIN)("gpt turns through the binary", () => {
     expect(summarizing).toEqual([2, 3]);
     expect(JSON.stringify(qs[3].body.input.at(-1))).toContain("with the summary inside <summary></summary> tags");
     expect(breaks).toEqual([2, 3, 4]);
+  }, 60000);
+
+  // Ruling 66: an overflow after output. A skipped stop after some text sends the follow-up (the partial reply and a
+  // user "continue"), and the follow-up overflows, so the overflow event carries the marker after a block was emitted.
+  // Upstream compacts at once (without the marker it does the same: an in-stream error after output is never re-sent),
+  // and the partial reply is neither kept twice nor answered over: it stays once in the transcript, before the compact
+  // boundary, and the continued turn sees the summary and "go on", not the partial.
+  test.skipIf(!BIN)("an overflow after output compacts once, and the partial reply is not kept twice", async () => {
+    oa.script({ events: oaStream(oaText("first"), oaCompleted()) });
+    const r0 = await runMeowcode({ args: ["-p", "turn one", "--model", "gpt-6.2-sol"], env: ENV, ...home });
+    expect(r0.result, r0.stderr).toMatchObject({ is_error: false, result: "first" });
+    oa.script({ events: oaStream(oaText("PARTIAL_REPLY"), oaIncomplete("content_filter")) });
+    oa.script({ raw: [loadFixture("22-context-overflow").response.stream] });
+    oa.script({ events: oaStream(oaText("<summary>SUMMARY</summary>"), oaCompleted()) }, { match: "<summary> block" });
+    oa.script({ events: oaStream(oaText("after compaction"), oaCompleted()) });
+    oa.script({ events: oaStream(oaText("EXTRA_REPLY"), oaCompleted()) }); // only a request too many takes this
+    const r = await runMeowcode({ args: ["-p", "go on", "--model", "gpt-6.2-sol", "--resume", r0.result.session_id], env: ENV, ...home });
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "after compaction" });
+    const qs = oa.requests("responses");
+    expect(qs.length).toBe(5); // turn one, go on (cut by the stop), its follow-up (overflows), the compaction request, the continued turn
+    expect(qs[2].body.input.slice(-2)).toEqual([
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "PARTIAL_REPLY" }] },
+      { role: "user", content: [{ type: "input_text", text: "continue" }] },
+    ]);
+    expect(qs.map(summarizes)).toEqual([false, false, false, true, false]);
+    expect(JSON.stringify(qs[4].body.input)).toContain('{"type":"input_text","text":"go on"}');
+    expect(JSON.stringify(qs.slice(3))).not.toContain("PARTIAL_REPLY"); // neither summarized nor kept: not answered over
+    // shown once as it streamed, then the answer
+    expect(r.events.filter((e) => e.type === "assistant").map((e) => e.message.content.map((b) => b.text).join(""))).toEqual(["PARTIAL_REPLY", "after compaction"]);
+    // the transcript keeps the partial reply once, before the boundary; after it, only the summary and the answer
+    const entries = transcript(home, r0.result.session_id);
+    const boundary = entries.findIndex((e) => e.type === "system" && e.subtype === "compact_boundary");
+    const said = entries.flatMap((e, i) => (e.type === "assistant" ? [[i, e.message.content.map((b) => b.text ?? "").join("")]] : []));
+    expect(said.map(([, t]) => t)).toEqual(["first", "PARTIAL_REPLY", "after compaction"]);
+    expect(said.map(([i]) => i < boundary)).toEqual([true, true, false]);
+    expect(entries.filter((e, i) => i > boundary && e.type === "user" && e.isCompactSummary).length).toBe(1);
   }, 60000);
 
   test.skipIf(!BIN)("--model gpt runs gptDefault", async () => {
