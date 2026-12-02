@@ -9,8 +9,8 @@ import path from "node:path";
 import { REPO } from "./run.js";
 
 // the test files and fixtures, the pty harness the TUI tests drive, the router-eval replay a
-// test imports, and the dependencies the suite resolves
-export const SUITE_INPUTS = ["test", "scripts", "tools/router-eval", "package.json", "bun.lock"];
+// test imports, the dependencies the suite resolves, and bun's config (the test preload)
+export const SUITE_INPUTS = ["test", "scripts", "tools/router-eval", "package.json", "bun.lock", "bunfig.toml"];
 
 export function suiteHash(root = REPO, inputs = SUITE_INPUTS) {
   const h = crypto.createHash("sha256");

@@ -4,26 +4,11 @@ import "./provider-env.js";
 // one, because the owner's real providers/openai.json holds a live ChatGPT sign-in. Everything
 // here that deletes or writes goes through assertTemp first.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { providersDir } from "../../customize/added/src/meow-openai-auth.js";
 import { writeModelCache } from "../../customize/added/src/meow-openai-models.js";
 import { configDir } from "./provider-env.js";
-
-// realpath of the nearest existing ancestor plus the rest, so a path that is not there yet (or a
-// symlink into the real config) is judged by where it would really land.
-function resolved(p) {
-  const rest = [];
-  let cur = path.resolve(p);
-  for (;;) {
-    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); } catch {}
-    const up = path.dirname(cur);
-    if (up === cur) return path.join(cur, ...rest.reverse());
-    rest.push(path.basename(cur));
-    cur = up;
-  }
-}
-const underTemp = (p) => resolved(p).startsWith(fs.realpathSync(os.tmpdir()) + path.sep);
+import { underTemp } from "./temp-dir.js";
 
 if (!process.env.CLAUDE_CONFIG_DIR || !underTemp(process.env.CLAUDE_CONFIG_DIR)) throw new Error("openai-env: CLAUDE_CONFIG_DIR is not a temp dir");
 

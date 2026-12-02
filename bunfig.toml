@@ -1,0 +1,3 @@
+[test]
+# every test process gets a throwaway CLAUDE_CONFIG_DIR (test/support/preload.js)
+preload = ["./test/support/preload.js"]
