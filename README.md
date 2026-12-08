@@ -326,6 +326,36 @@ Tokens live in `providers/openai.json` in the config directory (mode 0600) and a
 their own; a GPT model that is not signed in stops with "GPT models need `/openai login`", and
 Meowcode never falls back to Claude by itself.
 
+## Gemini models
+
+Gemini models from your Antigravity plan run in Meowcode as the main model, through the Google login
+that agy (the Antigravity CLI) already holds. This needs agy installed and signed in, and Linux: the
+login is read from the Secret Service keyring with `secret-tool`. `/gemini login` links that login
+once: it reads the account's project, plan and model list from Google and writes a link record, and
+the first time it says what the two workarounds below risk. Meowcode only reads the keyring, never
+writes it, and never keeps the refresh token; when the access token is about to expire it runs
+`agy models`, which makes agy refresh its own. `/gemini status` shows the account, the token's
+minutes left, the quota Google reports, this session's prompt cache rate and the User-Agent
+Meowcode sends; `/gemini models` lists the account's models (`--refresh` fetches the list again);
+`/gemini logout` removes the link record and the list and leaves agy signed in. After the first
+link, restart Meowcode: `/model` then lists the account's models, labelled with the plan, and
+`gemini` names the setting `geminiDefault`, else the first model on the list.
+
+Google refuses requests that don't identify as Antigravity, so Meowcode's requests send agy's
+`antigravity/` User-Agent, and its system prompt goes in the first user message instead of the
+system instruction. Google's terms forbid third-party use of this login, and both workarounds raise
+the risk of action against the Google account; use an account you can afford to lose.
+
+Caching reads back all but the last 2,049 tokens of each prompt, as long as each request repeats
+the previous one exactly and only appends to it. The first request of a session or of a new
+subagent is paid in full. A mid-session `/effort` change costs one uncached request, which is why
+the effort router stays off for Gemini. If the cache misses twice in a row Meowcode says so once.
+
+The link record is `providers/google.json` in the config directory (mode 0600, no token); a Gemini
+model that is not linked stops with "Gemini models need `/gemini login`", and Meowcode never falls
+back to another model by itself. Subagents use Gemini only after `google` is added to "Subagent
+providers" in `/config`.
+
 ## How a release becomes a build
 
 1. **fetch**: the release binary, verified against upstream's signed manifest (pinned key). If
