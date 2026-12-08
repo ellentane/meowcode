@@ -310,3 +310,14 @@ test("a run of several user messages sends all its function responses first, the
     { functionResponse: { id: "call_1", name: "Read", response: { output: "one" } } }, { functionResponse: { id: "call_2", name: "Read", response: { output: "two" } } },
     { text: "note 1" }, { text: "note 2" }] });
 });
+test("user messages that give nothing after a model turn fold it into a continue note", () => {   // ruling 122
+  const offEntry = { ...NEON, imageInput: false };
+  expect(build({ messages: [user("hi"), assistantText("partial"), { role: "user", content: [png("AA")] }] }, { entry: offEntry }).json.request.contents)
+    .toEqual([{ role: "user", parts: [{ text: "hi" }, { text: "continue from: partial" }] }]);
+  // Two model runs that met across an empty user message are one turn, and both texts go.
+  expect(build({ messages: [user("hi"), assistantText("a"), user(""), assistantText("b"), user("")] }).json.request.contents)
+    .toEqual([{ role: "user", parts: [{ text: "hi" }, { text: "continue from: a\nb" }] }]);
+  // With nothing before it, the note is the first user turn, and the system part goes ahead of it.
+  expect(build({ system: [textBlock("SYS")], messages: [assistantText("a"), user("")] }).json.request.contents)
+    .toEqual([{ role: "user", parts: [{ text: SYSTEM_OPEN + "SYS" + SYSTEM_CLOSE }, { text: "continue from: a" }] }]);
+});

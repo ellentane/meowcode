@@ -320,7 +320,7 @@ function toContents(messages, { entry, replay, report, nameOf }) {
     else runs.push({ role, messages: [message] });
   }
   const contents = [];
-  let calls = [];
+  let calls = [], lastModel = []; // the assistant messages of the last model turn
   for (const run of runs) {
     let parts;
     if (run.role === "model") {
@@ -332,8 +332,20 @@ function toContents(messages, { entry, replay, report, nameOf }) {
     }
     if (!parts.length) continue;
     // A run that gave no parts leaves its neighbours side by side: they make one turn.
-    if (contents.at(-1)?.role === run.role) contents.at(-1).parts.push(...parts);
+    const merged = contents.at(-1)?.role === run.role;
+    if (merged) contents.at(-1).parts.push(...parts);
     else contents.push({ role: run.role, parts });
+    if (run.role === "model") lastModel = merged ? [...lastModel, ...run.messages] : [...run.messages];
+  }
+  // The user messages after the last model turn all gave nothing (only an image with the flag
+  // off, only empty text): that turn is folded into a "continue from:" note like a trailing
+  // assistant message, so contents still end on a user turn. Such a turn has no calls (an
+  // unanswered call always gets its fixed error in the user turn after it).
+  if (contents.at(-1)?.role === "model") {
+    contents.pop();
+    const note = { text: CONTINUE_PREFIX + lastModel.flatMap((m) => blocksOf(m.content)).filter((b) => b.type === "text").map(textOf).join("\n") };
+    if (contents.at(-1)?.role === "user") contents.at(-1).parts.push(note);
+    else contents.push({ role: "user", parts: [note] });
   }
   return contents;
 }
