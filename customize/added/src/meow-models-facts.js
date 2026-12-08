@@ -2,7 +2,7 @@
 // DOCS_FACTS: each model's facts as its page states them (absent fields left out; modalities is the list of input
 // kinds). FOREIGN_DOCS: the subagent guide's entries, advice condensed from the vendor's prompting guide (null when it
 // has none).
-export const FOREIGN_DOCS_INPUTS = "76f2c00f2687db92";
+export const FOREIGN_DOCS_INPUTS = "efce2f1d9b735b39";
 export const DOCS_FACTS = {
   "gpt-6.2-sol": {
     "provider": "openai",
