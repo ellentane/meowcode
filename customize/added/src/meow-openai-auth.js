@@ -20,11 +20,11 @@ import path from "node:path";
 import { reloadForeignList, signedInAtStart } from "./meow-models.js";
 import { fetchModelList, writeModelCache } from "./meow-openai-models.js";
 import { loopbackOverride } from "./meow-openai-wire.js";
-import { ProviderAuthError, providersDir } from "./meow-provider-errors.js";
+import { ProviderAuthError, fsyncDir, providersDir } from "./meow-provider-errors.js";
 
-// Both live in a leaf module (the provider modules import each other in a cycle) and are handed
+// These live in a leaf module (the provider modules import each other in a cycle) and are handed
 // out here too, as before.
-export { ProviderAuthError, providersDir };
+export { ProviderAuthError, fsyncDir, providersDir };
 
 export const STORE_VERSION = 2;
 const FILE_NAME = "openai.json";
@@ -141,23 +141,6 @@ export function writeStore(store, file = tokenFile()) {
     throw e;
   }
   fsyncDir(path.dirname(file));
-}
-
-// The rename is durable only once its directory is (controller ruling 37): until the filesystem's
-// next commit, a crash or power cut could bring back the file the rename replaced, with its spent
-// refresh token. A platform or filesystem that refuses a directory fsync is let be; any other
-// failure is reported, as the save may not last.
-const DIR_FSYNC_REFUSED = new Set(["EINVAL", "EISDIR", "ENOTSUP"]);
-export function fsyncDir(dir) {
-  let fd;
-  try {
-    fd = fs.openSync(dir, "r");
-    fs.fsyncSync(fd);
-  } catch (e) {
-    if (!DIR_FSYNC_REFUSED.has(e?.code)) throw e;
-  } finally {
-    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
-  }
 }
 
 // The one place a lock on the token file is taken: it creates the directory first, because
