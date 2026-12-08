@@ -52,7 +52,9 @@ test("the constants", () => {
   expect(KEYRING_ARGS).toEqual(["lookup", "service", "gemini", "username", "antigravity"]);
   expect([KEYRING_TIMEOUT_MS, AGY_TIMEOUT_MS, REFRESH_MARGIN_MS]).toEqual([10000, 60000, 300000]);
   expect(MISSING_PROGRAM).toEqual({ "secret-tool": "/nonexistent/meowcode-fake-secret-tool", agy: "/nonexistent/meowcode-fake-agy" });
-  expect(PROVIDERS.google.signedOutAfterRefresh).toBe("Signed out of Google: sign in again in agy, then run `/gemini login`");
+  // ruling 125: nothing is signed out (the link and agy's login stay), so Google's text says what failed
+  expect(PROVIDERS.google.signedOutAfterRefresh).toBe("Google refused the token, and refreshing it through agy didn't help: sign in again in agy, then retry.");
+  expect(PROVIDERS.openai.signedOutAfterRefresh).toBe("Signed out of ChatGPT: run `/openai login`");
 });
 test("not linked: token() is null and runs nothing", async () => {
   const d = deps([]); expect(await createGeminiAuth(d).token()).toBeNull(); expect(d.calls).toEqual([]);
