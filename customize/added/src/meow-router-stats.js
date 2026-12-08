@@ -55,7 +55,7 @@ const timeOf = (r) => Date.parse(r?.time);
 const add = (map, key, n = 1) => { map[key] = (map[key] ?? 0) + n; };
 
 // A step's provider; a record from before 1c has none and reads as Anthropic. Only Anthropic bills
-// by the token: every other provider is plan-billed, so its steps carry no dollar figure.
+// by the token: every other provider is plan-billed, so its steps are left out of every dollar figure.
 const providerOf = (s) => str(s?.provider) ?? "anthropic";
 const planBilledStep = (s) => providerOf(s) !== "anthropic";
 
@@ -138,7 +138,6 @@ function split(records) {
   return out;
 }
 
-// Steps that ran on a plan (any provider but Anthropic) are left out of every dollar figure.
 // ---- sections ------------------------------------------------------------------------------------
 
 function goLive(steps, audits, joinAudit) {
@@ -219,20 +218,22 @@ function overview({ step: steps, turn: turns, signal: signals, audit: audits, se
 // Per model: steps, cache hit rate, mean output and mean step cost. The hit rate is
 // sum(cached) / sum(prompt) over each session's steps after its first (one definition with 1b's
 // monitor, whose first request of a session is a cold start); a session's first step is its
-// earliest record by time, as `step` is a per-turn index. The mean cost is null when plan-billed.
-function modelsSection(steps) {
+// earliest record by time, as `step` is a per-turn index, picked from all the session's records
+// (`allSteps`, before the range filter): a session that began before the range keeps every
+// in-range step, which was warm. The mean cost is null when plan-billed.
+function modelsSection(steps, allSteps) {
   if (!steps.length) return null;
   const first = new Set();
   const seen = new Map();
-  steps.forEach((s, i) => {
+  allSteps.forEach((s) => {
     const key = str(s.session) ?? "";
     const prev = seen.get(key);
     const t = timeOf(s);
-    if (!prev || t < prev.t) seen.set(key, { t, i });
+    if (!prev || t < prev.t) seen.set(key, { t, s });
   });
-  for (const { i } of seen.values()) first.add(i);
+  for (const { s } of seen.values()) first.add(s);
   const rows = new Map();
-  steps.forEach((s, i) => {
+  steps.forEach((s) => {
     const model = str(s.model) ?? "unknown";
     const provider = providerOf(s);
     const key = `${model}\u0000${provider}`;
@@ -240,7 +241,7 @@ function modelsSection(steps) {
     r.steps += 1;
     if (finite(s.usage?.output)) r.out.push(s.usage.output);
     if (finite(s.costUsd)) r.cost.push(s.costUsd);
-    if (!first.has(i)) {
+    if (!first.has(s)) {
       r.cached += finite(s.usage?.cacheRead) ? s.usage.cacheRead : 0;
       r.prompt += promptTokens(s.usage, provider);
     }
@@ -317,7 +318,7 @@ function effect(steps, signals, audits, priceSteps) {
   for (const r of rows.values()) add(modelSteps, r.model, r.n);
   const byModelLevel = [...rows.values()]
     .sort((a, b) => modelSteps[b.model] - modelSteps[a.model] || a.model.localeCompare(b.model) || rank(a.level) - rank(b.level))
-    .map((r) => ({ model: r.model, level: r.level, planBilled: r.planBilled, steps: r.n, outputTokens: mean(r.out), outputCostUsd: mean(r.outCost), costUsd: mean(r.cost), ms: mean(r.ms) }));
+    .map((r) => ({ model: r.model, level: r.level, planBilled: r.planBilled, steps: r.n, outputTokens: mean(r.out), outputCostUsd: r.planBilled ? null : mean(r.outCost), costUsd: r.planBilled ? null : mean(r.cost), ms: mean(r.ms) }));
 
   const cell = (map, key, v) => { const c = map.get(key) ?? []; c.push(v); map.set(key, c); };
   const all = new Map();
@@ -518,7 +519,7 @@ export function summarizeRouter(records, { since = 0, now = Date.now() } = {}) {
   return {
     range: { since, now },
     overview: overview(byType, joinAudit),
-    models: modelsSection(byType.step),
+    models: modelsSection(byType.step, every.step),
     levels: levels(byType.step, byType.turn, stepsOfTurn),
     effect: effect(byType.step, byType.signal, byType.audit, every.step),
     quality: quality(byType, recent, joinAudit),

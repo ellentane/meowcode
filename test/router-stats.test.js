@@ -651,6 +651,18 @@ describe("stats by model (providers)", () => {
     const text = renderRouterStats(summarizeRouter([gstep(), gstep({ step: 1, time: "2026-12-01T10:01:00.000Z", usage: { input: 30, output: 900, cacheRead: 970, cacheWrite: 0 } })], { now: NOW2 }));
     expect(text).toMatch(/\nModels\n  model +steps +cache hit +out tok +\$\/step\n  gpt-6\.2-sol +2 +97% +455 +plan\n/);
   });
+  test("a session that began before the window keeps its in-range steps in the hit rate", () => {
+    const recs = [gstep({ time: "2026-11-01T10:00:00.000Z", usage: { input: 9000, output: 1, cacheRead: 0, cacheWrite: 0 } }),
+      gstep({ time: "2026-12-01T10:00:00.000Z", usage: { input: 300, output: 1, cacheRead: 9700, cacheWrite: 0 } })];
+    const since = Date.parse("2026-11-25");
+    expect(summarizeRouter(recs, { since, now: NOW2 }).models[0]).toMatchObject({ steps: 1, cacheHit: 9700 / 10000 });
+    // a session that begins inside the window still loses its first step
+    expect(summarizeRouter(recs, { since: 0, now: NOW2 }).models[0].cacheHit).toBe(9700 / 10000);
+  });
+  test("plan-billed effect rows carry no dollars", () => {
+    const row = summarizeRouter([gstep({ costUsd: 0.5, outputCostUsd: 0.1 })], { now: NOW2 }).effect.byModelLevel[0];
+    expect(row).toMatchObject({ planBilled: true, costUsd: null, outputCostUsd: null });
+  });
   test("a Claude-only comparison with fewer than two groups stays null", () => {
     expect(summarizeRouter([step(), turn()], { since: SINCE, now: NOW }).comparison).toBeNull();
   });
