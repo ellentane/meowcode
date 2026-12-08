@@ -340,7 +340,9 @@ function toContents(messages, { entry, replay, report, nameOf }) {
   // The user messages after the last model turn all gave nothing (only an image with the flag
   // off, only empty text): that turn is folded into a "continue from:" note like a trailing
   // assistant message, so contents still end on a user turn. Such a turn has no calls (an
-  // unanswered call always gets its fixed error in the user turn after it).
+  // unanswered call always gets its fixed error in the user turn after it). On this rare path the
+  // fold costs one partial cache miss: the prefix up to the turn before the note is still read
+  // from the cache, the folded turn and everything after it is not.
   if (contents.at(-1)?.role === "model") {
     contents.pop();
     const note = { text: CONTINUE_PREFIX + lastModel.flatMap((m) => blocksOf(m.content)).filter((b) => b.type === "text").map(textOf).join("\n") };
