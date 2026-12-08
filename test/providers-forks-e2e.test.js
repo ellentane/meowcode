@@ -568,10 +568,11 @@ describe.skipIf(!BIN)("part 1: a fork keys on its parent's GPT prompt cache", ()
     expect(appendOnlyBreaks([tagOf(oa, "parent")[1], fork], openaiView)).toEqual([]);
   }, 60000);
 
-  // Ruling 97 (Task 6 concern 1): a resume loads the chain from the last compact boundary, so the
-  // first assistant message it reads is the forked session's own and the resume step keys it on
-  // its own id. Pinned here so a fix flips it.
-  test.failing("ruling 97: a forked session that compacted keeps the origin's key on a later resume", async () => {
+  // Ruling 97 (Task 6 concern 1): a forked session that compacts. In the process that compacted,
+  // everything keys on the origin (checked by a plain test); a later resume in a new process loads
+  // the chain from the last compact boundary, so the first assistant message it reads is the forked
+  // session's own and the resume step keys it on its own id (pinned, final review I4).
+  async function compactedFork() {
     oa.script(tagged("origin", text("origin first")), { match: "first" });
     const r1 = await runMeowcode({ args: ["-p", "first", "--model", "gpt-6.2-sol"], env: ENV, ...home });
     oa.script(tagged("forked", text("forked one")), { match: "second" });
@@ -580,14 +581,25 @@ describe.skipIf(!BIN)("part 1: a fork keys on its parent's GPT prompt cache", ()
     oa.script(tagged("summary", text("<summary>SUMMARY</summary>")), { match: "<summary> block" });
     oa.script(tagged("after", text("after compaction")), { match: "go on" });
     const r3 = await runMeowcode({ args: ["-p", "go on", "--model", "gpt-6.2-sol", "--resume", r2.result.session_id], env: ENV, ...home });
-    const originKey = providerKey(home, r1.result.session_id);
-    // in the process that compacted, everything still keys on the origin
+    return { r1, r2, r3, originKey: providerKey(home, r1.result.session_id) };
+  }
+
+  test.skipIf(!BIN)("ruling 97: a forked session that compacts keeps the origin's key in the process that compacted", async () => {
+    const { r3, originKey } = await compactedFork();
     expect(r3.result?.result, r3.stderr).toBe("after compaction");
     for (const tag of ["forked", "overflow", "summary", "after"]) expect(tagOf(oa, tag)[0].headers["session-id"], tag).toBe(originKey);
+  }, 90000);
+
+  // Only the new process's key is pinned: the run before it is checked without throwing, so the
+  // case passes (and the pin shows as broken) if the setup no longer compacts as above.
+  test.failing("ruling 97: a forked session that compacted keeps the origin's key on a later resume", async () => {
+    const { r2, r3, originKey } = await compactedFork();
+    const set = r3.result?.result === "after compaction" && ["forked", "overflow", "summary", "after"].every((tag) => tagOf(oa, tag)[0]?.headers["session-id"] === originKey);
+    if (!set) return;
     oa.script(tagged("later", text("later")), { match: "later" });
     await runMeowcode({ args: ["-p", "later", "--model", "gpt-6.2-sol", "--resume", r2.result.session_id], env: ENV, ...home });
     const [later] = tagOf(oa, "later");
-    expect(later.headers["session-id"], `keys on ${later.headers["session-id"] === providerKey(home, r2.result.session_id) ? "the forked session's own id" : "another id"}`).toBe(originKey);
+    expect(later?.headers["session-id"], `keys on ${later?.headers["session-id"] === providerKey(home, r2.result.session_id) ? "the forked session's own id" : "another id"}`).toBe(originKey);
   }, 90000);
 });
 
