@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { underTemp } from "./temp-dir.js";
 
 export const BIN = process.env.MEOWCODE_BIN;
 
@@ -35,10 +36,14 @@ export function baseEnv(configDir) {
   return { ...env, CLAUDE_CONFIG_DIR: configDir, MEOWCODE_CAT: "off", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
 }
 
+// The HOME a run gets: the caller's `root`, else the parent of a temp config dir (freshHome lays
+// out root/config), so no run falls back to the shell's real HOME and its installed build.
+const homeFor = (root, configDir) => root ?? (configDir && underTemp(configDir) ? path.dirname(configDir) : undefined);
+
 export async function runMeowcode({ args, env = {}, cwd, configDir, root, timeoutMs = 30000 }) {
   if (!BIN) throw new Error("runMeowcode: MEOWCODE_BIN is not set");
   const argv = [BIN, ...(args.includes("-p") || args.includes("--print") ? [] : ["-p"]), ...args, "--output-format", "stream-json", "--verbose"];
-  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...(root !== undefined && { HOME: root }), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...(homeFor(root, configDir) !== undefined && { HOME: homeFor(root, configDir) }), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;

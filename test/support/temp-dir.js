@@ -28,6 +28,7 @@ export const underTemp = (p) => resolved(p).startsWith(fs.realpathSync(os.tmpdir
 // anything there (each worker left its directories behind). chmod first: a test may have left part
 // of it read-only.
 export function removeWhenGone(dir) {
+  if (typeof dir !== "string" || !underTemp(dir)) return;
   const watch = 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; chmod -R u+rwx "$2" 2>/dev/null; rm -rf "$2"';
   try {
     const child = spawn("sh", ["-c", `(${watch}) </dev/null >/dev/null 2>&1 &`, "sh", String(process.pid), dir], { detached: true, stdio: "ignore" });

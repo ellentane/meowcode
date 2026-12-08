@@ -428,7 +428,7 @@ async function autoTurn(config = {}, consent = "user") {
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...config }));
     fake.script("fake", { events: [...tool("toolu_fk_9", "Bash", { command: GUARDED }), finish({ kind: "tool_use" })] });
     fake.script("fake", { events: [...text("done"), finish({ kind: "end_turn" })] });
-    const run = await runMeowcode({ args: ["-p", "make a file", "--model", FOREIGN, "--permission-mode", "auto"], env: E2E_ENV(fake), cwd: home.cwd, configDir: home.configDir });
+    const run = await runMeowcode({ args: ["-p", "make a file", "--model", FOREIGN, "--permission-mode", "auto"], env: E2E_ENV(fake), cwd: home.cwd, configDir: home.configDir, root: home.root });
     const classifier = fake.requests("anthropic").filter((q) => JSON.stringify(q.body?.system ?? "").includes(CLASSIFIER_PROMPT));
     return { run, ran: fs.existsSync(path.join(home.cwd, "ran-marker")), classifier, notices: run.events.filter((e) => e.type === "system" && e.content === NOTICE) };
   } finally {
