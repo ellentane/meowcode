@@ -169,7 +169,8 @@ export function defaultGeminiDeps() {
     now: Date.now,
     log: (line) => authLog?.(line),
     which: (name) => Bun.which(programs[name]) ?? null,
-    run: (name, args, { timeoutMs }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy", endOnExit: name === "secret-tool" }),
+    // agy's output is discarded unless the caller asks to read it (`agy --version`, for /gemini status)
+    run: (name, args, { timeoutMs, readOutput = false }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy" && !readOutput, endOnExit: name === "secret-tool" }),
   };
 }
 
