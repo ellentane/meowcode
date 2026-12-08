@@ -428,7 +428,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
   // alias's target; a later list changes; the parent resumes that agent with SendMessage in a
   // resumed session. `edit(meta)` may change the agent's sidecar between the runs; `input` adds to
   // the Agent call's. Returns the resumed run's OpenAI requests and the parent's requests.
-  async function resumeGptAgentAfter(rows, { edit = null, input = {} } = {}) {
+  async function resumeGptAgentAfter(rows, { edit = null, input = {}, env = {} } = {}) {
     oa.script({ events: oaStream(oaText("FIRST_OK"), oaCompleted()) });
     const r1 = await claudeParent({ id: "toolu_01L", name: "Agent", input: { subagent_type: "general-purpose", model: "gpt", description: "ask", prompt: brief("FIRST_OK"), run_in_background: false, ...input } });
     expect(r1.result?.result, r1.stderr).toBe("parent done");
@@ -447,7 +447,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     fake.script("anthropic", claudeReply({ tool: { id: "toolu_01L2", name: "SendMessage", input: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } } }), { model: "opus" });
     fake.script("anthropic", claudeReply({ text: "waiting" }), { model: "opus" });
     fake.script("anthropic", claudeReply({ text: "parent done" }), { model: "opus" });
-    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
+    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", "claude-opus-5-5"], env: { ...ENV, ...env }, ...home, timeoutMs: 45000 });
     expect(r2.result?.is_error, r2.stderr).toBe(false);
     expect(fake.requests("anthropic").every((q) => q.body.model === "claude-opus-5-5")).toBe(true);
     return { sub: oa.requests("responses"), parent: fake.requests("anthropic"), sent: toolResultIn(fake.requests("anthropic"), "toolu_01L2"), agentId, metaFile, before };
@@ -479,6 +479,14 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     expect(sub.map((q) => q.body.model)).toEqual([LUNA.id]);
     // and from then on it has the record of the model it now runs on
     expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).meowModel).toEqual({ id: LUNA.id, provider: "openai" });
+  }, 90000);
+
+  // Ruling 108 (m2): under CLAUDE_CODE_SUBAGENT_MODEL_FORCE upstream drops the pinned model and
+  // resolves the env's, another listed GPT model: the resume is refused, not moved to it.
+  test.skipIf(!BIN)("ruling 108: a resumed GPT subagent is refused when a forced env model is another GPT model", async () => {
+    const { sub, sent, agentId } = await resumeGptAgentAfter(ROWS, { env: { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: LUNA.id } });
+    expect(sub).toEqual([]);
+    expect(JSON.parse(sent.text)).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: it ran on ${SOL.id} and would now run on ${LUNA.id}; a resumed agent never switches model, so start a new agent instead` });
   }, 90000);
 
   // Fix round 1 (critical): the worktree cleanup rebuilds the sidecar from the launch's fields, where

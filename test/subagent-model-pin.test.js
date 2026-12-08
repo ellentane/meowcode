@@ -160,8 +160,18 @@ return ${model};`;
     expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6.2-sol" }) })).toEqual({ model: "inherit", calls: [] });
     // a fork of one of our models whose parent moved to another of ours: upstream's resolution stands (ruling 105)
     expect(run(sidecar("claude-opus-5-5", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "claude-sonnet-5-5", warning: "w" }) })).toEqual({ model: "inherit", calls: [["warning", "w"]] });
-    // a subagent that is no fork on another GPT model (its pin would not give one, but the guard asks only of forks)
-    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "gpt-6.2-sol", calls: [] });
+    // a subagent that is no fork, its pin resolved as pinned
+    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt" })).toEqual({ model: "gpt-6.2-sol", calls: [] });
+  });
+  test("a pinned agent whose resolution gives another id of its provider is refused, as under the forced env (ruling 108)", () => {
+    const run = resumeRun();
+    // CLAUDE_CODE_SUBAGENT_MODEL_FORCE drops the tool model: the pinned gpt-6.2-sol resolves to the env's gpt-6-luna
+    const forced = () => ({ model: "gpt-6-luna", warning: "w" });
+    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: forced })).toEqual({ refused: "it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead", calls: [["log", true, "subagent_launch", "subagent_resume_provider_changed"], ["release"]] });
+    // the forced model being the pinned one is no change
+    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: () => ({ model: "gpt-6.2-sol" }) })).toEqual({ model: "gpt-6.2-sol", calls: [] });
+    // our models keep upstream's resolution within them, the forced env included
+    expect(run(sidecar("claude-opus-5-5", { model: "opus" }), { start: "opus", resolve: () => ({ model: "claude-haiku-5-5" }) })).toEqual({ model: "opus", calls: [] });
   });
   test("a fork that ran on a registry id is refused on any other id of that provider (ruling 107)", () => {
     const run = resumeRun();
@@ -242,6 +252,9 @@ return ${model};`;
     // a model of ours with no model in the sidecar: the recorded id, so it does not follow a GPT leader (ruling 108)
     const ours = sidecar("claude-sonnet-5-5", { taskKind: "in_process_teammate", name: "helper", model: undefined });
     expect(run(ours, { leader: "gpt-6.2-sol" })).toEqual({ meta: { ...ours, model: "claude-sonnet-5-5" }, calls: [] });
+    // a pinned teammate whose resolution gives another GPT id (a forced env model): refused (ruling 108)
+    newProcess(ROWS);
+    expect(run(saved, { resolve: () => "gpt-6-luna" })).toEqual({ refused: ["it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead", "teammate resume refused: its provider changed"], calls: [["swarm_in_process_resume", "provider_changed"]] });
     // no record: the sidecar as it was
     const old = { taskKind: "in_process_teammate", name: "helper", model: "gpt-6.2-sol" };
     expect(run(old)).toEqual({ meta: old, calls: [] });

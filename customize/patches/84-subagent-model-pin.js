@@ -36,9 +36,10 @@
 //   guard     right after that resolution: a model of another provider than the recorded one
 //             (providerChange) refuses the resume the same way, forks included (a fork whose
 //             parent moved provider would send its whole history uncached to another vendor);
-//             a fork that ran on a registry id is also refused on any other id (ruling 107: its
-//             parent's newer GPT model is a silent switch, and uncached); otherwise the held
-//             warnings are given;
+//             an agent that ran on a registry id is also refused on any other id (ruling 107: a
+//             fork's parent on a newer GPT model; ruling 108: any agent, as under
+//             CLAUDE_CODE_SUBAGENT_MODEL_FORCE, which drops the pinned model; a silent switch, and
+//             uncached); otherwise the held warnings are given;
 //   teammate  an in-process teammate's resume (resumeInProcessTeammate) takes its model from the
 //             same sidecar's `model`, which patch 52 already writes as the resolved id for a model
 //             the teammate named (ruling 90), but not for one it inherited from its leader: a
@@ -51,7 +52,8 @@
 //             model as its frontmatter, the sidecar's model as its tool model); the resume never
 //             reaches the guard above (spawnResumedAgent runs only the spawn hooks), so before it
 //             goes on the teammate's model is resolved that way with upstream's resolveSubagentModel
-//             and checked with providerChange, refused like the teammate line.
+//             and checked with providerChange (a registry id against its recorded id too), refused
+//             like the teammate line.
 // A sidecar from before this patch has no record: its resume resolves the model as it always has.
 import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, specifier } from "../../tools/fork/lib/patch.js";
 

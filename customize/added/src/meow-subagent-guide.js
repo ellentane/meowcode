@@ -306,17 +306,23 @@ export function resumedModel(meta) {
 }
 
 // Why a resume must not run on `model`, the model its resolution gave, or null. Ruling 105: a
-// resume never crosses providers, so the sidecar's record must name `model`'s provider. Ruling 107:
-// a fork (`fork`) that ran on a registry id resumes on that id only, since its parent's newer model
-// of the same provider would be a silent switch and an uncached re-send of the history it shares; a
-// fork that ran on one of our models keeps upstream's resolution. A sidecar without a readable
-// record (written before the record existed) is not checked.
+// resume never crosses providers, so the sidecar's record must name `model`'s provider. Rulings 107
+// and 108: an agent that ran on a registry id resumes on that id only, whatever gave it another one
+// (a fork's parent now on a newer model of the same provider, or CLAUDE_CODE_SUBAGENT_MODEL_FORCE,
+// under which upstream drops the pinned model), since that would be a silent switch and an uncached
+// re-send of its history; `fork` only words the refusal. An agent that ran on one of our models
+// keeps upstream's resolution within our models. A sidecar without a readable record (written
+// before the record existed) is not checked.
 const sameId = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 export function providerChange(meta, model, fork = false) {
   const record = recordOf(meta);
   if (record === null || typeof model !== "string") return null;
   if (runProvider(model) !== record.provider) return `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
-  if (fork === true && record.provider !== NATIVE_PROVIDER && !sameId(model, record.id)) return `it ran on ${record.id} and would now run on ${model}, its parent's model now; a resumed fork never switches model, so start a new agent instead`;
+  if (record.provider !== NATIVE_PROVIDER && !sameId(model, record.id)) {
+    return fork === true
+      ? `it ran on ${record.id} and would now run on ${model}, its parent's model now; a resumed fork never switches model, so start a new agent instead`
+      : `it ran on ${record.id} and would now run on ${model}; a resumed agent never switches model, so start a new agent instead`;
+  }
   return null;
 }
 
