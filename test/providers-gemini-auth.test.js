@@ -14,7 +14,7 @@ import { ProviderAuthError } from "../customize/added/src/meow-provider-errors.j
 import { PROVIDERS } from "../customize/added/src/meow-models-hand.js";
 import {
   AGY_TIMEOUT_MS, AUTH_MESSAGES, GeminiAuthProblem, KEYRING_ARGS, KEYRING_TIMEOUT_MS, KILL_GRACE_MS, MISSING_PROGRAM, REFRESH_MARGIN_MS,
-  _resetGeminiAuth, createGeminiAuth, defaultGeminiDeps, geminiAuth, linkFile, readLink, removeLink, writeLink,
+  _resetGeminiAuth, createGeminiAuth, defaultGeminiDeps, geminiAuth, linkFile, readLink, removeLink, setGeminiAuthLog, writeLink,
 } from "../customize/added/src/meow-gemini-auth.js";
 
 const NOW = Date.parse("2026-12-01T10:00:00Z");
@@ -372,4 +372,15 @@ test("a secret-tool that finished is not signalled at exit", async () => {
     const [out, err, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     expect([status, out.trim()], err).toEqual([0, "0"]);
   } finally { fs.rmSync(path.dirname(script), { recursive: true, force: true }); }
+});
+test("the default instance logs through the log the composition root installs", () => {
+  const lines = [];
+  try {
+    expect(() => defaultGeminiDeps().log("before")).not.toThrow();                 // no log installed: nothing
+    setGeminiAuthLog((line) => lines.push(line));
+    defaultGeminiDeps().log("one");
+    setGeminiAuthLog(null);
+    defaultGeminiDeps().log("after");
+    expect(lines).toEqual(["one"]);
+  } finally { setGeminiAuthLog(null); }
 });

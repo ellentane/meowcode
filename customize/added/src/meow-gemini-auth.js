@@ -148,16 +148,23 @@ async function runProgram(program, args, { timeoutMs, quiet, endOnExit = false }
   }
 }
 
+// The debug log the default deps write to, installed by the composition root (Meowcode's logDebug);
+// null uninstalls it. Nothing here ever logs the token or agy's output.
+let authLog = null;
+export function setGeminiAuthLog(fn) {
+  authLog = typeof fn === "function" ? fn : null;
+}
+
 // deps = { run(name, args, { timeoutMs }), which(name), now(), platform, log(line), programs }.
 // run and which take the logical name ("secret-tool" or "agy") and resolve it through `programs`,
-// which is read once, here.
+// which is read once, here. log writes to the installed debug log, read on every line.
 export function defaultGeminiDeps() {
   const programs = programsNow();
   return {
     programs,
     platform: process.platform,
     now: Date.now,
-    log: () => {},
+    log: (line) => authLog?.(line),
     which: (name) => Bun.which(programs[name]) ?? null,
     run: (name, args, { timeoutMs }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy", endOnExit: name === "secret-tool" }),
   };
