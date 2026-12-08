@@ -1,11 +1,16 @@
-// A local fake provider for the provider tests: one HTTP server at 127.0.0.1 with two faces.
+// A local fake provider for the provider tests: one HTTP server at 127.0.0.1 with three faces.
 //   /fake/...       the fake provider's wire (meow-fake-wire.js): POST /fake/v1/turn
 //   /anthropic/...  a stand-in for Anthropic's API, for upstream's Claude calls in binary tests
+//   /google/...     a stand-in for Code Assist: POST /google/v1internal:<method>. Generation
+//                   (streamGenerateContent) takes the scripted replies, else geminiReply's "ok"
+//                   turn; loadCodeAssist, fetchAvailableModels and retrieveUserQuotaSummary
+//                   answer the recorded fixture bodies (test/fixtures/providers/gemini).
 // Replies are scripted per face and taken in order: a request takes the first queued reply whose
 // filters it satisfies (`match`: a substring of the last user message's text; `model`: a
-// substring of body.model); a reply without filters fits any request. Every request is recorded
-// as { path, headers (lowercased), body, closed }, where closed means the client went away
-// before the reply ended.
+// substring of body.model); a reply without filters fits any request. The google face is FIFO
+// only: `match` reads body.messages, which a Code Assist body (request.contents) does not have,
+// so script() refuses a `match` there. Every request is recorded as { path, headers
+// (lowercased), body, closed }, where closed means the client went away before the reply ended.
 //
 // Reply shapes:
 //   { events: [record | { sleep: ms } | { drop: true }] }   fake wire SSE, 200, no Content-Type
@@ -17,7 +22,9 @@
 // node:http rather than Bun.serve: Bun.serve holds the status line until the first body byte
 // (so a reply that starts with { sleep } would delay the 200) and has no way to drop a socket
 // without printing the error; node:http flushes headers at once and can destroy the socket.
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import zlib from "node:zlib";
 import { fakeHeaders } from "../../customize/added/src/meow-fake-wire.js";
 
@@ -67,12 +74,34 @@ export async function sseEvents(res) {
   return events;
 }
 
-// The header names a plain fetch of fakeHeaders() with a body arrives with: the fake's list plus
-// what the transport adds. Not recorded as a request.
-export async function controlHeaderNames(fake) {
-  const res = await fetch(`${fake.fakeUrl}/control`, { method: "POST", headers: fakeHeaders("control"), body: "{}" });
+// The header names a plain fetch of `headers` (default: fakeHeaders()) with a body arrives with:
+// that list plus what the transport adds. Not recorded as a request.
+export async function controlHeaderNames(fake, headers = fakeHeaders("control")) {
+  const res = await fetch(`${fake.fakeUrl}/control`, { method: "POST", headers, body: "{}" });
   return (await res.json()).headers;
 }
+
+// A Code Assist generation reply as the live test recorded its envelope: one `data:` event per
+// part, CRLF-framed, with the finish reason and usage on the last.
+export function geminiReply(parts, { finish = "STOP", usage = { promptTokenCount: 100, candidatesTokenCount: 5 } } = {}) {
+  const raw = parts.map((part, i) => {
+    const last = i === parts.length - 1;
+    const candidate = { content: { role: "model", parts: [part] }, ...(last ? { finishReason: finish } : {}) };
+    const response = { candidates: [candidate], ...(last ? { usageMetadata: usage } : {}), modelVersion: "gemini-fake", responseId: "<RESPONSE_ID>" };
+    return `data: ${JSON.stringify({ response, traceId: "<TRACE_ID>", metadata: {} })}\r\n\r\n`;
+  });
+  return { raw };
+}
+
+// The recorded bodies the google face answers its calls other than generation with.
+const GEMINI_FIXTURES = path.join(import.meta.dir, "..", "fixtures", "providers", "gemini");
+const geminiFixture = (name) => JSON.parse(fs.readFileSync(path.join(GEMINI_FIXTURES, name), "utf8"));
+const GOOGLE_CALLS = {
+  loadCodeAssist: () => geminiFixture("load-code-assist.json").response.body,
+  fetchAvailableModels: () => geminiFixture("fetchAvailableModels.json"),
+  retrieveUserQuotaSummary: () => geminiFixture("quota-summary.json").response.body,
+};
+const GENERATE = "streamGenerateContent";
 
 function lastUserText(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : [];
@@ -127,8 +156,8 @@ function claudeSse(blocks, message) {
 }
 
 export async function startFakeProvider() {
-  const queues = { fake: [], anthropic: [] };
-  const logs = { fake: [], anthropic: [] };
+  const queues = { fake: [], anthropic: [], google: [] };
+  const logs = { fake: [], anthropic: [], google: [] };
   const sockets = new Set();
 
   const sendJson = (res, status, json, headers = {}) => {
@@ -179,7 +208,7 @@ export async function startFakeProvider() {
     const body = record.body;
     if (scripted.events) return stream(req, res, record, scripted.events, scripted.headers ?? {});
     if (scripted.raw) {
-      const headers = scripted.headers ?? (face === "anthropic" ? { "content-type": "text/event-stream" } : {});
+      const headers = scripted.headers ?? (face === "anthropic" || face === "google" ? { "content-type": "text/event-stream" } : {});
       return stream(req, res, record, scripted.raw, headers);
     }
     if (scripted.claude) {
@@ -204,7 +233,7 @@ export async function startFakeProvider() {
 
   function handle(req, res, buffer) {
     const path = new URL(req.url, "http://fake.invalid").pathname;
-    const face = path.startsWith("/fake/") ? "fake" : path.startsWith("/anthropic/") ? "anthropic" : null;
+    const face = ["fake", "anthropic", "google"].find((name) => path.startsWith(`/${name}/`)) ?? null;
     if (!face) return notFound(res, path);
     const sub = path.slice(face.length + 1);
     if (face === "fake" && sub === "/control") return sendJson(res, 200, { headers: Object.keys(req.headers).sort() });
@@ -214,6 +243,12 @@ export async function startFakeProvider() {
     if (face === "fake") {
       if (sub !== "/v1/turn") return notFound(res, path);
       return reply(req, res, face, record, take(face, record.body) ?? { events: [...text("ok"), finish({ kind: "end_turn" })] });
+    }
+    if (face === "google") {
+      const method = sub.startsWith("/v1internal:") ? sub.slice("/v1internal:".length) : null;
+      if (method === GENERATE) return reply(req, res, face, record, take(face, record.body) ?? geminiReply([{ text: "ok" }, { text: "", thoughtSignature: "SIG-OK" }]));
+      if (method && Object.hasOwn(GOOGLE_CALLS, method)) return sendJson(res, 200, GOOGLE_CALLS[method]());
+      return notFound(res, path);
     }
     if (sub === "/v1/messages/count_tokens") return sendJson(res, 200, { input_tokens: 1 });
     if (sub !== "/v1/messages") return notFound(res, path);
@@ -243,7 +278,9 @@ export async function startFakeProvider() {
     url,
     fakeUrl: `${url}/fake`,
     anthropicUrl: `${url}/anthropic`,
+    googleUrl: `${url}/google`,
     script(face, scripted, { match, model } = {}) {
+      if (face === "google" && match !== undefined) throw new Error("fake provider: the google face is FIFO only (a Code Assist body has no messages to match)");
       queues[face].push({ reply: scripted, match, model });
     },
     requests: (face) => logs[face],

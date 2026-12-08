@@ -35,6 +35,24 @@ export function openaiView(q) {
   return { head: { model: body.model, effort: body.reasoning?.effort, instructions: body.instructions, tools: body.tools }, items: body.input };
 }
 
+// A Code Assist body (meow-gemini-wire.js): head { model, systemInstruction, tools,
+// generationConfig } of the envelope's request, items its contents. As with OpenAI the body
+// carries no follow-up flag, so a request is wire-only when its last content is a user turn whose
+// only part is one of the two tails.
+function isGeminiWireOnlyTail(content) {
+  if (content?.role !== "user" || !Array.isArray(content.parts) || content.parts.length !== 1) return false;
+  const [part] = content.parts;
+  return Object.keys(part ?? {}).join() === "text" && typeof part.text === "string" && (part.text === "continue" || part.text.startsWith("continue from: "));
+}
+export function geminiView(q) {
+  const body = q?.body;
+  if (!body || typeof body !== "object") return null;
+  const request = body.request && typeof body.request === "object" ? body.request : {};
+  const contents = Array.isArray(request.contents) ? request.contents : [];
+  if (contents.length && isGeminiWireOnlyTail(contents.at(-1))) return null;
+  return { head: { model: body.model, systemInstruction: request.systemInstruction, tools: request.tools, generationConfig: request.generationConfig }, items: request.contents };
+}
+
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const listOf = (items) => (Array.isArray(items) ? items : []);
 

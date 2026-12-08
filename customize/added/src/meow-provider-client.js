@@ -13,8 +13,20 @@
 // and, once upstream has decided the session is interactive (patch 82 calls
 // startUpDecided), lists the account's models when the cached list is stale and the stored
 // token is still good.
+//
+// Google (Plan 2) is registered after it (registerGoogle) with the process's one Google auth
+// (meow-gemini-auth.js, agy's keyring login), behind a delegating auth that starts one background
+// refresh of the model list once the process's first Google request has its token. A process that
+// never makes a Google request never calls Google and never runs secret-tool or agy: registering,
+// signedIn() and wire() read only the link record. The Code Assist calls other than generation
+// (the model list here, /gemini's calls) go through the same proxy-aware transport as OpenAI's
+// token requests, and the Google auth writes to the same debug log.
 import { cacheKeyOf, streamKeyOf } from "./meow-cache-key-id.js";
-import { cacheMonitor } from "./meow-cache-monitor.js";
+import { cacheMonitor, geminiCacheMonitor } from "./meow-cache-monitor.js";
+import { setGeminiTransport } from "./meow-gemini-api.js";
+import { geminiAuth, setGeminiAuthLog } from "./meow-gemini-auth.js";
+import { refreshGoogleList } from "./meow-gemini-models.js";
+import { geminiTranslator } from "./meow-gemini-wire.js";
 import { registryEntry, reloadForeignList, setForeignLog, setForeignSettingsReader } from "./meow-models.js";
 import { REFRESH_AHEAD_S, activeRecord, createOpenAIAuth, isSignedIn, readStore, upgradeStoreFile } from "./meow-openai-auth.js";
 import { MODEL_LIST_MAX_AGE_S, fetchModelList, readModelCache, writeModelCache } from "./meow-openai-models.js";
@@ -64,6 +76,57 @@ registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth, mon
 setForeignSettingsReader(() => readSubagentSettings());
 setSubagentSettingsReader(() => readSubagentSettings());
 setForeignLog(log);
+
+const said = (e) => String(e?.message ?? e).slice(0, 200);
+
+// The list refresh registerGoogle starts by default: the cached list fetched again when it is older
+// than an hour (refreshGoogleList decides); true when it wrote the cache.
+const refreshGoogleListNow = ({ token, project }) => refreshGoogleList({ token, project, now: Date.now(), log });
+
+// Registers Google with the fetch: the Gemini translator, Google's cache monitor and an auth that
+// hands token, refresh, wire and signedIn to deps.auth. After the first token() that gives a token
+// it starts deps.refreshList({ token, project }) once, in the background (never awaited, its
+// failure only logged), and reloads the registry whenever that wrote the list, so the
+// listed ids and upstream's catalog follow the new list in this process (controller ruling 114).
+// signedIn() reads only the link record; an auth without one counts as signed in, as the fetch
+// treats it.
+export function registerGoogle({ auth = geminiAuth, refreshList = refreshGoogleListNow } = {}) {
+  let listStarted = false;
+  function startList(token) {
+    if (listStarted) return;
+    listStarted = true;
+    let project = null;
+    try {
+      project = auth.wire?.()?.project ?? null;
+    } catch {}
+    if (typeof project !== "string" || project === "") {
+      log("[meow-provider] google: the model list was not refreshed (the link record has no project)");
+      return;
+    }
+    // Started on a microtask, never awaited: the request that asked for the token goes on at once.
+    // No timer of its own holds the process open (the Code Assist call's deadline is an
+    // AbortSignal.timeout, which does not), so a -p run that is done does not wait for the list.
+    Promise.resolve()
+      .then(() => refreshList({ token, project }))
+      .then((wrote) => { if (wrote === true) reloadForeignList(); })
+      .catch((e) => log(`[meow-provider] google: the model list was not refreshed (${said(e)})`));
+  }
+  const delegating = {
+    async token() {
+      const token = await auth.token();
+      if (typeof token === "string" && token !== "") startList(token);
+      return token;
+    },
+    refresh: (observed) => auth.refresh(observed),
+    wire: () => auth.wire?.() ?? {},
+    signedIn: () => (typeof auth.signedIn === "function" ? auth.signedIn() : true),
+  };
+  registerProvider("google", { translator: geminiTranslator, auth: delegating, monitor: geminiCacheMonitor });
+}
+
+setGeminiTransport(tokenTransport);
+setGeminiAuthLog(log);
+registerGoogle();
 
 // As upstream reads it: API_TIMEOUT_MS when a positive integer, else ten minutes.
 function timeoutMs() {

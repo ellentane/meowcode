@@ -6,12 +6,13 @@ import "./provider-env.js";
 import fs from "node:fs";
 import path from "node:path";
 import { googleListedRows, writeGoogleList } from "../../customize/added/src/meow-gemini-models.js";
+import { geminiReply } from "./fake-provider.js";
 import { configDir } from "./provider-env.js";
 import { underTemp } from "./temp-dir.js";
 
 if (!process.env.CLAUDE_CONFIG_DIR || !underTemp(process.env.CLAUDE_CONFIG_DIR)) throw new Error("gemini-env: CLAUDE_CONFIG_DIR is not a temp dir");
 
-export { configDir };
+export { configDir, geminiReply };
 
 // A link record with placeholder values (spec section 9): no token, no real account.
 export const LINK = {
@@ -34,4 +35,52 @@ export function seedGoogle(dir, { linked = true, rows = GOOGLE_ROWS, fetchedAt =
   fs.mkdirSync(providers, { recursive: true, mode: 0o700 });
   if (linked) fs.writeFileSync(path.join(providers, "google.json"), `${JSON.stringify(LINK, null, 2)}\n`, { mode: 0o600 });
   if (rows !== null) writeGoogleList(rows, fetchedAt, { file: path.join(providers, "models-google.json") });
+}
+
+// ---- the binary's Google home (test/providers-gemini-e2e.test.js) --------------------------------
+
+// The access token the fake secret-tool hands out: a placeholder, never a real one.
+export const GEMINI_TOKEN = "gg-fake-access";
+
+// Whether a recorded google-face request is a generation (not loadCodeAssist and the like).
+export const isGenerate = (q) => String(q?.path ?? "").endsWith(":streamGenerateContent");
+
+const KEYRING_MODES = new Set(["ok", "missing", "locked", "junk"]);
+const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+
+// A freshHome (run-meowcode.js) made ready for Gemini: the link record and the list cache (written
+// `listFetchedAgoMs` ago) in its config dir, and fake `secret-tool` and `agy` programs in a temp dir
+// under the case's root, so home.cleanup() reaps them. Each program first appends its name and
+// arguments as one line to a calls log beside it. secret-tool prints a keyring item holding
+// GEMINI_TOKEN that expires `expiresInMs` after this call (`ok`), exits 1 silently (`missing`),
+// exits 1 naming a locked object (`locked`) or prints `not json` (`junk`); agy exits 0. `env`
+// points the binary at them and at the fake's google face, and gives the temp HOME a TMPDIR of
+// its own under the root.
+export async function geminiHome(home, fake, { keyring = "ok", expiresInMs = 3600e3, listFetchedAgoMs = 0 } = {}) {
+  if (!underTemp(home.root) || !underTemp(home.configDir)) throw new Error(`gemini-env: geminiHome refuses ${home.root}: not under the temp dir`);
+  if (!KEYRING_MODES.has(keyring)) throw new Error(`gemini-env: unknown keyring mode ${keyring}`);
+  seedGoogle(home.configDir, { fetchedAt: Date.now() - listFetchedAgoMs });
+  const bin = fs.mkdtempSync(path.join(home.root, "gemini-bin-"));
+  const tmp = path.join(home.root, "tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const log = path.join(bin, "calls.log");
+  const item = path.join(bin, "keyring-item.json");
+  fs.writeFileSync(item, JSON.stringify({
+    token: { access_token: GEMINI_TOKEN, token_type: "Bearer", refresh_token: "gg-fake-refresh", expiry: new Date(Date.now() + expiresInMs).toISOString(), expires_in: Math.round(expiresInMs / 1000) },
+    auth_method: "consumer", id_token_email: LINK.email,
+  }), { mode: 0o600 });
+  const record = (name) => `#!/bin/sh\nprintf '%s\\n' "${name} $*" >> ${quote(log)}\n`;
+  const answer = {
+    ok: `cat ${quote(item)}\n`,
+    missing: "exit 1\n",
+    locked: "echo 'secret-tool: Cannot get secret of a locked object' >&2\nexit 1\n",
+    junk: "echo 'not json'\n",
+  }[keyring];
+  const secretTool = path.join(bin, "secret-tool"), agy = path.join(bin, "agy");
+  fs.writeFileSync(secretTool, record("secret-tool") + answer, { mode: 0o755 });
+  fs.writeFileSync(agy, `${record("agy")}exit 0\n`, { mode: 0o755 });
+  return {
+    env: { MEOWCODE_SECRET_TOOL: secretTool, MEOWCODE_AGY: agy, MEOWCODE_GEMINI_BASE_URL: `${fake.url}/google`, TMPDIR: tmp },
+    calls: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []),
+  };
 }
