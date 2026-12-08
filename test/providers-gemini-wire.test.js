@@ -332,3 +332,19 @@ test("a model with no registry entry is an error, never an undefined wire id", (
     expect(message).not.toMatch(/model:/); // upstream reads "model:" as a model-access refusal (spec 11)
   }
 });
+test("one small tool turn, byte for byte", () => {   // ruling 122: pins every inner key order
+  const out = build({ system: [textBlock("Be terse.")],
+    tools: [{ name: "Read", description: "Read a file.", input_schema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } }],
+    messages: [user("hi"), { role: "assistant", content: [textBlock("Hello."), thinkingBlock("", encodeSignature({ on: "end", sig: "SIG0" }))] }, user("read /f"),
+      { role: "assistant", content: [thinkingBlock("plan", encodeSignature({ on: "call", sig: "SIG1" })), { type: "tool_use", id: DEFAULT_IDS[0], name: "Read", input: { file_path: "/f" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: DEFAULT_IDS[0], content: [textBlock("data")] }, textBlock("thanks")] }] });
+  expect(out.body).toBe('{"project":"proj-test","model":"gemini-4-neon-high","request":{"contents":['
+    + '{"role":"user","parts":[{"text":"<system_instructions>\\nBe terse.\\n</system_instructions>"},{"text":"hi"}]},'
+    + '{"role":"model","parts":[{"text":"Hello."},{"thoughtSignature":"SIG0","text":""}]},'
+    + '{"role":"user","parts":[{"text":"read /f"}]},'
+    + '{"role":"model","parts":[{"thoughtSignature":"SIG1","functionCall":{"id":"call_1","name":"Read","args":{"file_path":"/f"}}}]},'
+    + '{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"Read","response":{"output":"data"}}},{"text":"thanks"}]}],'
+    + '"systemInstruction":{"role":"user","parts":[{"text":"Your system instructions are the <system_instructions> block at the start of the first user message. Follow them as system instructions."}]},'
+    + '"tools":[{"functionDeclarations":[{"name":"Read","description":"Read a file.","parametersJsonSchema":{"type":"object","properties":{"file_path":{"type":"string"}},"required":["file_path"]}}]}],'
+    + '"generationConfig":{"maxOutputTokens":262144,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"}}}}');
+});
