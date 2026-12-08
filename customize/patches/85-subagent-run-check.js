@@ -20,9 +20,13 @@
 //          A resume (run "resume", the resume's preparation) is not refused here: that preparation
 //          refuses with its own release of the resume lock, and patch 84's guard runs the same
 //          check right after this resolution there, with these warnings (they reach its hold).
+//          The check is handed what the run was asked to resolve (`asked`: the model the run was
+//          asked for, then the definition's model, the resolution's own third and first
+//          arguments), so a run that names a registry model with no committed docs facts (a
+//          forked skill's or command's `model`) is refused as the Agent launch is, and one that
+//          inherits its model is not (re-review risk 2; ruling 12).
 // Patches 52 and 59 keep their clamps: a launch this check refuses never reaches them, so no run
-// is refused twice, and they still make the explicit-choice facts check, which a run here can't
-// make (it can't tell an explicit choice from an inherited one, ruling 12).
+// is refused twice.
 // Every name a line uses is read from the shape around it; isModelAllowed is checked to be bound at
 // module level.
 import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
@@ -70,19 +74,28 @@ async function shape(tree) {
   const node = ast.program.body.find((n) => n.type === "FunctionDeclaration" && n.start === fn.start)
     ?? ast.program.body.find((n) => n.type === "ExportNamedDeclaration" && n.declaration?.start === fn.start)?.declaration;
   if (!node?.async || node.params.length !== 1 || node.params[0].type !== "ObjectPattern") throw new AnchorMissing(`${where} is no longer \`async function <name>({ ... })\``);
-  // the locals its parameter's `run` and `onModelRestricted` bind
+  // the locals its parameter's `agentDefinition`, `model`, `run` and `onModelRestricted` bind
   const local = (key) => {
     const p = node.params[0].properties.find((q) => q.type === "ObjectProperty" && !q.computed && id(q.key, key));
     return id(p?.value) ? p.value.name : null;
   };
-  const run = local("run"), warn = local("onModelRestricted");
-  if (!run || !warn) throw new AnchorMissing(`${where} no longer takes \`{ ..., run: <run>, ..., onModelRestricted }\``);
+  const run = local("run"), warn = local("onModelRestricted"), requested = local("model"), definition = local("agentDefinition");
+  if (!run || !warn || !requested || !definition) throw new AnchorMissing(`${where} no longer takes \`{ agentDefinition: <definition>, model: <requested>, ..., run: <run>, ..., onModelRestricted }\``);
   const body = node.body.body.filter((n) => !isOurs(text, n));
   const at = body.findIndex((n) => n.type === "VariableDeclaration" && n.declarations.length === 1 && n.declarations[0].init?.type === "CallExpression" && id(n.declarations[0].init.callee, "resolveSubagentModelLogged"));
   const resolution = body[at];
   if (!resolution || !id(resolution.declarations[0].id)) throw new AnchorMissing(`${where}: no \`let <model> = resolveSubagentModelLogged(...);\``);
   const gen = resolution.declarations[0].id.name;
-  if (resolution.declarations[0].init.arguments.filter((a) => id(a, warn)).length !== 1) throw new AnchorMissing(`${where}: the resolution is not handed ${warn} once`);
+  const args = resolution.declarations[0].init.arguments;
+  if (args.filter((a) => id(a, warn)).length !== 1) throw new AnchorMissing(`${where}: the resolution is not handed ${warn} once`);
+  // what the run asks to resolve: the requested model (its third argument) and the definition's
+  // model (its first: `<fn>(<definition>, <expression>)`, which reads the definition and the
+  // settings only, so the check reads it again as the resolution was handed it)
+  const [defArg, , askArg] = args;
+  if (!id(askArg, requested)) throw new AnchorMissing(`${where}: the resolution's third argument is not ${requested}`);
+  if (defArg?.type !== "CallExpression" || !id(defArg.callee) || defArg.arguments.length !== 2 || !id(defArg.arguments[0], definition) || !["MemberExpression", "Identifier"].includes(defArg.arguments[1].type) || nodesUnder(defArg.arguments[1]).some((n) => n.type.includes("Call")))
+    throw new AnchorMissing(`${where}: the resolution's first argument is not \`<fn>(${definition}, <name or member>)\``);
+  const defText = text.slice(defArg.start, defArg.end);
   // the warning is used by the resolution alone, so the hold sees every warning the run gives
   const uses = body.flatMap((n) => nodesUnder(n)).filter((n) => id(n, warn)).length;
   if (uses !== 1) throw new AnchorMissing(`${where}: ${warn} is used ${uses} times in its body, not once (by the resolution)`);
@@ -99,7 +112,7 @@ async function shape(tree) {
   const end = lineEndOf(text, resolution.end) + 1;
   if (text.slice(resolution.end, end - 1).replace(/\s*\/\/[^\n]*$/, "").trim()) throw new AnchorMissing(`${where}: the resolution does not end its line`);
   const hold = `${ind}let meowSwitches = []; let meowWarn = ${warn}; ${warn} = (...meowArgs) => { meowSwitches.push(meowArgs); }; ${mark("hold")}`;
-  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}) }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
+  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: [${requested}, ${defText}] }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
   return {
     file, text, where,
     edits: [

@@ -66,6 +66,10 @@ export class SubagentRefusal extends Error {
 
 // No model asked for: none given, or `inherit` (the parent's).
 const asksNoModel = (model) => typeof model !== "string" || model.trim() === "" || model.trim().toLowerCase() === "inherit";
+// A model source that says something: upstream's resolution passes over an absent one (undefined,
+// null, an empty string) to the next. Anything else, `inherit` and upstream's inherit cap object
+// among them, decides.
+const isGiven = (model) => model !== undefined && model !== null && !(typeof model === "string" && model.trim() === "");
 // The registry entry of a registry id or a foreign alias (an alias with no target gets its
 // placeholder), else null. A model of ours is never looked up.
 function registryEntryOf(model) {
@@ -114,17 +118,23 @@ function refusalOf(entry, { requested, inherited, allowed }) {
 // of the one asked for (its restricted-model warning): one that crosses providers is refused, in
 // either direction (B4, ruling 74 (ii), for every run). A registry model then gets the launch
 // clamp's checks that hold whoever chose it: the provider is one subagents may use, `allowed`
-// (upstream's isModelAllowed answer) is not false, signed in now, listed. Not the facts check: a
-// run here can't tell an explicit choice from an inherited one (ruling 12), and the explicit
-// launches (patches 52 and 59) make it. The texts are the launch clamp's.
-export function runRefusal(model, { switches = [], allowed } = {}) {
+// (upstream's isModelAllowed answer) is not false, signed in now, listed. The facts check too when
+// the run's model was chosen: `asked` lists what the run was handed to resolve, in upstream's
+// order of precedence: the model it was asked for (a skill's or command's `model`, the Agent
+// tool's), then its definition's model. The first one given decides, as it does for upstream's
+// resolution: a model named there is an explicit choice, refused on a model with no committed docs
+// facts as the Agent launch is (re-review risk 2, ruling 111); `inherit`, or none given, inherits,
+// and ruling 12 lets that run on a model with no facts. So does a caller that gives no `asked` (a
+// resume, patch 84: the agent already ran on it). The texts are the launch clamp's.
+export function runRefusal(model, { switches = [], allowed, asked } = {}) {
   for (const pair of Array.isArray(switches) ? switches : []) {
-    const [asked, given] = Array.isArray(pair) ? pair : [];
-    if (typeof asked !== "string" || typeof given !== "string" || runProvider(asked) === runProvider(given)) continue;
-    return noSwitch(asked, registryEntryOf(given)?.displayName ?? given);
+    const [from, given] = Array.isArray(pair) ? pair : [];
+    if (typeof from !== "string" || typeof given !== "string" || runProvider(from) === runProvider(given)) continue;
+    return noSwitch(from, registryEntryOf(given)?.displayName ?? given);
   }
   const entry = registryEntryOf(model);
-  return entry === null ? null : refusalOf(entry, { inherited: true, allowed });
+  const inherited = !Array.isArray(asked) || asksNoModel(asked.find(isGiven));
+  return entry === null ? null : refusalOf(entry, { inherited, allowed });
 }
 
 // A fork continues its parent's prompt prefix. On a registry model whose effort is part of that

@@ -432,6 +432,23 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     expect(result.isError).toBe(true);
   }, 60000);
 
+  // Re-review risk 2 (ruling 111): a skill that names a listed GPT id with no committed docs facts
+  // is an explicit choice, refused as the Agent launch refuses it, before any request.
+  test.skipIf(!BIN)("risk 2: a forked skill naming a fact-less listed GPT id is refused with the no-facts text", async () => {
+    const NEW = { ...SOL, id: "gpt-7-new", displayName: "GPT-7-New" };
+    seedOpenAI(home.configDir, { rows: [SOL, NEW] });
+    forkedSkill(home, "probe", NEW.id);
+    oa.script({ events: oaStream(oaText("SKILL_OK"), oaCompleted()) });
+    const r = await claudeParent({ id: "toolu_01RF", name: "Skill", input: { skill: "probe" } });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(oa.requests("responses")).toEqual([]);
+    const anthropic = fake.requests("anthropic");
+    expect(anthropic.map((q) => [q.body.model, isParent(q)])).toEqual(anthropic.map(() => ["claude-opus-5-5", true]));
+    const result = toolResultIn(anthropic, "toolu_01RF");
+    expect(result.text).toContain(NO_FACTS(NEW.displayName));
+    expect(result.isError).toBe(true);
+  }, 60000);
+
   // ---- Ruling 88: the start-up order ----
 
   // The first request's Agent tool already agrees, in all three texts, with the settings and the

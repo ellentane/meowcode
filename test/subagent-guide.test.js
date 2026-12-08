@@ -554,12 +554,34 @@ suite("the launch clamp on a registry id", () => {
     seedOpenAI(configDir, { signedIn: false }); _resetRegistry(); settingsStand({ subagentProviders: ["openai"] });
     expect(runRefusal("gpt-6.2-sol")).toContain("GPT models need `/openai login`");
   });
-  test("runRefusal: no facts check (ruling 12), and a model of ours is upstream's", () => {
+  test("runRefusal: no facts check for an inherited run (ruling 12), and a model of ours is upstream's", () => {
     seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }); _resetRegistry();
-    expect(runRefusal("gpt-7-new")).toBeNull();
+    expect(runRefusal("gpt-7-new")).toBeNull();                                                  // no `asked`: a resume
+    for (const asked of [[], [undefined, undefined], ["inherit", undefined], [undefined, "inherit"], ["", "inherit"], ["inherit", "gpt-7-new"], [undefined, { inheritCap: "sonnet" }], [null, " "]]) {
+      expect(runRefusal("gpt-7-new", { asked }), JSON.stringify(asked)).toBeNull();
+    }
     settingsStand({ subagentProviders: [] });
     for (const model of ["claude-opus-5-5", "opus", "haiku", "my-proxy-model", "inherit", undefined]) expect(runRefusal(model, { allowed: false }), String(model)).toBeNull();
     expect(runRefusal("fake-sol")).toBeNull();
+  });
+  // Re-review risk 2: a run that names its model gets the launch's facts check
+  test("runRefusal: a run that names a registry model with no committed facts is refused, in upstream's order of precedence", () => {
+    seedOpenAI(configDir, { rows: [...ROWS, { ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }); _resetRegistry();
+    const NO_FACTS = "GPT-7-New has no committed docs facts yet, so subagents can't use it.";
+    // the requested model first, then the definition's: the first one given decides
+    for (const asked of [["gpt-7-new", undefined], ["gpt-7-new", "inherit"], [undefined, "gpt-7-new"], ["", "gpt-7-new"], [" GPT-7-New ", undefined], ["opus", "gpt-7-new"]]) {
+      expect(runRefusal("gpt-7-new", { asked }), JSON.stringify(asked)).toBe(NO_FACTS);
+    }
+    // the same text the Agent launch gives
+    let clamp;
+    try { clampSubagentChoice({ model: "gpt-7-new" }); } catch (e) { clamp = e.message; }
+    expect(runRefusal("gpt-7-new", { asked: ["gpt-7-new"] })).toBe(clamp);
+    // a model with its facts runs when named; one of ours is never looked up
+    expect(runRefusal("gpt-6.2-sol", { asked: ["gpt-6.2-sol"] })).toBeNull();
+    expect(runRefusal("claude-opus-5-5", { asked: ["opus"] })).toBeNull();
+    // the provider, allowlist, sign-in and list checks still come first
+    settingsStand({ subagentProviders: [] });
+    expect(runRefusal("gpt-7-new", { asked: ["gpt-7-new"] })).toBe(NO_PROVIDER);
   });
   test("runRefusal gives the launch clamp's texts", () => {
     settingsStand({ subagentProviders: [] });

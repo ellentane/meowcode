@@ -3,8 +3,9 @@ import "./support/openai-env.js";
 // one function a launch, a forked skill or command, an observer, a fork of /fork, /subtask or /btw,
 // a teammate's turn and a rebuilt agent all start in, refuses a run whose model upstream's
 // resolution switched to another provider, and a registry model subagents may not use, before the
-// run's model facts are fetched. The lines are checked where they sit in the built tree, and
-// startAgentRun runs as built, with the tree's own module and stand-ins for what it calls.
+// run's model facts are fetched, and a run that names a registry model with no committed docs facts
+// (re-review risk 2). The lines are checked where they sit in the built tree, and startAgentRun
+// runs as built, with the tree's own module and stand-ins for what it calls.
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -17,6 +18,8 @@ import { SRC } from "./support/upstream.js";
 const ID = "subagent-run-check";
 const TRANSCRIPT = "agent/remote/turn-stream-transcript.js";
 const RESUME = "agent/subagents/subagent-resume.js";
+const NO_FACTS = (name) => `${name} has no committed docs facts yet, so subagents can't use it.`;
+const NEW_ROW = { ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" };
 const PROVIDER_OFF = "OpenAI models are not allowed for subagents; Subagent providers in /config allows them.";
 const NO_SWITCH = (asked, name) => `${asked} is not one of the allowed models, and a subagent does not switch to ${name} in its place; name an allowed model.`;
 const NOT_ALLOWED = (name) => `${name} is not allowed by this session's model settings (availableModels or a managed policy); name another model.`;
@@ -91,11 +94,14 @@ suite("every agent run is checked where it starts", () => {
     const hold = lineOf("hold"), check = lineOf("check");
     const [, warn] = /^ {2}let meowSwitches = \[\]; let meowWarn = (\w+); \1 = \(\.\.\.meowArgs\) => \{ meowSwitches\.push\(meowArgs\); \}; /.exec(hold) ?? [];
     expect(warn).toBe("onModelRestricted");
-    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\) \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
+    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \[(\w+), (\w+\(\w+, [\w.]+\))\] \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
     expect(m).not.toBeNull();
-    const [, run, gen] = m;
+    const [, run, gen, requested, definition] = m;
+    expect([requested, definition]).toEqual(["requestedModel", "getExploreAgentModel(agentDefinition, modelContext.model)"]);
     const between = text.slice(text.indexOf(hold) + hold.length + 1, text.indexOf(check));
-    expect(between).toMatch(new RegExp(`^ {2}let ${gen} = resolveSubagentModelLogged\\([^\\n]*, ${warn}, ${run} === "spawn" \\|\\| ${run} === "resume" \\? ${run} : undefined, \\{\\n(?: {4}[^\\n]*\\n)+ {2}\\}\\);\\n$`));
+    // `asked` is the resolution's own third and first arguments, in upstream's order of precedence
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(between).toMatch(new RegExp(`^ {2}let ${gen} = resolveSubagentModelLogged\\(${esc(definition)}, \\w+\\.model, ${requested}, ${warn}, ${run} === "spawn" \\|\\| ${run} === "resume" \\? ${run} : undefined, \\{\\n(?: {4}[^\\n]*\\n)+ {2}\\}\\);\\n$`));
     expect(text.slice(text.indexOf(check) + check.length + 1).split("\n")[0]).toBe(`  return isSameModelIdentity2(${gen}, {`);
     for (const name of ["runRefusal", "SubagentRefusal"]) expect(text).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
     expect(text).toMatch(/^import \{[^}]*\bisModelAllowed\b[^}]*\} from "[./]*services\/api\/cloud\/cloud-provider-cache\.js";$/m);
@@ -162,6 +168,26 @@ suite("every agent run is checked where it starts", () => {
     seedOpenAI(configDir, { rows: ROWS }); _resetRegistry();
     const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol" }) });
     expect(await start({ model: "gpt" })).toEqual({ facts: { model: "gpt-6.2-sol" }, calls: [["facts", "gpt-6.2-sol"]] });
+  });
+
+  // Re-review risk 2: the facts check for a model the run names, as on the Agent launch (ruling 12
+  // keeps an inherited run on it)
+  test("risk 2: a run that names a listed GPT id with no committed facts is refused; one that inherits it runs", async () => {
+    seedOpenAI(configDir, { rows: [...ROWS, NEW_ROW] }); _resetRegistry();
+    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-7-new" }) });
+    // named by the run (a skill's or command's model, the Agent tool's), or by its definition
+    expect(await start({ model: "gpt-7-new" })).toEqual({ refused: NO_FACTS("GPT-7-New"), calls: [] });
+    expect(await start({ definitionModel: "gpt-7-new" })).toEqual({ refused: NO_FACTS("GPT-7-New"), calls: [] });
+    expect(await start({ model: "", definitionModel: "gpt-7-new" })).toEqual({ refused: NO_FACTS("GPT-7-New"), calls: [] });
+    // inherited: nothing named, or `inherit`, which wins over the definition's model as upstream has it
+    for (const [model, definitionModel] of [[undefined, undefined], ["inherit", undefined], [undefined, "inherit"], ["inherit", "gpt-7-new"]]) {
+      expect(await start({ model, definitionModel }), `${model} / ${definitionModel}`).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
+    }
+    // a model with its facts runs when named
+    const named = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol" }) });
+    expect(await named({ model: "gpt-6.2-sol" })).toEqual({ facts: { model: "gpt-6.2-sol" }, calls: [["facts", "gpt-6.2-sol"]] });
+    // a resume is not checked here (patch 84's guard keeps it inherited: the agent already ran on it)
+    expect(await start({ run: "resume", model: "gpt-7-new" })).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
   });
 
   test("patch 85 puts its lines back exactly, and a second apply changes nothing", async () => {
