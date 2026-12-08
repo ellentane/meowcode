@@ -301,3 +301,12 @@ test("the module is ASCII only and names no upstream vendor", () => {
   expect(/^[\x00-\x7f]*$/.test(text)).toBe(true);
   expect(text).not.toMatch(/claude|anthropic/i);
 });
+test("a run of several user messages sends all its function responses first, then the text", () => {   // ruling 122
+  const tu = (id) => ({ type: "tool_use", id, name: "Read", input: { file_path: "/f" } });
+  const res = (id, text) => ({ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] });
+  const c = build({ messages: [user("go"), { role: "assistant", content: [tu(DEFAULT_IDS[0]), tu(DEFAULT_IDS[1])] },
+    { role: "user", content: [res(DEFAULT_IDS[0], "one"), textBlock("note 1")] }, { role: "user", content: [res(DEFAULT_IDS[1], "two"), textBlock("note 2")] }] }).json.request.contents;
+  expect(c.at(-1)).toEqual({ role: "user", parts: [
+    { functionResponse: { id: "call_1", name: "Read", response: { output: "one" } } }, { functionResponse: { id: "call_2", name: "Read", response: { output: "two" } } },
+    { text: "note 1" }, { text: "note 2" }] });
+});

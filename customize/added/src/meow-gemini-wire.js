@@ -250,30 +250,28 @@ const responsePart = (call, response) => {
   return { functionResponse };
 };
 
-// The parts of a run of user messages that follows a model turn whose calls are `calls`. In each
-// message: the function responses first (in the message's order), then the results' images and
-// the text of results whose call is not in that model turn, then the message's own parts (#25).
-// A call no message answers gets the fixed error in its place among the responses of the first
-// message that answers any call (else the run's first message).
+// The parts of a run of user messages that follows a model turn whose calls are `calls`: every
+// function response of the run first (in message order, each message's in its order), then, per
+// message, the results' images and the text of results whose call is not in that model turn,
+// then the message's own parts. Live test #25 shows responses followed by text, never text
+// between responses, so a run of several messages keeps that shape too. A call no message
+// answers gets the fixed error in its place among the responses: before the first response to a
+// later call.
 function userRunParts(messages, calls, { entry, report }) {
   const at = new Map();
   calls.forEach((call, i) => { if (!at.has(call.useId)) at.set(call.useId, i); });
   const answered = new Set();
-  let host = 0, found = false;
-  messages.forEach((message, k) => {
+  for (const message of messages) {
     for (const block of blocksOf(message.content)) {
-      if (block.type === "tool_result" && at.has(block.tool_use_id)) {
-        answered.add(block.tool_use_id);
-        if (!found) { host = k; found = true; }
-      }
+      if (block.type === "tool_result" && at.has(block.tool_use_id)) answered.add(block.tool_use_id);
     }
-  });
+  }
   const missing = calls.map((call, i) => ({ call, i })).filter(({ call, i }) => at.get(call.useId) === i && !answered.has(call.useId));
 
-  const parts = [];
+  const responses = [], rest = [];
   const consumed = new Set();
-  messages.forEach((message, k) => {
-    const responses = [], after = [], own = [];
+  for (const message of messages) {
+    const after = [], own = [];
     for (const block of blocksOf(message.content)) {
       if (block.type === "tool_result") {
         const text = resultText(block);
@@ -293,16 +291,14 @@ function userRunParts(messages, calls, { entry, report }) {
         if (part) own.push(part);
       }
     }
-    if (k === host) {
-      for (const { call, i } of missing) {
-        const entryAt = { i, part: responsePart(call, { error: NO_RESULT }) };
-        const before = responses.findIndex((r) => r.i > i);
-        if (before < 0) responses.push(entryAt); else responses.splice(before, 0, entryAt);
-      }
-    }
-    parts.push(...responses.map((r) => r.part), ...after, ...own);
-  });
-  return parts;
+    rest.push(...after, ...own);
+  }
+  for (const { call, i } of missing) {
+    const entryAt = { i, part: responsePart(call, { error: NO_RESULT }) };
+    const before = responses.findIndex((r) => r.i > i);
+    if (before < 0) responses.push(entryAt); else responses.splice(before, 0, entryAt);
+  }
+  return [...responses.map((r) => r.part), ...rest];
 }
 
 // Output-limit recovery resends a conversation that ends on the partial reply; Google would take
