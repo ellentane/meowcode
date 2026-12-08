@@ -398,3 +398,295 @@ export function buildGeminiRequest(request, ctx) {
     body: JSON.stringify({ project: c.wire?.project, model, request: out }),
   };
 }
+
+// =============================================================================================
+// The response half (spec 7 "Stream", "Thought signatures", "Usage"; spec 11): Code Assist's SSE
+// stream into the seam's provider events, and Google's error replies into provider failures.
+
+export const GEMINI_SKIP_REASONS = Object.freeze(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]);
+
+const count = (n) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0);
+
+// Usage (#27): promptTokenCount includes the cached tokens, and a field that is 0 is omitted.
+function mapUsage(usage) {
+  const u = isObject(usage) ? usage : {};
+  const prompt = count(u.promptTokenCount), cached = count(u.cachedContentTokenCount);
+  return {
+    input_tokens: Math.max(0, prompt - cached),
+    output_tokens: count(u.candidatesTokenCount) + count(u.thoughtsTokenCount),
+    cache_read_input_tokens: cached,
+    cache_creation_input_tokens: 0,
+  };
+}
+
+const MAX_TEXT = 300;
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+const OVERFLOW = /input token count \(?(\d+)\)? exceeds the maximum number of tokens allowed \(?(\d+)\)?/i;
+const RPC = "type.googleapis.com/google.rpc.";
+const NOT_FOUND_TEXT = "Google does not serve this model at this effort on this account (404). /gemini models --refresh updates the list.";
+const EXHAUSTED_TEXT =
+  "Google answered 429 RESOURCE_EXHAUSTED with no retry delay: the plan's quota is spent, or Google refused the request's content. /gemini status shows the quota.";
+const SUBSCRIPTION_TEXT = "Google refused the Antigravity plan request (SUBSCRIPTION_REQUIRED): ";
+
+function headerOf(headers, name) {
+  try {
+    if (headers && typeof headers.get === "function") return headers.get(name);
+    if (isObject(headers)) return headers[name] ?? null;
+  } catch {}
+  return null;
+}
+
+// A stated delay: a RetryInfo detail ("3.5s") first, else Retry-After in seconds; else null.
+function retryDelayMs(error, headers) {
+  for (const detail of Array.isArray(error.details) ? error.details : []) {
+    if (!isObject(detail) || detail["@type"] !== RPC + "RetryInfo" || !isString(detail.retryDelay)) continue;
+    const m = /^\s*(\d+(?:\.\d+)?)s\s*$/.exec(detail.retryDelay);
+    if (m) return Math.round(Number(m[1]) * 1000);
+  }
+  const value = headerOf(headers, "retry-after");
+  if (isString(value) && /^\s*\d+(\.\d+)?\s*$/.test(value)) return Math.round(Number(value) * 1000);
+  return null;
+}
+
+const errorInfoReason = (error) =>
+  (Array.isArray(error.details) ? error.details : []).find((d) => isObject(d) && d["@type"] === RPC + "ErrorInfo" && isString(d.reason))?.reason ?? null;
+
+// error: Google's { code, message, status, details }. status is the HTTP status, or the error's
+// code inside a stream. Every failure keeps Google's status name as `type` (ruling 10: the fetch
+// logs the first replay rejection, overflow and unnamed 400 with it).
+function failureOf(error, { status, headers }) {
+  const name = isString(error.status) && error.status ? error.status : null;
+  const text = isString(error.message) && error.message.trim() ? error.message.trim() : Number.isInteger(status) ? `HTTP ${status}` : "Google ended the response with an error";
+  const base = (kind, extra = {}) => {
+    const failure = { kind };
+    if (status !== undefined) failure.status = status;
+    if (name) { failure.code = name; failure.type = name; }
+    failure.message = text;
+    return Object.assign(failure, extra);
+  };
+
+  if (status === 401) return base("auth");
+  if (status === 403 && /terms of service/i.test(text) && /disabled/i.test(text)) return base("disabled");
+  if (status === 403 && errorInfoReason(error) === "SUBSCRIPTION_REQUIRED") return base("terminal", { code: "SUBSCRIPTION_REQUIRED", message: SUBSCRIPTION_TEXT + text });
+  if (status === 404) return base("terminal", { code: "NOT_FOUND", message: NOT_FOUND_TEXT });
+  if (status === 429) {
+    const delay = retryDelayMs(error, headers);
+    if (delay !== null) return base("retryable", { retryAfterMs: delay });
+    if (!name || name === "RESOURCE_EXHAUSTED") return base("terminal", { code: "RESOURCE_EXHAUSTED", message: EXHAUSTED_TEXT });
+    return base("terminal");
+  }
+  if (status === 400 && text.includes("missing a thought_signature")) return base("replay_rejected", { code: "missing_thought_signature" });
+  if (status === 400) {
+    const m = OVERFLOW.exec(text);
+    if (m) return base("overflow", { tokens: Number(m[1]), limit: Number(m[2]) });
+  }
+  if (RETRYABLE_STATUSES.has(status)) {
+    const delay = retryDelayMs(error, headers);
+    return base("retryable", delay === null ? {} : { retryAfterMs: delay });
+  }
+  return base("terminal");
+}
+
+// The error object of a parsed body: { error } or, as Google sometimes sends it, [{ error }].
+function errorOf(body) {
+  const one = Array.isArray(body) && body.length === 1 ? body[0] : body;
+  return isObject(one) && isObject(one.error) ? one.error : null;
+}
+
+// An error reply before the stream (Code Assist sends it as text/event-stream with a JSON body).
+export function classifyGeminiError({ status, headers, text } = {}) {
+  const raw = isString(text) ? text : "";
+  let body = null;
+  try {
+    body = JSON.parse(raw);
+  } catch {}
+  return failureOf(errorOf(body) ?? { message: raw.trim().slice(0, MAX_TEXT) }, { status, headers });
+}
+
+const UNREADABLE = "Google sent an unreadable stream chunk";
+
+// The SSE framing: events end on a blank line; LF, CRLF or CR end a line; `data:` lines are
+// joined with LF; comments and other fields are ignored.
+function sseReader(onData) {
+  let buffer = "", data = [];
+  const dispatch = () => {
+    const out = data.length ? onData(data.join("\n")) : [];
+    data = [];
+    return out;
+  };
+  const line = (text) => {
+    if (text === "") return dispatch();
+    const colon = text.indexOf(":");
+    if (colon === 0) return [];
+    const field = colon < 0 ? text : text.slice(0, colon);
+    if (field === "data") data.push(colon < 0 ? "" : text.slice(colon + 1).replace(/^ /, ""));
+    return [];
+  };
+  return {
+    push(text) {
+      buffer += text;
+      const out = [], re = /\r\n|\r|\n/g;
+      let pos = 0, m;
+      while ((m = re.exec(buffer))) {
+        // A CR at the very end may be the first half of a CRLF.
+        if (m[0] === "\r" && m.index === buffer.length - 1) break;
+        out.push(...line(buffer.slice(pos, m.index)));
+        pos = re.lastIndex;
+      }
+      buffer = buffer.slice(pos);
+      return out;
+    },
+    end() {
+      const out = [];
+      if (buffer !== "") out.push(...line(buffer.replace(/\r$/, "")));
+      buffer = "";
+      out.push(...dispatch());
+      return out;
+    },
+  };
+}
+
+// Code Assist SSE -> provider events. Block indices are local to this response, counted from 0
+// in the order the blocks start. Google sends each part whole, so the only state that spans
+// chunks is the open thinking or text block, the signature (the response's first one, held when
+// it rides on a part that is not a call), and the last usage. The finish goes out as soon as a
+// finish reason arrives (the fetch reads no further); nothing is decoded after it or a failure.
+export function geminiDecoder(ctx) {
+  const names = nameMapFor(ctx);
+  let next = 0, done = false, sigSeen = false, held = null, produced = false, hadCall = false, usage = null;
+  let thinking = null, text = null; // the open block's index, or null
+
+  const start = (block) => ({ type: "content_block_start", index: next++, content_block: block });
+  const delta = (index, d) => ({ type: "content_block_delta", index, delta: d });
+  const stop = (index) => ({ type: "content_block_stop", index });
+  const thinkingBlock = () => ({ type: "thinking", thinking: "", signature: "" });
+
+  // The response's first signature only; every later one is dropped.
+  const take = (sig) => {
+    if (!isString(sig) || !sig || sigSeen) return null;
+    sigSeen = true;
+    return sig;
+  };
+  const closeThinking = (signature) => {
+    if (thinking === null) return [];
+    const index = thinking;
+    thinking = null;
+    return [delta(index, { type: "signature_delta", signature }), stop(index)];
+  };
+  const closeText = () => {
+    if (text === null) return [];
+    const index = text;
+    text = null;
+    return [stop(index)];
+  };
+
+  function onThought(part) {
+    const sig = take(part.thoughtSignature);
+    if (sig !== null) held = sig;
+    if (!isString(part.text) || !part.text) return [];
+    const out = closeText();
+    if (thinking === null) {
+      out.push(start(thinkingBlock()));
+      thinking = out.at(-1).index;
+    }
+    out.push(delta(thinking, { type: "thinking_delta", thinking: part.text }));
+    return out;
+  }
+
+  function onCall(part) {
+    const call = part.functionCall;
+    const sig = take(part.thoughtSignature);
+    const out = closeText();
+    if (sig !== null) {
+      const carrier = encodeSignature({ on: "call", sig });
+      if (thinking === null) {
+        const opened = start(thinkingBlock());
+        out.push(opened, delta(opened.index, { type: "signature_delta", signature: carrier }), stop(opened.index));
+      } else {
+        out.push(...closeThinking(carrier));
+      }
+    } else {
+      out.push(...closeThinking(NO_SIGNATURE));
+    }
+    const name = isString(call.name) ? call.name : "";
+    const opened = start({ type: "tool_use", id: toolIdFromGoogle(call.id), name: names?.get(name) ?? name, input: {} });
+    out.push(opened, delta(opened.index, { type: "input_json_delta", partial_json: JSON.stringify(isObject(call.args) ? call.args : {}) }), stop(opened.index));
+    produced = hadCall = true;
+    return out;
+  }
+
+  function onText(part) {
+    const sig = take(part.thoughtSignature);
+    if (sig !== null) held = sig;
+    if (!isString(part.text) || !part.text) return [];
+    const out = closeThinking(NO_SIGNATURE);
+    if (text === null) {
+      out.push(start({ type: "text", text: "" }));
+      text = out.at(-1).index;
+    }
+    out.push(delta(text, { type: "text_delta", text: part.text }));
+    produced = true;
+    return out;
+  }
+
+  function stopOf(reason) {
+    if (reason === "STOP") return { kind: hadCall ? "tool_use" : "end_turn" };
+    if (reason === "MAX_TOKENS") return { kind: "max_tokens" };
+    if (GEMINI_SKIP_REASONS.includes(reason)) return { kind: "skip", reason };
+    return { kind: "retry_once", reason };
+  }
+
+  function finish(stopped) {
+    done = true;
+    const out = [...closeThinking(NO_SIGNATURE), ...closeText()];
+    if (held !== null && produced) {
+      const opened = start(thinkingBlock());
+      out.push(opened, delta(opened.index, { type: "signature_delta", signature: encodeSignature({ on: "end", sig: held }) }), stop(opened.index));
+    }
+    out.push({ type: "finish", stop: stopped, usage: mapUsage(usage) });
+    return out;
+  }
+
+  const fail = (failure) => {
+    done = true;
+    return [{ type: "failure", failure }];
+  };
+
+  function onData(data) {
+    if (done) return [];
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      return fail({ kind: "retryable", message: UNREADABLE });
+    }
+    if (!isObject(event)) return fail({ kind: "retryable", message: UNREADABLE });
+    const error = isObject(event.error) ? event.error : isObject(event.response) && isObject(event.response.error) ? event.response.error : null;
+    if (error) return fail(failureOf(error, { status: Number.isInteger(error.code) ? error.code : undefined }));
+    const response = isObject(event.response) ? event.response : event;
+    if (isObject(response.usageMetadata)) usage = response.usageMetadata;
+
+    const out = [];
+    const candidates = Array.isArray(response.candidates) ? response.candidates.filter(isObject) : [];
+    const candidate = candidates[0];
+    const parts = isObject(candidate?.content) && Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
+    for (const part of parts) {
+      if (!isObject(part)) continue;
+      if (part.thought === true) out.push(...onThought(part));
+      else if (isObject(part.functionCall)) out.push(...onCall(part));
+      else if (isString(part.text) || isString(part.thoughtSignature)) out.push(...onText(part));
+    }
+
+    const reason = candidates.map((c) => c.finishReason).filter((r) => isString(r) && r).at(-1);
+    if (reason) out.push(...finish(stopOf(reason)));
+    else if (!candidates.length && isObject(response.promptFeedback) && isString(response.promptFeedback.blockReason) && response.promptFeedback.blockReason) {
+      out.push(...finish({ kind: "skip", reason: `blockReason: ${response.promptFeedback.blockReason}` }));
+    }
+    return out;
+  }
+
+  const reader = sseReader(onData);
+  return { push: (chunk) => reader.push(isString(chunk) ? chunk : ""), end: () => reader.end() };
+}
+
+export const geminiTranslator = Object.freeze({ buildRequest: buildGeminiRequest, decoder: geminiDecoder, classifyError: classifyGeminiError });
