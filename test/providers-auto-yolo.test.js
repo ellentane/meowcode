@@ -256,10 +256,13 @@ suite("the decision (meow-auto-yolo.js)", () => {
     expect(yolo.autoAsYolo({ ...mainContext(FOREIGN), [KEY]: true }, () => { throw new Error("gone"); }, readers())[KEY]).toBe(false);
   });
 
-  test("the readers' facts: restriction from the call's context or the session's, the setting's default where the config cannot be read", () => {
-    // a test process never opens the config, so the settings reader falls back to the default;
-    // consent and policy are read for real only by the binary cases below
-    expect(yolo.READERS.setting()).toBe("yolo");
+  test("the readers' facts: restriction from the call's context or the session's, the classifier where the config cannot be read", () => {
+    // a test process never opens the config, so the settings reader fails: that counts as the
+    // classifier, the safe answer (final review minor 3); consent and policy are read for real only
+    // by the binary cases below
+    expect(yolo.READERS.setting()).toBe("classifier");
+    const ctx = mainContext(FOREIGN);
+    expect(yolo.autoAsYolo(ctx, effective, { ...ON, setting: yolo.READERS.setting })).toBe(ctx);
     expect(yolo.yoloFacts(sessionContext({ restricted: true }), readers()).restricted).toBe(true);
     expect(yolo.yoloFacts(sessionContext(), readers()).restricted).toBe(false);
     expect(yolo.yoloFacts(sessionContext(), readers(), sessionContext({ restricted: true })).restricted).toBe(true);

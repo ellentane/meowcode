@@ -13,7 +13,8 @@
 //   - the owner accepted yolo's consent once: upstream's own reader of that consent (the
 //     skipDangerousModePermissionPrompt user setting the consent dialog writes, or the same key
 //     in policy settings, or the older bypassPermissionsModeAccepted global flag), and
-//   - the foreignAutoMode setting is "yolo" (the default).
+//   - the foreignAutoMode setting is "yolo" (the default; a config that can't be read counts as
+//     "classifier").
 // Otherwise the auto-mode classifier judges the call (on foreignClassifierModel, meow-acting-model.js).
 //
 // Where it is decided: the permission check (computeToolPermissionDecision) passes the context it
@@ -37,7 +38,7 @@
 // ASCII only.
 import { actsForeign } from "./meow-acting-model.js";
 import { queueProviderNotice } from "./meow-cache-monitor.js";
-import { normalizeSubagentSettings, readSubagentSettings } from "./meow-subagent-settings.js";
+import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { isBypassPermissionsModeDisabled } from "./settings/policy/bypass-permissions-disabled-message.js";
 import { isManagedDangerousModePermissionPromptSkipped } from "./services/api/cloud/is-managed-dangerous-mode-permission-prompt.js";
 
@@ -52,17 +53,18 @@ export const AUTO_YOLO_NOTICE = "Auto mode runs GPT as yolo: no classifier, the 
 export const yoloTurnedOn = ({ policyDisabled, restricted, consented, setting } = {}) =>
   policyDisabled === false && restricted === false && consented === true && setting === "yolo";
 
-// The foreignAutoMode setting; its default while the settings cannot be read.
+// The foreignAutoMode setting; "classifier" while the settings cannot be read (final review minor
+// 3): yolo needs the setting read, as it needs the consent read.
 function foreignAutoMode() {
   try {
     return readSubagentSettings().foreignAutoMode;
   } catch {
-    return normalizeSubagentSettings(null).foreignAutoMode;
+    return "classifier";
   }
 }
 
 // Each condition's reader. A reader that throws counts as the safe answer (bypass disabled, no
-// consent), so a failed read keeps the classifier.
+// consent, the classifier), so a failed read keeps the classifier.
 export const READERS = {
   policyDisabled: () => {
     try {
