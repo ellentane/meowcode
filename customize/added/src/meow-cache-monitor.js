@@ -158,5 +158,13 @@ export function createCacheMonitor() {
 // The process's monitor, registered with the openai provider (meow-provider-client.js).
 export const cacheMonitor = createCacheMonitor();
 
-export const takeProviderNotices = () => cacheMonitor.takeNotices();
+// Other provider notices, queued by the modules that raise them (meow-auto-yolo.js): one
+// informational row each, shown and dropped like the monitor's own.
+const queued = [];
+export function queueProviderNotice(content, level = "info") {
+  queued.push({ type: "system", subtype: "informational", level, content, isMeta: false, timestamp: new Date().toISOString(), uuid: randomUUID() });
+}
+
+// The monitor's rows, then the queued ones, handed over once.
+export const takeProviderNotices = () => [...cacheMonitor.takeNotices(), ...queued.splice(0)];
 export const cacheSummary = () => cacheMonitor.summary();

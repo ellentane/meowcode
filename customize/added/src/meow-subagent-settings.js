@@ -18,7 +18,7 @@
 //   subagentProviders    the providers subagents may use: a list of openai | google (in that order),
 //                        [] = none, null = the default (openai when signed in at start)
 //   foreignAutoMode      "yolo" | "classifier", default yolo: how auto mode runs a foreign model
-//                        while yolo is on
+//                        while yolo is on (meow-auto-yolo.js, patch 83-foreign-auto-yolo.js)
 //   gptDefault           the model the `gpt` alias names: a model id (lower-cased), null = the first
 //                        model on the account's list; an id that is not listed falls back at use
 // The router replaces self-routing: an old subagentSelfRouting true, with no routerMode saved

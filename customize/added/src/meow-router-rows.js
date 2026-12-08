@@ -31,7 +31,8 @@ export function routerChangeRow(level, kind, reason) {
 
 // The rows for the changes the router applied since the last call (none unless the mode is on and
 // routerRows is on), then the provider notices queued since then (the GPT cache monitor's
-// warning, meow-cache-monitor.js), for the query loop to yield. Never throws.
+// warning, meow-cache-monitor.js; auto mode's yolo notice, meow-auto-yolo.js), for the query loop to
+// yield. Never throws.
 export function takeRouterRows() {
   let rows;
   try {

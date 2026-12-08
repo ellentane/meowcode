@@ -1,0 +1,115 @@
+// Auto mode runs a registry model's calls as yolo (spec section 2 decision 4, section 3 "Calls
+// outside the main loop"; patch 83-foreign-auto-yolo.js). While the session is in auto mode and a
+// registry model made the call being checked (a main loop's or a subagent's), the call is decided
+// as yolo mode decides it: upstream's bypass-permissions path with patch 47's guard
+// (meow-yolo-gate.js), and every check upstream keeps in that mode (deny and ask rules, sandbox,
+// peer isolation, restricted mode, safety checks). Only while yolo is turned on:
+//   - organization policy does not disable bypass mode (disableBypassPermissionsMode), and
+//   - the session is not restricted, and
+//   - the owner accepted yolo's consent once: upstream's own reader of that consent (the
+//     skipDangerousModePermissionPrompt user setting the consent dialog writes, or the same key
+//     in policy settings, or the older bypassPermissionsModeAccepted global flag), and
+//   - the foreignAutoMode setting is "yolo" (the default).
+// Otherwise the auto-mode classifier judges the call (on foreignClassifierModel, meow-acting-model.js).
+//
+// Where it is decided: the permission check (computeToolPermissionDecision) passes the context it
+// checks with through autoAsYolo, which reads the call's own model strictly (actsForeign) and marks
+// the context (YOLO_KEY) when the call goes yolo. The mark does nothing by itself: upstream's
+// per-call rewrite of the tool permission context (the one that already turns an auto-mode context
+// into the mode a call was requested in) sees it and gives that check a context in bypass mode,
+// but only when the context would otherwise be in auto mode with bypass available and not
+// restricted. So every mode-dependent branch of the check agrees, and nothing else changes: the
+// session's own mode (the indicator, shift+tab, the app state) stays auto, and a call made by a
+// first-party model in the same session (a main loop, a subagent) goes on to the classifier. A
+// call whose model is unknown is not a registry model's.
+//
+// The first call decided this way in a process queues one display-only row through the provider
+// notices (takeProviderNotices, shown by the main query loop; never sent to a provider).
+// ASCII only.
+import { actsForeign } from "./meow-acting-model.js";
+import { queueProviderNotice } from "./meow-cache-monitor.js";
+import { normalizeSubagentSettings, readSubagentSettings } from "./meow-subagent-settings.js";
+import { isBypassPermissionsModeDisabled } from "./settings/policy/bypass-permissions-disabled-message.js";
+import { isManagedDangerousModePermissionPromptSkipped } from "./services/api/cloud/is-managed-dangerous-mode-permission-prompt.js";
+
+// The key the permission check's context carries while its call goes yolo (patch 83 reads it).
+export const YOLO_KEY = "meowAutoYolo";
+
+export const AUTO_YOLO_NOTICE = "Auto mode runs GPT as yolo: no classifier, the yolo guard still stops machine-wrecking commands. /config to use the classifier instead.";
+
+// Pure: whether yolo is turned on, from what each condition reads now.
+export const yoloTurnedOn = ({ policyDisabled, restricted, consented, setting } = {}) =>
+  policyDisabled === false && restricted === false && consented === true && setting === "yolo";
+
+// The foreignAutoMode setting; its default while the settings cannot be read.
+function foreignAutoMode() {
+  try {
+    return readSubagentSettings().foreignAutoMode;
+  } catch {
+    return normalizeSubagentSettings(null).foreignAutoMode;
+  }
+}
+
+// Each condition's reader. A reader that throws counts as the safe answer (bypass disabled, no
+// consent), so a failed read keeps the classifier.
+export const READERS = {
+  policyDisabled: () => {
+    try {
+      return isBypassPermissionsModeDisabled() !== false;
+    } catch {
+      return true;
+    }
+  },
+  consented: () => {
+    try {
+      return isManagedDangerousModePermissionPromptSkipped() === true;
+    } catch {
+      return false;
+    }
+  },
+  setting: foreignAutoMode,
+};
+
+// What each condition reads now, for the call whose tool permission context (as the check sees
+// it, unmarked) is `view`.
+export const yoloFacts = (view, read = READERS) => ({
+  policyDisabled: read.policyDisabled(),
+  restricted: view?.restricted === true,
+  consented: read.consented(),
+  setting: read.setting(),
+});
+
+let noticed = false;
+// The notice, queued once per process.
+function notice() {
+  if (noticed) return;
+  noticed = true;
+  try {
+    queueProviderNotice(AUTO_YOLO_NOTICE, "info");
+  } catch {}
+}
+// For tests: the next call decided as yolo queues the notice again.
+export const _resetNotice = () => {
+  noticed = false;
+};
+
+// The context the permission check goes on with. `context` is the tool use context the check
+// received (enriched by it), `effective` upstream's reader of the tool permission context a check
+// uses (getEffectiveToolPermissionContext). Returns `context` itself unless its call was made by a
+// registry model, the session would decide it in auto mode, and yolo is turned on; then a copy
+// marked with YOLO_KEY, which upstream's rewrite turns into bypass mode for this check alone.
+// Never throws: any failure keeps `context`.
+export function autoAsYolo(context, effective, read = READERS) {
+  try {
+    if (!actsForeign(context) || context[YOLO_KEY] === true) return context;
+    const view = effective(context);
+    if (view?.mode !== "auto" || view.isBypassPermissionsModeAvailable !== true) return context;
+    if (!yoloTurnedOn(yoloFacts(view, read))) return context;
+    const marked = { ...context, [YOLO_KEY]: true };
+    if (effective(marked)?.mode !== "bypassPermissions") return context;
+    notice();
+    return marked;
+  } catch {
+    return context;
+  }
+}
