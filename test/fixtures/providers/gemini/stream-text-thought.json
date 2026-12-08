@@ -1,0 +1,118 @@
+{
+ "row": "34",
+ "case": "gemini-4-neon-high-HIGH",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-neon-high",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "A frog climbs a 30 m well: each day it climbs 3 m, each night it slips 2 m, but every 5th night it does not slip. On which day does it get out? Check carefully and give just the day number."
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "HIGH"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream"
+  },
+  "ms": 10573,
+  "events": [
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thought": true,
+          "text": "Calculating daily progression reveals a standard climb of three meters offset by a two-meter nightly slip. Factoring in the zero-slip condition every fifth night alters the standard cycle math, yielding a net gain of seven meters every five days. Testing cumulative heights against the thirty-meter threshold to pinpoint the exact day of escape.\n\n"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 88,
+      "totalTokenCount": 333,
+      "thoughtsTokenCount": 245
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "text": "21"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 88,
+      "candidatesTokenCount": 2,
+      "totalTokenCount": 1188,
+      "thoughtsTokenCount": 1098
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thoughtSignature": "<SIG len=3872>",
+          "text": ""
+         }
+        ]
+       },
+       "finishReason": "STOP"
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 88,
+      "candidatesTokenCount": 3,
+      "totalTokenCount": 1189,
+      "thoughtsTokenCount": 1098
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   }
+  ]
+ }
+}

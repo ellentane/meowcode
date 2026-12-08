@@ -1,0 +1,4 @@
+data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"thoughtSignature":"<SIG len=552>","functionCall": {"name": "read_file","args": {"Path": "/tmp/agyws/hello.txt"},"id": "call_11723725610079026660"}}]}}],"usageMetadata": {"promptTokenCount": 11437,"candidatesTokenCount": 78,"totalTokenCount": 11592,"thoughtsTokenCount": 77},"modelVersion": "gemini-4-hydrogen","responseId":"<RESPONSE_ID>"},"traceId":"<TRACE_ID>","metadata": {}}
+
+data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"text": ""}]},"finishReason": "STOP"}],"usageMetadata": {"promptTokenCount": 11437,"candidatesTokenCount": 81,"totalTokenCount": 11595,"thoughtsTokenCount": 77},"modelVersion": "gemini-4-hydrogen","responseId":"<RESPONSE_ID>"},"traceId":"<TRACE_ID>","metadata": {}}
+

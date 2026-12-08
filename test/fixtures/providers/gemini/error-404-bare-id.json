@@ -1,0 +1,44 @@
+{
+ "row": "8",
+ "case": "bare-hydrogen-LOW",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "What is 7^23 mod 13? Think it through, then reply with just the number."
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 404,
+  "headers": {
+   "content-type": "text/event-stream",
+   "x-cloudaicompanion-trace-id": "<TRACE_ID>"
+  },
+  "ms": 188,
+  "body": {
+   "error": {
+    "code": 404,
+    "message": "Requested entity was not found.",
+    "status": "NOT_FOUND"
+   }
+  }
+ }
+}

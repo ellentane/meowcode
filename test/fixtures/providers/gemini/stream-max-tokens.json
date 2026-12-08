@@ -1,0 +1,92 @@
+{
+ "row": "29",
+ "case": "MAX_TOKENS-maxOutputTokens-40",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "Write a 300-word story about a lighthouse."
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    },
+    "maxOutputTokens": 40
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream"
+  },
+  "ms": 2644,
+  "events": [
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thought": true,
+          "text": "Initial impulse leans toward a purely architectural overview of lighthouse design. However, structural mechanics alone miss the historical evolution from ancient wood-fired beacons to automated solar lenses. Focus instead on the intersection of maritime engineering and human isolation that defined early operations.\n\n"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 47,
+      "totalTokenCount": 87,
+      "thoughtsTokenCount": 40
+     },
+     "modelVersion": "gemini-4-hydrogen",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "text": ""
+         }
+        ]
+       },
+       "finishReason": "MAX_TOKENS",
+       "continuationToken": "AVjVB3vcO2Nd2ItwM8Kixob45e6M5RWtfnIvz8xeVbh2EJCNUGU7lL9KxDsWkiuOsA+RS7xAxnVk82+TzldqXqaXA+4Pyxyd7W4wOKYJJcNCBOosHOWCIb2hjS0+lpc9vCQxz+Bw3kJNJlHlpK60+QSBG8MTsrkCQ9wCCud1BKkM8djgH5l3z7isZX+yAsIyEM0oUGvMsg4QebXWWrbNu/xUYTuyutiH5qcRLg29rZ+32Tunhn/k76UYecPL9m0XbXRwCrjyK3c0vvRBSUuQvB0U6wK/g5f8V90FGXGHLWl0CAdVLiLQQzdLJPd+VrzgAGFSK2AoQzKR705sPQGv9WuwfVgc6xA5VLuwQMfQunCw5qZE+htg2FPio+yZQUcySMEHoJbWX/QjPvWUBDRK8zgJmW24ceVyTtGprSpZYuPshlSgtgW11ewWuHYD9yHKGYQCbMJJZED9MYkcEzTbk4PxOKmP5mCg1B0fBFvfAwukkipC4qSd8gZISqfLumfBryesKfJ37u6IJxfFWbnrYao="
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 47,
+      "totalTokenCount": 87,
+      "thoughtsTokenCount": 40
+     },
+     "modelVersion": "gemini-4-hydrogen",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   }
+  ]
+ }
+}

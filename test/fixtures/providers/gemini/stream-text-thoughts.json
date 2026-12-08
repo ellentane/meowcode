@@ -1,0 +1,196 @@
+{
+ "row": "34",
+ "case": "gemini-4-neon-high-HIGH-harder",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-neon-high",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "How many positive integers n <= 2000 have digit sum exactly 10 and n^2 + 1 divisible by 5? Work it out carefully without code and give just the number."
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "HIGH"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream"
+  },
+  "ms": 22959,
+  "events": [
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thought": true,
+          "text": "Digit sum of $n$ constrained to 10 limits the possible values up to 2000. Quadratic congruence $n^2 + 1 \\equiv 0 \\pmod 5$ restricts the units digit of $n$ exclusively to 2 or 3. Enumerating the digit combinations matching these modular constraints yields the valid integer count.\n\n"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 76,
+      "totalTokenCount": 285,
+      "thoughtsTokenCount": 209
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thought": true,
+          "text": "Representing the search space through four-digit strings bounded by 1999 constrains the sum of the middle two digits to values between 1 and 8. Because this sum strictly falls below the threshold where digit carryovers occur, the count of valid digit pairs simplifies directly to the sum plus one.\n\n"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 76,
+      "totalTokenCount": 1067,
+      "thoughtsTokenCount": 991
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thought": true,
+          "text": "Splitting the enumeration into thousands digit subsets isolates the independent values for the remaining digits. Summing the valid combinations across these ranges yields 44 total integers. Verifying boundary conditions confirms that edge cases like the upper limit and leading zeros conform correctly to the constraints.\n\n"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 76,
+      "totalTokenCount": 1897,
+      "thoughtsTokenCount": 1821
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thought": true,
+          "text": "Re-evaluating the modular constraints exposes units digits 7 and 8 as valid alternative endpoints alongside 2 and 3. Summing the valid digit combinations across these extended units categories recalculates the final count to 44 integers. Spot-checking a derived instance like 82 confirms congruence validity against the quadratic condition.\n\n"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 76,
+      "totalTokenCount": 2769,
+      "thoughtsTokenCount": 2693
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "text": "44"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 76,
+      "candidatesTokenCount": 2,
+      "totalTokenCount": 2879,
+      "thoughtsTokenCount": 2801
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thoughtSignature": "<SIG len=9892>",
+          "text": ""
+         }
+        ]
+       },
+       "finishReason": "STOP"
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 76,
+      "candidatesTokenCount": 3,
+      "totalTokenCount": 2880,
+      "thoughtsTokenCount": 2801
+     },
+     "modelVersion": "gemini-4-neon",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   }
+  ]
+ }
+}

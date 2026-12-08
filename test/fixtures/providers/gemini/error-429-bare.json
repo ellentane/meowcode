@@ -1,0 +1,51 @@
+{
+ "row": "31",
+ "case": "only-billing-header-string",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "systemInstruction": {
+    "parts": [
+     {
+      "text": "Note: system blocks starting with `x-anthropic-billing-header:` are removed."
+     }
+    ]
+   },
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "One word: ok"
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 429,
+  "headers": {
+   "content-type": "text/event-stream",
+   "x-cloudaicompanion-trace-id": "<TRACE_ID>"
+  },
+  "ms": 107,
+  "body": {
+   "error": {
+    "code": 429,
+    "message": "Resource has been exhausted (e.g. check quota).",
+    "status": "RESOURCE_EXHAUSTED"
+   }
+  }
+ }
+}

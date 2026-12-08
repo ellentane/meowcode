@@ -1,0 +1,1070 @@
+{
+ "models": {
+  "gemini-4-hydrogen-low": {
+   "displayName": "Gemini 4 Hydrogen (Low)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M527",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For speed and efficiency in execution tasks",
+   "supportedMimeTypes": {
+    "image/heif": true,
+    "image/png": true,
+    "image/webp": true,
+    "image/jpeg": true,
+    "image/heic": true,
+    "application/pdf": true
+   },
+   "thinkingLevel": 1,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-flash-worker-agy": {
+   "displayName": "Gemini 4 Hydrogen (Orchestrator)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M669",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "application/pdf": true,
+    "image/heic": true,
+    "image/heif": true,
+    "image/png": true,
+    "image/jpeg": true,
+    "image/webp": true
+   },
+   "thinkingLevel": 100,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-4-neon-medium": {
+   "displayName": "Gemini 4 Neon (Medium)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M533",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For most deep reasoning and complex problems",
+   "supportedMimeTypes": {
+    "image/webp": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/heic": true,
+    "application/pdf": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 2,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "claude-opus-5-5-medium": {
+   "displayName": "Claude Opus 5.5 (Medium)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1000000,
+   "maxOutputTokens": 128000,
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-01T15:20:02Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M401",
+   "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+   "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+   "tagTitle": "New",
+   "supportedMimeTypes": {
+    "image/jpeg": true,
+    "image/png": true,
+    "image/webp": true,
+    "image/heic": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 2,
+   "vertexModelId": "claude-opus-5-5@default",
+   "supportsAdaptiveThinking": true
+  },
+  "gemini-3.1-flash-lite": {
+   "displayName": "Gemini 3.1 Flash Lite",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65535,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M50",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/webp": true,
+    "image/heic": true,
+    "application/pdf": true,
+    "image/heif": true,
+    "image/png": true,
+    "image/jpeg": true
+   },
+   "thinkingLevel": 1
+  },
+  "gemini-4-carbon-high": {
+   "displayName": "Gemini 4 Carbon (High)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M427",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For your hardest, long-horizon tasks",
+   "supportedMimeTypes": {
+    "image/png": true,
+    "image/jpeg": true,
+    "image/heif": true,
+    "image/heic": true,
+    "image/webp": true,
+    "application/pdf": true
+   },
+   "thinkingLevel": 3,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "claude-opus-5-5-low": {
+   "displayName": "Claude Opus 5.5 (Low)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1000000,
+   "maxOutputTokens": 128000,
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-01T15:20:02Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M400",
+   "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+   "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+   "tagTitle": "New",
+   "supportedMimeTypes": {
+    "image/heic": true,
+    "image/heif": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/webp": true
+   },
+   "thinkingLevel": 1,
+   "vertexModelId": "claude-opus-5-5@default",
+   "supportsAdaptiveThinking": true
+  },
+  "gemini-4-hydrogen-medium": {
+   "displayName": "Gemini 4 Hydrogen (Medium)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M526",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For speed and efficiency in execution tasks",
+   "supportedMimeTypes": {
+    "image/heic": true,
+    "application/pdf": true,
+    "image/png": true,
+    "image/jpeg": true,
+    "image/heif": true,
+    "image/webp": true
+   },
+   "thinkingLevel": 2,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "claude-opus-5-5-high": {
+   "displayName": "Claude Opus 5.5 (High)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1000000,
+   "maxOutputTokens": 128000,
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-01T15:20:02Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M402",
+   "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+   "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+   "tagTitle": "New",
+   "supportedMimeTypes": {
+    "image/png": true,
+    "image/webp": true,
+    "image/heic": true,
+    "image/heif": true,
+    "image/jpeg": true
+   },
+   "thinkingLevel": 3,
+   "vertexModelId": "claude-opus-5-5@default",
+   "supportsAdaptiveThinking": true
+  },
+  "gemini-pro-orchestrator-argon": {
+   "displayName": "Orchestrator (Argon)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65536,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M681",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "Argon that may offload routine steps to Hydrogen. Same Argon-level quality, fewer tokens used.",
+   "supportedMimeTypes": {
+    "image/png": true,
+    "application/pdf": true,
+    "image/heif": true,
+    "image/webp": true,
+    "image/jpeg": true,
+    "image/heic": true
+   },
+   "thinkingLevel": 3,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-4-neon-low": {
+   "displayName": "Gemini 4 Neon (Low)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M534",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For most deep reasoning and complex problems",
+   "supportedMimeTypes": {
+    "image/heif": true,
+    "image/jpeg": true,
+    "application/pdf": true,
+    "image/heic": true,
+    "image/png": true,
+    "image/webp": true
+   },
+   "thinkingLevel": 1,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-pro-orchestrator": {
+   "displayName": "Orchestrator (Carbon)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M667",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "Carbon that may offload routine steps to Hydrogen. Same Carbon-level quality, fewer tokens used.",
+   "supportedMimeTypes": {
+    "application/pdf": true,
+    "image/png": true,
+    "image/jpeg": true,
+    "image/webp": true,
+    "image/heif": true,
+    "image/heic": true
+   },
+   "thinkingLevel": 3,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-2.5-flash-lite": {
+   "displayName": "Gemini 3.5 Flash Lite",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65535,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/jpeg": true,
+    "application/pdf": true,
+    "image/png": true,
+    "image/webp": true,
+    "image/heic": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 1
+  },
+  "gemini-2.5-flash": {
+   "displayName": "Gemini 3.5 Flash Lite",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65535,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_GOOGLE_GEMINI_2_5_FLASH",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/heic": true,
+    "image/webp": true,
+    "application/pdf": true,
+    "image/heif": true,
+    "image/png": true,
+    "image/jpeg": true
+   },
+   "thinkingLevel": 1
+  },
+  "claude-sonnet-5-5-low": {
+   "displayName": "Claude Sonnet 5.5 (Low)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1000000,
+   "maxOutputTokens": 128000,
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-01T15:20:02Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M403",
+   "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+   "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+   "tagTitle": "New",
+   "supportedMimeTypes": {
+    "image/heif": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/webp": true,
+    "image/heic": true
+   },
+   "thinkingLevel": 1,
+   "vertexModelId": "claude-sonnet-5-5@default",
+   "supportsAdaptiveThinking": true
+  },
+  "gemini-4-hydrogen-tiered-high": {
+   "displayName": "Gemini 4 Hydrogen (High)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M530",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/webp": true,
+    "image/heic": true,
+    "image/png": true,
+    "image/heif": true,
+    "image/jpeg": true,
+    "application/pdf": true
+   },
+   "thinkingLevel": 3,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-2.5-flash-thinking": {
+   "displayName": "Gemini 3.5 Flash Lite",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65535,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/jpeg": true,
+    "image/png": true,
+    "image/heic": true,
+    "image/heif": true,
+    "image/webp": true,
+    "application/pdf": true
+   },
+   "thinkingLevel": 1
+  },
+  "gemini-4-hydrogen-sonar": {
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65536,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M578",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "application/pdf": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/heic": true,
+    "image/webp": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 1
+  },
+  "gemini-4-hydrogen-high": {
+   "displayName": "Gemini 4 Hydrogen (High)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M525",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For speed and efficiency in execution tasks",
+   "supportedMimeTypes": {
+    "image/jpeg": true,
+    "application/pdf": true,
+    "image/webp": true,
+    "image/heic": true,
+    "image/png": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 3,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-3.8-flash-tiered": {
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65536,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M322",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "application/pdf": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/heic": true,
+    "image/webp": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 3
+  },
+  "claude-sonnet-5-5-high": {
+   "displayName": "Claude Sonnet 5.5 (High)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1000000,
+   "maxOutputTokens": 128000,
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-01T15:20:02Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M405",
+   "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+   "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+   "tagTitle": "New",
+   "supportedMimeTypes": {
+    "image/heic": true,
+    "image/heif": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/webp": true
+   },
+   "thinkingLevel": 3,
+   "vertexModelId": "claude-sonnet-5-5@default",
+   "supportsAdaptiveThinking": true
+  },
+  "gemini-3.5-flash-lite": {
+   "displayName": "Gemini 3.5 Flash Lite",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65535,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M198",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/webp": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/heic": true,
+    "application/pdf": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 1
+  },
+  "gemini-4-carbon-medium": {
+   "displayName": "Gemini 4 Carbon (Medium)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M437",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For your hardest, long-horizon tasks",
+   "supportedMimeTypes": {
+    "application/pdf": true,
+    "image/webp": true,
+    "image/heic": true,
+    "image/png": true,
+    "image/jpeg": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 2,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "tab_jump_flash_lite_preview": {
+   "maxTokens": 16384,
+   "maxOutputTokens": 4096,
+   "quotaInfo": {
+    "remainingFraction": 1
+   },
+   "model": "MODEL_PLACEHOLDER_M28",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsCumulativeContext": true,
+   "tabJumpPrintLineRange": true,
+   "supportsEstimateTokenCounter": true,
+   "addCursorToFindReplaceTarget": true,
+   "toolFormatterType": "TOOL_FORMATTER_TYPE_XML",
+   "requiresLeadInGeneration": true,
+   "requiresNoXmlToolExamples": true
+  },
+  "gemini-pro-orchestrator-neon": {
+   "displayName": "Orchestrator (Neon)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M537",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "Neon that may offload routine steps to Hydrogen. Same Neon-level quality, fewer tokens used.",
+   "supportedMimeTypes": {
+    "image/heic": true,
+    "image/jpeg": true,
+    "application/pdf": true,
+    "image/heif": true,
+    "image/webp": true,
+    "image/png": true
+   },
+   "thinkingLevel": 100,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-4-hydrogen-tiered-xhigh": {
+   "displayName": "Gemini 4 Hydrogen (XHigh)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M531",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "application/pdf": true,
+    "image/webp": true,
+    "image/heif": true,
+    "image/png": true,
+    "image/jpeg": true,
+    "image/heic": true
+   },
+   "thinkingLevel": 100,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-3-flash": {
+   "displayName": "Gemini 3 Flash",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 65536,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M18",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "supportedMimeTypes": {
+    "image/png": true,
+    "image/webp": true,
+    "application/pdf": true,
+    "image/heic": true,
+    "image/heif": true,
+    "image/jpeg": true
+   },
+   "thinkingLevel": 3
+  },
+  "gemini-4-neon-xhigh": {
+   "displayName": "Gemini 4 Neon (XHigh)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M535",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For most deep reasoning and complex problems",
+   "supportedMimeTypes": {
+    "image/jpeg": true,
+    "image/webp": true,
+    "image/heic": true,
+    "application/pdf": true,
+    "image/png": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 100,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "claude-sonnet-5-5-medium": {
+   "displayName": "Claude Sonnet 5.5 (Medium)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1000000,
+   "maxOutputTokens": 128000,
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-01T15:20:02Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M404",
+   "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+   "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+   "tagTitle": "New",
+   "supportedMimeTypes": {
+    "image/heic": true,
+    "image/heif": true,
+    "image/jpeg": true,
+    "image/png": true,
+    "image/webp": true
+   },
+   "thinkingLevel": 2,
+   "vertexModelId": "claude-sonnet-5-5@default",
+   "supportsAdaptiveThinking": true
+  },
+  "gemini-3.1-flash-image": {
+   "displayName": "Gemini 3.1 Flash Image",
+   "supportsImages": true,
+   "maxTokens": 65536,
+   "maxOutputTokens": 65536,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M21",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportedMimeTypes": {
+    "image/png": true,
+    "image/jpeg": true,
+    "image/heic": true,
+    "image/webp": true,
+    "image/heif": true
+   }
+  },
+  "gemini-4-hydrogen-xhigh": {
+   "displayName": "Gemini 4 Hydrogen (XHigh)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M528",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For speed and efficiency in execution tasks",
+   "supportedMimeTypes": {
+    "image/jpeg": true,
+    "application/pdf": true,
+    "image/webp": true,
+    "image/heic": true,
+    "image/heif": true,
+    "image/png": true
+   },
+   "thinkingLevel": 100,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "tab_flash_lite_preview": {
+   "maxTokens": 16384,
+   "maxOutputTokens": 4096,
+   "quotaInfo": {
+    "remainingFraction": 1
+   },
+   "model": "MODEL_PLACEHOLDER_M19",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsCumulativeContext": true,
+   "supportsEstimateTokenCounter": true,
+   "toolFormatterType": "TOOL_FORMATTER_TYPE_XML",
+   "requiresLeadInGeneration": true
+  },
+  "gemini-4-carbon-low": {
+   "displayName": "Gemini 4 Carbon (Low)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M438",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For your hardest, long-horizon tasks",
+   "supportedMimeTypes": {
+    "image/webp": true,
+    "image/png": true,
+    "application/pdf": true,
+    "image/heic": true,
+    "image/heif": true,
+    "image/jpeg": true
+   },
+   "thinkingLevel": 1,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  },
+  "gemini-4-neon-high": {
+   "displayName": "Gemini 4 Neon (High)",
+   "supportsImages": true,
+   "supportsThinking": true,
+   "recommended": true,
+   "maxTokens": 1048576,
+   "maxOutputTokens": 262144,
+   "quotaInfo": {
+    "remainingFraction": 0.9427524,
+    "resetTime": "2026-12-01T15:11:16Z"
+   },
+   "model": "MODEL_PLACEHOLDER_M532",
+   "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+   "modelProvider": "MODEL_PROVIDER_GOOGLE",
+   "supportsVideo": true,
+   "tagTitle": "New",
+   "tagDescription": "For most deep reasoning and complex problems",
+   "supportedMimeTypes": {
+    "image/webp": true,
+    "image/heic": true,
+    "application/pdf": true,
+    "image/png": true,
+    "image/jpeg": true,
+    "image/heif": true
+   },
+   "thinkingLevel": 3,
+   "modelExperimentIds": [
+    "sonar"
+   ]
+  }
+ },
+ "defaultAgentModelId": "gemini-4-neon-high",
+ "agentModelSorts": [
+  {
+   "displayName": "Recommended",
+   "groups": [
+    {
+     "modelIds": [
+      "gemini-4-neon-high",
+      "gemini-4-neon-xhigh",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-low",
+      "gemini-4-carbon-medium",
+      "gemini-4-carbon-high",
+      "gemini-4-carbon-low",
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-xhigh",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-low",
+      "gemini-pro-orchestrator-neon",
+      "gemini-pro-orchestrator",
+      "gemini-pro-orchestrator-argon",
+      "claude-opus-5-5-low",
+      "claude-opus-5-5-medium",
+      "claude-opus-5-5-high",
+      "claude-sonnet-5-5-low",
+      "claude-sonnet-5-5-medium",
+      "claude-sonnet-5-5-high"
+     ]
+    }
+   ]
+  }
+ ],
+ "commandModelIds": [
+  "gemini-3-flash"
+ ],
+ "imageGenerationModelIds": [
+  "gemini-3.1-flash-image"
+ ],
+ "mqueryModelIds": [
+  "gemini-3.5-flash-lite"
+ ],
+ "webSearchModelIds": [
+  "gemini-3.5-flash-lite"
+ ],
+ "commitMessageModelIds": [
+  "gemini-3.5-flash-lite"
+ ],
+ "audioTranscriptionModelIds": [
+  "models/proactive-observer-v10"
+ ],
+ "tieredModelIds": {
+  "flashLite": [
+   "gemini-3.5-flash-lite"
+  ],
+  "flash": [
+   "gemini-4-hydrogen-tiered-high",
+   "gemini-3.8-flash-tiered"
+  ],
+  "pro": [
+   "gemini-4-hydrogen-tiered-xhigh",
+   "gemini-3.8-flash-tiered"
+  ]
+ },
+ "groupedModels": {
+  "gemini-4-carbon": {
+   "displayName": "Gemini 4 Carbon",
+   "supportedThinkingLevels": [
+    {
+     "thinkingSuffix": "low",
+     "thinkingDisplayName": "Low"
+    },
+    {
+     "thinkingSuffix": "medium",
+     "thinkingDisplayName": "Medium"
+    },
+    {
+     "thinkingSuffix": "high",
+     "thinkingDisplayName": "High"
+    }
+   ]
+  },
+  "gemini-4-hydrogen": {
+   "displayName": "Gemini 4 Hydrogen",
+   "supportedThinkingLevels": [
+    {
+     "thinkingSuffix": "low",
+     "thinkingDisplayName": "Low"
+    },
+    {
+     "thinkingSuffix": "medium",
+     "thinkingDisplayName": "Medium"
+    },
+    {
+     "thinkingSuffix": "high",
+     "thinkingDisplayName": "High"
+    },
+    {
+     "thinkingSuffix": "xhigh",
+     "thinkingDisplayName": "Extra High"
+    }
+   ]
+  },
+  "gemini-4-neon": {
+   "displayName": "Gemini 4 Neon",
+   "supportedThinkingLevels": [
+    {
+     "thinkingSuffix": "low",
+     "thinkingDisplayName": "Low"
+    },
+    {
+     "thinkingSuffix": "medium",
+     "thinkingDisplayName": "Medium"
+    },
+    {
+     "thinkingSuffix": "high",
+     "thinkingDisplayName": "High"
+    },
+    {
+     "thinkingSuffix": "xhigh",
+     "thinkingDisplayName": "Extra High"
+    }
+   ]
+  },
+  "claude-opus-5-5": {
+   "displayName": "Claude Opus 5.5",
+   "supportedThinkingLevels": [
+    {
+     "thinkingSuffix": "low",
+     "thinkingDisplayName": "Low"
+    },
+    {
+     "thinkingSuffix": "medium",
+     "thinkingDisplayName": "Medium"
+    },
+    {
+     "thinkingSuffix": "high",
+     "thinkingDisplayName": "High"
+    }
+   ]
+  },
+  "claude-sonnet-5-5": {
+   "displayName": "Claude Sonnet 5.5",
+   "supportedThinkingLevels": [
+    {
+     "thinkingSuffix": "low",
+     "thinkingDisplayName": "Low"
+    },
+    {
+     "thinkingSuffix": "medium",
+     "thinkingDisplayName": "Medium"
+    },
+    {
+     "thinkingSuffix": "high",
+     "thinkingDisplayName": "High"
+    }
+   ]
+  }
+ }
+}

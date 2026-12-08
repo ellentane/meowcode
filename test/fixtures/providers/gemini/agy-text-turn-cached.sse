@@ -1,0 +1,4 @@
+data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"text": "quick"}]}}],"usageMetadata": {"promptTokenCount": 11692,"candidatesTokenCount": 1,"totalTokenCount": 11711,"cachedContentTokenCount": 9388,"thoughtsTokenCount": 18},"modelVersion": "gemini-4-hydrogen","responseId":"<RESPONSE_ID>"},"traceId":"<TRACE_ID>","metadata": {}}
+
+data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"thoughtSignature":"<SIG len=360>","text": ""}]},"finishReason": "STOP"}],"usageMetadata": {"promptTokenCount": 11692,"candidatesTokenCount": 2,"totalTokenCount": 11712,"cachedContentTokenCount": 9388,"thoughtsTokenCount": 18},"modelVersion": "gemini-4-hydrogen","responseId":"<RESPONSE_ID>"},"traceId":"<TRACE_ID>","metadata": {}}
+

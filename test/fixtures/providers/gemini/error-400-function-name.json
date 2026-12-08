@@ -1,0 +1,62 @@
+{
+ "row": "10",
+ "case": "name-with-space-and-bang",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "Call the tool with a=1."
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "functionDeclarations": [
+      {
+       "name": "bad name!",
+       "description": "x",
+       "parametersJsonSchema": {
+        "type": "object",
+        "properties": {
+         "a": {
+          "type": "integer"
+         }
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "text/event-stream",
+   "x-cloudaicompanion-trace-id": "<TRACE_ID>"
+  },
+  "ms": 131,
+  "body": {
+   "error": {
+    "code": 400,
+    "message": "* GenerateContentRequest.tools[0].function_declarations[0].name: Invalid function name. Must start with a letter or an underscore. Must be alphameric (a-z, A-Z, 0-9), underscores (_), dots (.), colons (:), or dashes (-), with a maximum length of 128.\n",
+    "status": "INVALID_ARGUMENT"
+   }
+  }
+ }
+}

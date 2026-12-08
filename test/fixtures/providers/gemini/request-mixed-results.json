@@ -1,0 +1,230 @@
+{
+ "row": "25",
+ "case": "mixed-functionResponse-and-text-with-error",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "Get the weather for Paris and for Tokyo with two parallel get_weather calls, then summarise both in one sentence."
+      }
+     ]
+    },
+    {
+     "role": "model",
+     "parts": [
+      {
+       "thoughtSignature": "<SIG len=13>",
+       "functionCall": {
+        "name": "get_weather",
+        "args": {
+         "city": "Paris"
+        },
+        "id": "call_910530993227797409"
+       }
+      },
+      {
+       "functionCall": {
+        "name": "get_weather",
+        "args": {
+         "city": "Tokyo"
+        },
+        "id": "call_910530993227798700"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "parts": [
+      {
+       "functionResponse": {
+        "id": "call_910530993227797409",
+        "name": "get_weather",
+        "response": {
+         "output": "Paris: 18 C, light rain"
+        }
+       }
+      },
+      {
+       "functionResponse": {
+        "id": "call_910530993227798700",
+        "name": "get_weather",
+        "response": {
+         "error": "weather service timeout"
+        }
+       }
+      },
+      {
+       "text": "<system-reminder>The user's local time is 11:30.</system-reminder>"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "functionDeclarations": [
+      {
+       "name": "get_weather",
+       "description": "Get the current weather for a city.",
+       "parametersJsonSchema": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      },
+      {
+       "name": "read_file",
+       "description": "Read a file.",
+       "parametersJsonSchema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream"
+  },
+  "ms": 1636,
+  "events": [
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "text": "Paris currently"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 325,
+      "candidatesTokenCount": 2,
+      "totalTokenCount": 372,
+      "thoughtsTokenCount": 45
+     },
+     "modelVersion": "gemini-4-hydrogen",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "text": " has light rain at 18°C, while the weather for Tokyo could not be retrieved due to a service timeout"
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 325,
+      "candidatesTokenCount": 26,
+      "totalTokenCount": 396,
+      "thoughtsTokenCount": 45
+     },
+     "modelVersion": "gemini-4-hydrogen",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "text": "."
+         }
+        ]
+       }
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 325,
+      "candidatesTokenCount": 27,
+      "totalTokenCount": 397,
+      "thoughtsTokenCount": 45
+     },
+     "modelVersion": "gemini-4-hydrogen",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   },
+   {
+    "response": {
+     "candidates": [
+      {
+       "content": {
+        "role": "model",
+        "parts": [
+         {
+          "thoughtSignature": "<SIG len=564>",
+          "text": ""
+         }
+        ]
+       },
+       "finishReason": "STOP"
+      }
+     ],
+     "usageMetadata": {
+      "promptTokenCount": 325,
+      "candidatesTokenCount": 28,
+      "totalTokenCount": 398,
+      "thoughtsTokenCount": 45
+     },
+     "modelVersion": "gemini-4-hydrogen",
+     "responseId": "<RESPONSE_ID>"
+    },
+    "traceId": "<TRACE_ID>",
+    "metadata": {}
+   }
+  ]
+ }
+}

@@ -1,0 +1,126 @@
+{
+ "row": "11",
+ "case": "no-signature",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "Get the weather for Paris and for Tokyo with two parallel get_weather calls, then summarise both in one sentence."
+      }
+     ]
+    },
+    {
+     "role": "model",
+     "parts": [
+      {
+       "functionCall": {
+        "name": "get_weather",
+        "args": {
+         "city": "Paris"
+        },
+        "id": "call_910530993227797409"
+       }
+      },
+      {
+       "functionCall": {
+        "name": "get_weather",
+        "args": {
+         "city": "Tokyo"
+        },
+        "id": "call_910530993227798700"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "parts": [
+      {
+       "functionResponse": {
+        "id": "call_910530993227797409",
+        "name": "get_weather",
+        "response": {
+         "output": "Paris: 18 C, light rain"
+        }
+       }
+      },
+      {
+       "functionResponse": {
+        "id": "call_910530993227798700",
+        "name": "get_weather",
+        "response": {
+         "error": "weather service timeout"
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "functionDeclarations": [
+      {
+       "name": "get_weather",
+       "description": "Get the current weather for a city.",
+       "parametersJsonSchema": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      },
+      {
+       "name": "read_file",
+       "description": "Read a file.",
+       "parametersJsonSchema": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "text/event-stream",
+   "x-cloudaicompanion-trace-id": "<TRACE_ID>"
+  },
+  "ms": 352,
+  "body": {
+   "error": {
+    "code": 400,
+    "message": "Function call is missing a thought_signature in functionCall parts. This is required for tools to work correctly, and missing thought_signature may lead to degraded model performance. Additional data, function call `default_api:get_weather` , position 2. Please refer to https://aistudio.google.com/docs/thought-signatures for more details.",
+    "status": "INVALID_ARGUMENT"
+   }
+  }
+ }
+}

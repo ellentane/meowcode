@@ -1,0 +1,99 @@
+{
+ "row": "10",
+ "case": "keywords-const-ref-defs-schema-id-default-examples-64char-name",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "Call mcp__probe_server_with_a_long_name__tool_name_exactly_64_chars_x with kind fixed and mode b."
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "functionDeclarations": [
+      {
+       "name": "mcp__probe_server_with_a_long_name__tool_name_exactly_64_chars_x",
+       "description": "Probe tool.",
+       "parametersJsonSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "urn:probe",
+        "type": "object",
+        "additionalProperties": false,
+        "$defs": {
+         "mode": {
+          "type": "string",
+          "enum": [
+           "a",
+           "b"
+          ],
+          "default": "a",
+          "examples": [
+           "a"
+          ]
+         }
+        },
+        "properties": {
+         "mode": {
+          "$ref": "#/$defs/mode"
+         },
+         "kind": {
+          "const": "fixed"
+         },
+         "n": {
+          "anyOf": [
+           {
+            "type": "integer"
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "default": null
+         },
+         "when": {
+          "type": "string",
+          "format": "date-time"
+         }
+        },
+        "required": [
+         "kind"
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "text/event-stream",
+   "x-cloudaicompanion-trace-id": "<TRACE_ID>"
+  },
+  "ms": 178,
+  "body": {
+   "error": {
+    "code": 400,
+    "message": "reference to undefined schema at properties.mode",
+    "status": "INVALID_ARGUMENT"
+   }
+  }
+ }
+}

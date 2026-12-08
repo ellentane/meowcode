@@ -1,0 +1,55 @@
+{
+ "row": "7b",
+ "case": "systemInstruction-as-string",
+ "request": {
+  "project": "<PROJECT>",
+  "model": "gemini-4-hydrogen-low",
+  "request": {
+   "contents": [
+    {
+     "role": "user",
+     "parts": [
+      {
+       "text": "Reply with the single word: pong"
+      }
+     ]
+    }
+   ],
+   "systemInstruction": "Be terse.",
+   "generationConfig": {
+    "thinkingConfig": {
+     "includeThoughts": true,
+     "thinkingLevel": "LOW"
+    }
+   }
+  },
+  "userAgent": "antigravity",
+  "requestType": "agent",
+  "requestId": "<REQUEST_ID shape=<REQUEST_ID shape=agent/{uuid}>>"
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "text/event-stream"
+  },
+  "ms": 62,
+  "body": {
+   "error": {
+    "code": 400,
+    "message": "Invalid value at 'request.system_instruction' (type.googleapis.com/google.cloud.aiplatform.master.Content), \"Be terse.\"",
+    "status": "INVALID_ARGUMENT",
+    "details": [
+     {
+      "@type": "type.googleapis.com/google.rpc.BadRequest",
+      "fieldViolations": [
+       {
+        "field": "request.system_instruction",
+        "description": "Invalid value at 'request.system_instruction' (type.googleapis.com/google.cloud.aiplatform.master.Content), \"Be terse.\""
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}
