@@ -80,6 +80,16 @@ export function googleListedRows(body) {
   return rows.map((row) => [rank(row), row]).sort(([ra, a], [rb, b]) => (ra !== rb ? (ra < rb ? -1 : 1) : byKey(a, b))).map(([, row]) => row);
 }
 
+// The group keys a list body has that googleListedRows leaves out for their spelling (not lower
+// case, or padded), in the body's order: a row Google may mean to offer, so a refresh logs them.
+export function refusedGroupKeys(body) {
+  if (!isObject(body) || !isObject(body.groupedModels)) return [];
+  return Object.keys(body.groupedModels).filter((id) => !isCanonicalId(id));
+}
+
+const REFUSED_SHOWN = 10;
+const KEY_SHOWN = 80;
+
 // ---- the cache -----------------------------------------------------------------------------------
 
 export const googleListFile = () => path.join(providersDir(), "models-google.json");
@@ -167,12 +177,20 @@ export function googleListAgeMs(now) {
 // Fetches the list and writes the cache; true when it wrote one. A list younger than
 // LIST_MAX_AGE_MS is kept unless `force`. A fetch that parses to no rows never replaces a cache
 // that has rows. A failed call rejects (CodeAssistError) and leaves the cache as it was. The
-// caller reloads the registry (reloadForeignList) after a write.
-export async function refreshGoogleList({ token, project, transport, now, force = false }) {
+// caller reloads the registry (reloadForeignList) after a write. `log` gets one line naming the
+// group keys left out for their spelling, when there are any (never the token).
+export async function refreshGoogleList({ token, project, transport, now, force = false, log }) {
   const age = googleListAgeMs(now);
   // a cache stamped in the future (a clock set back) counts as stale, or it would block refreshes
   if (!force && age !== null && age >= 0 && age < LIST_MAX_AGE_MS) return false;
-  const rows = googleListedRows(await fetchAvailableModels(token, project, transport ? { transport } : {}));
+  const body = await fetchAvailableModels(token, project, transport ? { transport } : {});
+  const refused = refusedGroupKeys(body);
+  if (refused.length && typeof log === "function") {
+    const shown = refused.slice(0, REFUSED_SHOWN).map((key) => JSON.stringify(key.slice(0, KEY_SHOWN))).join(", ");
+    const more = refused.length > REFUSED_SHOWN ? `, and ${refused.length - REFUSED_SHOWN} more` : "";
+    try { log(`[meow-provider] google: the model list had ${refused.length} group key${refused.length === 1 ? "" : "s"} not in lower case, left out: ${shown}${more}`); } catch {}
+  }
+  const rows = googleListedRows(body);
   if (!rows.length && readGoogleList().length) return false;
   writeGoogleList(rows, now);
   return true;

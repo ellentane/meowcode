@@ -9,8 +9,8 @@ import {
 } from "../customize/added/src/meow-gemini-api.js";
 import { _resetGeminiAuth, removeLink, writeLink } from "../customize/added/src/meow-gemini-auth.js";
 import {
-  LIST_MAX_AGE_MS, SUFFIX_LEVELS, googleListAgeMs, googleListFile, googleListedRows, readGoogleCache, readGoogleList, refreshGoogleList, removeGoogleList,
-  writeGoogleList,
+  LIST_MAX_AGE_MS, SUFFIX_LEVELS, googleListAgeMs, googleListFile, googleListedRows, readGoogleCache, readGoogleList, refreshGoogleList, refusedGroupKeys,
+  removeGoogleList, writeGoogleList,
 } from "../customize/added/src/meow-gemini-models.js";
 import {
   FOREIGN_ALIASES, _resetRegistry, addForeignEntries, aliasTarget, buildRegistry, foreignProviderOf, isForeignAlias, listedEntries, ownedLedgerFile,
@@ -153,6 +153,23 @@ test("refreshGoogleList: no cache yet fetches; a failed fetch rejects and keeps 
   expect(body).toEqual({ project: "proj-1" }); expect(googleListAgeMs(NOW)).toBe(0);
   await expect(refreshGoogleList({ token: "t", project: "p", transport: async () => new Response("no", { status: 500 }), now: NOW, force: true })).rejects.toBeInstanceOf(CodeAssistError);
   expect(readGoogleList().length).toBe(3);
+});
+
+test("a refresh logs the group keys it refused for their case, counted, and never the token", async () => {   // ruling 121 m2
+  const { "gemini-4-carbon": carbon, ...rest } = LIST.groupedModels;
+  const mixed = { ...LIST, groupedModels: { ...rest, "Gemini-4-Carbon": carbon, " gemini-pad": carbon } };
+  expect(refusedGroupKeys(mixed)).toEqual(["Gemini-4-Carbon", " gemini-pad"]);
+  expect(refusedGroupKeys(LIST)).toEqual([]);
+  expect(refusedGroupKeys(null)).toEqual([]);
+  const lines = [];
+  expect(await refreshGoogleList({ token: "gg-secret-token", project: "p", transport: async () => new Response(JSON.stringify(mixed)), now: NOW, log: (l) => lines.push(l) })).toBe(true);
+  expect(lines).toEqual(['[meow-provider] google: the model list had 2 group keys not in lower case, left out: "Gemini-4-Carbon", " gemini-pad"']);
+  expect(readGoogleList().map((r) => r.id)).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
+  lines.length = 0;
+  expect(await refreshGoogleList({ token: "gg-secret-token", project: "p", transport: async () => new Response(JSON.stringify(LIST)), now: NOW, force: true, log: (l) => lines.push(l) })).toBe(true);
+  expect(lines).toEqual([]);
+  // without a log the refresh still works
+  expect(await refreshGoogleList({ token: "t", project: "p", transport: async () => new Response(JSON.stringify(mixed)), now: NOW, force: true })).toBe(true);
 });
 
 // ---- the Code Assist calls ------------------------------------------------------------------------
