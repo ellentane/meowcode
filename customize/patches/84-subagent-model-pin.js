@@ -52,6 +52,8 @@
 //             model as its frontmatter, the sidecar's model as its tool model); the resume never
 //             reaches the guard above (spawnResumedAgent runs only the spawn hooks), so before it
 //             goes on the teammate's model is resolved that way with upstream's resolveSubagentModel
+//             (an inherited model in the teammate's own permission mode, as upstream spawns it, else
+//             the leader's)
 //             and checked with resumeChange (a registry id against its recorded id too), refused
 //             like the teammate line.
 // A sidecar from before this patch has no record: its resume resolves the model as it always has.
@@ -222,8 +224,13 @@ async function teammateShape(tree) {
   const definition = def[1] ?? "agentDefinition";
   const requested = new RegExp(`^( *)let \\w+ = typeof ${escapeRe(meta)}\\.model === "string" \\? ${escapeRe(meta)}\\.model : undefined;\\n`, "m").exec(body);
   if (!requested || requested.index > start.index) throw new AnchorMissing(`${where}: \`let <requested> = typeof ${meta}.model === "string" ? ${meta}.model : undefined;\` before the teammate starts`);
+  // the teammate's own permission mode, as upstream spawns it (`permissionMode: <expr>,` in spawnInProcessTeammate's
+  // call, undefined when the leader's applies): its runner resolves an inherited model in that mode
+  const spawn = /^( *)let \{\n *spawnInProcessTeammate\n *\} = [^\n]*\n(?:[^\n]*\n)*?\1let \w+ = await spawnInProcessTeammate\(\{\n((?:\1 +[^\n]*\n)*?)\1\}, \w+\);\n/m.exec(body);
+  const mode = spawn && /^ +permissionMode: ([^\n]*),$/m.exec(spawn[2]);
+  if (!mode || !mode[1].includes(`${meta}.permissionMode`)) throw new AnchorMissing(`${where}: spawnInProcessTeammate is not spawned with \`permissionMode: <${meta}.permissionMode, as upstream reads it>\``);
   const root = `${tuc}.rootToolSurface`;
-  const guardLine = `${requested[1]}let meowCross = resumeChange(${meta}, resolveSubagentModel(${definition}?.model, ${root}.mainLoopModel, ${meta}.model, undefined, { inheritedModel: () => getPlanModeModel({ permissionMode: getEffectiveToolPermissionContext(${tuc}).mode, setting: ${root}.getPlanModeSetting?.(), mainLoopModel: ${root}.mainLoopModel }) })); if (meowCross !== null) { logFeatureFailure("swarm_in_process_resume", meowCross.kind === "model" ? "model_changed" : "provider_changed"); throw new TelemetrySafeError(meowCross.message, meowCross.kind === "model" ? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"); } ${mark("teammate-guard")}`;
+  const guardLine = `${requested[1]}let meowCross = resumeChange(${meta}, resolveSubagentModel(${definition}?.model, ${root}.mainLoopModel, ${meta}.model, undefined, { inheritedModel: () => getPlanModeModel({ permissionMode: (${mode[1]}) ?? getEffectiveToolPermissionContext(${tuc}).mode, setting: ${root}.getPlanModeSetting?.(), mainLoopModel: ${root}.mainLoopModel }) })); if (meowCross !== null) { logFeatureFailure("swarm_in_process_resume", meowCross.kind === "model" ? "model_changed" : "provider_changed"); throw new TelemetrySafeError(meowCross.message, meowCross.kind === "model" ? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"); } ${mark("teammate-guard")}`;
   const bodyAt = fn.start + params[0].length;
   return {
     key: "teammate", file,

@@ -222,20 +222,25 @@ return ${model};`;
     expect(head).toMatch(new RegExp(`\\nasync function resumeInProcessTeammate\\(\\{\\n(?: +\\w+,\\n)*? +${esc(meta)},\\n(?: +\\w+,?\\n)*\\}\\) \\{\\n$`));
     // the guard: right before the model the resume hands on, resolved as the teammate's runner will
     expect(after(text, guardLine).split("\n")[0]).toBe(`  let requestedModel = typeof ${meta}.model === "string" ? ${meta}.model : undefined;`);
-    const g = /^ *let meowCross = resumeChange\((\w+), resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, \1\.model, undefined, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: getEffectiveToolPermissionContext\(\3\)\.mode, setting: \3\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \3\.rootToolSurface\.mainLoopModel \}\) \}\)\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", meowCross\.kind === "model" \? "model_changed" : "provider_changed"\); throw new TelemetrySafeError\(meowCross\.message, meowCross\.kind === "model" \? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"\); \} /.exec(guardLine);
+    const g = /^ *let meowCross = resumeChange\((\w+), resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, \1\.model, undefined, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \((.+?)\) \?\? getEffectiveToolPermissionContext\(\3\)\.mode, setting: \3\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \3\.rootToolSurface\.mainLoopModel \}\) \}\)\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", meowCross\.kind === "model" \? "model_changed" : "provider_changed"\); throw new TelemetrySafeError\(meowCross\.message, meowCross\.kind === "model" \? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"\); \} /.exec(guardLine);
     expect(g?.[1]).toBe(meta);
-    const [, , def, tuc] = g;
+    const [, , def, tuc, ownMode] = g;
+    // the teammate's own permission mode is upstream's, as it spawns the teammate with it
+    expect(text.slice(text.indexOf(guardLine))).toMatch(new RegExp(`spawnInProcessTeammate\\(\\{\\n(?: +[^\\n]*\\n)*? +permissionMode: ${esc(ownMode)},\\n`));
+    expect(ownMode).toContain(`${meta}.permissionMode`);
     const start = text.slice(text.indexOf(guardLine), text.indexOf("[resumeInProcessTeammate] spawn failed") + 20000);
     expect(start).toMatch(new RegExp(`startInProcessTeammate\\(\\{\\n(?: +[^\\n]*\\n)*? +${def === "agentDefinition" ? "agentDefinition" : `agentDefinition: ${esc(def)}`},\\n +model: ${esc(meta)}\\.model,\\n`));
     class TelemetrySafeError extends Error { constructor(m, t) { super(m); this.telemetryMessage = t; } }
-    // `resolve(frontmatter, parent, tool)` stands for upstream's resolveSubagentModel
-    return (sidecarMeta, { leader = "claude-opus-5-5", definitionModel, resolve = (f, p, t) => t ?? f ?? p } = {}) => {
+    // `resolve(frontmatter, parent, tool, cb, options)` stands for upstream's resolveSubagentModel; the
+    // plan-mode model stands in as opus in plan mode, else the main loop model
+    const planMode = ({ permissionMode, mainLoopModel }) => (permissionMode === "plan" ? "claude-opus-5-5" : mainLoopModel);
+    return (sidecarMeta, { leader = "claude-opus-5-5", definitionModel, leaderMode = "default", resolve = (f, p, t) => t ?? f ?? p } = {}) => {
       const calls = [];
       const ctx = { rootToolSurface: { mainLoopModel: leader, getPlanModeSetting: () => undefined } };
-      const fn = new Function(meta, def, tuc, "resumedModel", "resumeChange", "resolveSubagentModel", "getPlanModeModel", "getEffectiveToolPermissionContext", "logFeatureFailure", "TelemetrySafeError",
+      const fn = new Function(meta, def, tuc, "resumedModel", "resumeChange", "resolveSubagentModel", "getPlanModeModel", "getEffectiveToolPermissionContext", "logFeatureFailure", "TelemetrySafeError", "VALID_PERMISSION_MODES",
         `${code(line)}\n${code(guardLine)}\nreturn ${meta};`);
       try {
-        return { meta: fn(sidecarMeta, { model: definitionModel }, ctx, guide.resumedModel, guide.resumeChange, resolve, ({ mainLoopModel }) => mainLoopModel, () => ({ mode: "default" }), (...a) => calls.push(a), TelemetrySafeError), calls };
+        return { meta: fn(sidecarMeta, { model: definitionModel }, ctx, guide.resumedModel, guide.resumeChange, resolve, planMode, () => ({ mode: leaderMode }), (...a) => calls.push(a), TelemetrySafeError, ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto"]), calls };
       } catch (e) {
         return { refused: e instanceof TelemetrySafeError ? [e.message, e.telemetryMessage] : e, calls };
       }
@@ -273,6 +278,20 @@ return ${model};`;
     expect(run({ ...ours, model: "sonnet" }, { leader: "gpt-6.2-sol" })).toEqual({ meta: { ...ours, model: "sonnet" }, calls: [] });
     // the resolver's answer is what is checked: a fallback to the GPT leader is refused
     expect(run({ ...ours, model: "opus" }, { leader: "gpt-6.2-sol", resolve: (f, p) => p })).toEqual(refused("claude-sonnet-5-5", "gpt-6.2-sol"));
+  });
+
+  test("a teammate's inherited model is resolved in its own permission mode, else its leader's (ruling 108)", () => {
+    const run = teammateRun();
+    // inheriting (the sidecar says inherit): upstream resolves the plan-mode model of the teammate's mode
+    const inherits = (f, p, t, cb, o) => (t === "inherit" ? o.inheritedModel() : t ?? f ?? p);
+    const ours = sidecar("claude-opus-5-5", { taskKind: "in_process_teammate", name: "helper", model: "inherit" });
+    // its own plan mode gives our plan-mode model, whatever the leader's mode: same provider
+    expect(run({ ...ours, permissionMode: "plan" }, { leader: "gpt-6.2-sol", resolve: inherits })).toEqual({ meta: { ...ours, permissionMode: "plan" }, calls: [] });
+    // no mode of its own: the leader's (here plan) decides; the leader's default mode gives the GPT leader: refused
+    expect(run(ours, { leader: "gpt-6.2-sol", leaderMode: "plan", resolve: inherits })).toEqual({ meta: ours, calls: [] });
+    expect(run(ours, { leader: "gpt-6.2-sol", resolve: inherits }).calls).toEqual([["swarm_in_process_resume", "provider_changed"]]);
+    // a mode upstream would not spawn it in (bypassPermissions) counts as none, as upstream reads it
+    expect(run({ ...ours, permissionMode: "bypassPermissions" }, { leader: "gpt-6.2-sol", resolve: inherits }).calls).toEqual([["swarm_in_process_resume", "provider_changed"]]);
   });
 
   test("each file has exactly its lines, and the module is imported from the guide", () => {
