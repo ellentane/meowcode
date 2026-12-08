@@ -1,3 +1,5 @@
+// The router runtime asks the registry of each request's model, so its reads go to a temp config dir.
+import "./support/provider-env.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";

@@ -1,6 +1,9 @@
 // The effort router's runtime (meow-router-session.js), driven the way the request builder, the
 // query loop and the turn controller will drive it, with stand-ins for the side query, the
 // settings, the session id, the clock, the timers and the log.
+// Registry ids (GPT, the fake provider) are read through the registry, so the temp-config helper
+// comes first.
+import "./support/openai-env.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -1414,6 +1417,118 @@ describe("standing down", () => {
   });
 });
 
+// A registry id's effort can change only top-level, and only where its registry entry says the
+// provider's cache survives that (effortPerRequest): the request builder hands the router that as
+// perMessage. An effort line would change the conversation's prefix, so a registry id never gets
+// one; the level it would have carried goes top-level on the next request instead.
+describe("registry models", () => {
+  const SOL = "fake-sol"; // effortPerRequest: true
+  const GPT = "gpt-6.2-sol"; // effortPerRequest: false (every gpt-* id is openai's)
+
+  test("an OpenAI step stands down with no-per-message and records its provider", async () => {
+    const h = harness();
+    userTurn(h, { model: GPT });
+    await answer(h.decisions()[0], reply("low"));
+    expect(send(h, { model: GPT, perMessage: false }).effort).toBeUndefined();
+    results(dispatch(h));
+    expect(stepLine()).toBeNull();
+    expect(send(h, { model: GPT, perMessage: false }).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps()).toHaveLength(2);
+    for (const s of h.steps()) expect(s).toMatchObject({ model: GPT, provider: "openai", standDown: "no-per-message", why: "stood-down", line: false, switched: false });
+  });
+
+  test("a registry id the router routes takes the level top-level, with no effort line", async () => {
+    const h = harness();
+    userTurn(h, { model: SOL });
+    await answer(h.decisions()[0], reply("high", { kind: "edit" }));
+    await beforeRequest();
+    expect(send(h, { model: SOL }).effort).toBeUndefined();
+    let tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    // the level changes, but no line joins the conversation
+    expect(stepLine()).toBeNull();
+    expect(routerLevel()).toBeNull();
+    // the next request carries it top-level
+    const next = send(h, { model: SOL });
+    expect(next.effort).toBe("low");
+    expect(routerLevel()).toBe("low");
+    tu = dispatch(h);
+    await answer(h.decisions()[2], reply("low"));
+    results(tu);
+    // the next step holds the committed level
+    expect(stepLine()).toBeNull();
+    expect(send(h, { model: SOL }).effort).toBe("low");
+    endTurn({});
+
+    const steps = h.steps();
+    expect(steps.map((s) => s.provider)).toEqual(["fake", "fake", "fake"]);
+    expect(steps.map((s) => s.level)).toEqual(["high", "low", "low"]);
+    expect(steps.map((s) => s.line)).toEqual([false, true, false]);
+    expect(steps.map((s) => s.standDown)).toEqual([null, null, null]);
+    // `line` marks the line point that moved the level; for a registry id it went top-level
+    expect(steps[1]).toMatchObject({ switched: true, line: true, why: "router", decision: { at: "step", level: "low", ready: true } });
+    expect(takeRouterChanges()).toEqual([{ level: "low", kind: "read", reason: "reading files for context" }]);
+  });
+
+  test("a routed registry turn returns to the user's level top-level when the router steps aside", async () => {
+    const h = harness();
+    userTurn(h, { model: SOL });
+    await answer(h.decisions()[0], reply("low"));
+    expect(send(h, { model: SOL }).effort).toBe("low");
+    const tu = dispatch(h);
+    h.settings.routerMode = "off";
+    results(tu);
+    expect(stepLine()).toBeNull();
+    // the next request goes at the user's level: no effort, so the request's own
+    expect(send(h, { model: SOL }).effort).toBeUndefined();
+    endTurn({});
+    expect(h.steps().map((s) => [s.provider, s.level])).toEqual([["fake", "low"], ["fake", "high"]]);
+  });
+
+  test("a registry level that didn't take re-syncs to the level that ran", async () => {
+    const h = harness();
+    userTurn(h, { model: SOL });
+    await answer(h.decisions()[0], reply("high", { kind: "edit" }));
+    send(h, { model: SOL });
+    const tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBeNull();
+    const r = request(h, { model: SOL });
+    expect(r.effort).toBe("low");
+    // the request went out at the user's level anyway
+    r.ran("high");
+    expect(routerLevel()).toBeNull();
+    endTurn({});
+    expect(h.steps().at(-1)).toMatchObject({ provider: "fake", level: "high", switched: false, line: false });
+  });
+
+  test("a Claude step still gets its effort line, and records its provider", async () => {
+    const h = harness();
+    userTurn(h);
+    await answer(h.decisions()[0], reply("high", { kind: "edit" }));
+    await beforeRequest();
+    send(h);
+    const tu = dispatch(h);
+    await answer(h.decisions()[1], reply("low"));
+    results(tu);
+    expect(stepLine()).toBe("<system-reminder>Effort: low.</system-reminder>");
+    expect(send(h).effort).toBe("low");
+    endTurn({});
+    expect(h.steps().map((s) => [s.model, s.provider, s.line])).toEqual([[MODEL, "anthropic", false], [MODEL, "anthropic", true]]);
+  });
+
+  test("a step on a model the registry doesn't know is anthropic's", async () => {
+    const h = harness();
+    userTurn(h);
+    send(h, { model: "claude-sonnet-5-5" });
+    endTurn({});
+    expect(h.steps()[0].provider).toBe("anthropic");
+  });
+});
+
 describe("spend and records", () => {
   test("reads the month's spend once, then every ten minutes", async () => {
     const before = { v: 1, type: "step", time: iso(START - 3_600_000), session: "other", routerCostUsd: 19 };
@@ -1488,6 +1603,7 @@ describe("spend and records", () => {
       turn: id,
       step: 0,
       model: MODEL,
+      provider: "anthropic",
       mode: "on",
       baseline: "high",
       caps: ["xhigh"],

@@ -11,7 +11,10 @@
 //     stay synchronous (patch 54 runs it with new Function, which rejects await);
 //   - inside the effort code, where patch 54 reads an agent's own turn effort, a foreground main
 //     request hands levelForRequest the level the user's setting resolves to for it (its per-turn
-//     effort), whether it can carry the per-message marker, how it would resolve another level and
+//     effort), whether it can carry the per-message marker (for a registry id, whether its registry
+//     entry says an effort change keeps its provider's cache: effortPerRequest; its level then goes
+//     top-level, since patch 54 never puts a registry id's level in the marker, and the runtime
+//     gives it no effort line), how it would resolve another level and
 //     the model's ceiling (patch 54's helpers), the permission layer's turn effort (a cap on a
 //     raise), a hook's turn effort (a hold), its query source (only repl_main_thread is routed;
 //     an sdk run makes the router inert) and its credentials (for the router's side queries). The
@@ -94,8 +97,10 @@ const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), g
 const engineImports = (file) => [
   `import { beforeRequest, levelForRequest, recordUsage } from "${specifier(file, "meow-router-session.js")}";`,
   `import { ensureRouterConfigured } from "${specifier(file, "meow-router-query.js")}";`,
+  `import { foreignProviderOf } from "${specifier(file, "meow-models.js")}";`,
+  `import { registryEntry } from "${specifier(file, "meow-models.js")}";`,
 ];
-const ENGINE_NAMES = ["beforeRequest", "levelForRequest", "recordUsage", "ensureRouterConfigured", "hasMidConversationSystemBeta"];
+const ENGINE_NAMES = ["beforeRequest", "levelForRequest", "recordUsage", "ensureRouterConfigured", "hasMidConversationSystemBeta", "foreignProviderOf", "registryEntry"];
 
 // In the request builder: its main-query test (`let isMainQuery = classify(options.querySource) ===
 // "main" && !options.agentId;`), patch 54's own turn effort, the foreground main-session test, and
@@ -145,13 +150,14 @@ ${i}}
 const routerBlock = (i, fg, perTurn, options, wrap, midConv) => `${i}${MARK} (meow-router-session.js): a foreground main request hands the router the level the
 ${i}// user's setting resolves to for it (its per-turn effort), whether it can carry the marker and the effort
 ${i}// line (the per-message beta, and mid-conversation system messages for the body model its messages are
-${i}// normalized for: without them upstream folds the line into the tool result), how it would resolve
+${i}// normalized for: without them upstream folds the line into the tool result; for a registry id, its
+${i}// registry entry's effortPerRequest, as its level goes top-level only), how it would resolve
 ${i}// another level, the model's ceiling, the permission layer's turn effort (a cap) and a hook's (a hold);
 ${i}// the level the router returns is its own turn effort, below
 ${i}let meowRouter = ${fg} ? levelForRequest({
 ${i}  model: ${options}.model,
 ${i}  baseline: ${perTurn},
-${i}  perMessage: meowPerMessage() && ${wrap}(() => hasMidConversationSystemBeta(${midConv})),
+${i}  perMessage: foreignProviderOf(${options}.model) ? registryEntry(${options}.model)?.effortPerRequest === true : meowPerMessage() && ${wrap}(() => hasMidConversationSystemBeta(${midConv})),
 ${i}  levelFor: (meowLevel) => ${perTurn} === undefined ? undefined : meowLevelOf(meowResolveOwn(meowLevel)),
 ${i}  ceiling: meowCeiling(),
 ${i}  turnEffort: ${options}.turnEffort,
@@ -557,21 +563,26 @@ function checkRouterSlice(etext, file, isMainContext, midConv) {
   const BETA = { header: "per-message-effort" };
   const CREDENTIALS = { accessToken: "t" };
   const FACTS = { model: "m", capabilities: {} }; // the normalized body model
-  const run = ({ main = true, source = "repl_main_thread", level, thinking = { type: "adaptive" }, hook, turnEffort, perMessage = true, midConversation = true }) => {
+  // `model` "r" and "s" are registry ids, whose entries take effort per request ("r") or not ("s");
+  // any other is native
+  const ENTRIES = { r: { provider: "fake", effortPerRequest: true }, s: { provider: "openai", effortPerRequest: false } };
+  const run = ({ main = true, source = "repl_main_thread", level, thinking = { type: "adaptive" }, hook, turnEffort, perMessage = true, midConversation = true, model = "m" }) => {
     const calls = [];
     const asked = [];
     const router = { effort: level, ran() {} };
     let r;
     try {
       r = runEffortSlice(slice, standIns({
-        [n.options]: { model: "m", effortValue: "high", turnEffort, hookEffortValue: hook, agentId: main ? undefined : "a1", querySource: main ? source : "agent:custom", agentContext: { agentType: main ? "main" : "subagent" }, credentials: CREDENTIALS },
+        [n.options]: { model, effortValue: "high", turnEffort, hookEffortValue: hook, agentId: main ? undefined : "a1", querySource: main ? source : "agent:custom", agentContext: { agentType: main ? "main" : "subagent" }, credentials: CREDENTIALS },
         [isMainContext]: (c) => c.agentType === "main",
-        [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: "m", [n.bodyModel]: "m", [midConv]: FACTS,
+        [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: model, [n.bodyModel]: model, [midConv]: FACTS,
         [n.wrap]: (f) => f(), [n.cap]: (l) => l,
         resolveEffortLevel: (m, value, o = {}) => o.hookEffortValue ?? o.turnEffort ?? value,
         supportsEffort: () => true, normalizeEffortLevel: (l) => l, supportsPerTurnEffort: () => true, resolveModelIdentity: (m) => m,
         hasMidConversationSystemBeta: (m) => (asked.push(m), midConversation),
         ownTurnEffort: () => undefined,
+        foreignProviderOf: (m) => ENTRIES[m]?.provider ?? null,
+        registryEntry: (m) => ENTRIES[m],
         levelForRequest: (req) => (calls.push(req), router),
       }), ["meowRouter"]);
     } catch (e) {
@@ -603,6 +614,16 @@ function checkRouterSlice(etext, file, isMainContext, midConv) {
   if (sdk.calls[0]?.querySource !== "sdk" || sdk.perTurn !== "high") fail("an sdk request tells the router its source (the router then stands aside)", sdk.calls[0]);
   const agent = run({ main: false, level: "low" });
   if (agent.calls.length !== 0 || agent.perTurn !== "high" || agent.meowRouter !== undefined) fail("an agent's request never asks the router", agent);
+  // a registry id: its entry's effortPerRequest, whatever the beta and mid-conversation system
+  // messages say, and the level it routes goes top-level (never in the marker)
+  for (const [model, want] of [["r", true], ["s", false]]) {
+    for (const [perMessage, midConversation] of [[true, true], [false, false]]) {
+      const reg = run({ model, level: "low", perMessage, midConversation });
+      if (reg.calls[0]?.perMessage !== want || reg.calls[0].model !== model) fail(`a registry id ${want ? "whose provider keeps its cache across an effort change can" : "whose provider doesn't keep its cache across an effort change can't"} carry the level, whatever the beta says`, reg.calls[0]);
+      if (reg.perTurn !== "low" || reg.resolved !== "low" || reg.normalized !== "low") fail("a registry id's level goes top-level, never in the marker alone", reg);
+      if (reg.asked.length !== 0) fail("a registry id is not asked about mid-conversation system messages", reg.asked);
+    }
+  }
   const off = run({ level: undefined, thinking: { type: "disabled", mechanical: true } });
   if (off.calls[0]?.baseline !== undefined || off.calls[0].levelFor("low") !== undefined || off.perTurn !== undefined) fail("with thinking off there is no level to route", off.calls[0]);
 }

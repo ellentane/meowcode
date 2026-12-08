@@ -31,6 +31,13 @@
 // and the line counts as not applied (no switch, its row taken back); the next line point tries
 // again.
 //
+// A registry id (meow-models.js) takes no effort line: the line would change the conversation's
+// prefix and miss the provider's prompt cache. Its request hands the router the registry entry's
+// effortPerRequest as perMessage (patch 74), so the router stands down (no-per-message) where an
+// effort change misses that cache, and elsewhere routes as for a native model, except that
+// stepLine returns no line: the level it commits goes top-level on the next request, which asks
+// for exactly the committed level as every mid-loop request does.
+//
 // Nothing here throws into a request: every entry point is wrapped, and a failure is a step at
 // the user's level that counts toward the router's pause. One main session per process; a change
 // of session id resets it.
@@ -38,6 +45,7 @@ import { THRESHOLDS, initialState, rank, reduce, shouldAsk, toolCategory } from 
 import { buildDigest, describeToolResult, messageText } from "./meow-router-digest.js";
 import { ROUTER_MODELS, decide } from "./meow-router-client.js";
 import { monthSpend, readRouterLog, redact, stepRecord, turnRecord, writeRecord } from "./meow-router-log.js";
+import { foreignProviderOf } from "./meow-models.js";
 import {
   AUDIT_MODELS,
   auditProbability,
@@ -832,6 +840,7 @@ function openStep(turn) {
     active: false,
     routable: false,
     model: null,
+    provider: null,
     mode: null,
     baseline: null,
     caps: [],
@@ -897,6 +906,8 @@ function routeRequest({ model, baseline, perMessage, ceiling, turnEffort, hookEf
     step = rt.step = openStep(turn);
   }
   step.model = isString(model) ? model : null;
+  // the provider that serves it: a registry id's takes no effort line (see stepLine)
+  step.provider = foreignProviderOf(step.model) ?? "anthropic";
   step.mode = s.routerMode;
   step.baseline = base;
   step.caps = [s.maxEffort, turnEffort].filter(isString);
@@ -1262,7 +1273,9 @@ function lineFor() {
   // the next request's facts, and what to re-sync to if the line doesn't take (see ran())
   rt.next = { turn, switched, switchWhy, line: text !== null, level: text === null ? null : target, row, before };
   closeStep(step);
-  return text;
+  // a registry id's level goes top-level on the next request (it asks for the committed level),
+  // never as a line: the line would change the prefix its provider caches
+  return step.provider === "anthropic" ? text : null;
 }
 
 // Writes a step's record. Its router spend is every call made for it, and for the turn's last
@@ -1298,6 +1311,7 @@ function closeStep(step, last = false) {
     turn: turn?.id ?? null,
     step: step.index,
     model: step.model,
+    provider: step.provider,
     mode: step.mode,
     baseline: step.baseline,
     caps: step.caps,

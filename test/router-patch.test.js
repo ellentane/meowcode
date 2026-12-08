@@ -7,12 +7,14 @@
 // catches the wiring going wrong; and that it rebuilds every file from ones without it.
 // Run against a built tree: MEOWCODE_SRC=<the customized tree>. Skipped only where there is no
 // tree at all; a tree without the router fails.
+// The registry reads (patches 54 and 74 ask it of registry ids) go to a temp config dir.
+import "./support/provider-env.js";
 import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openTree, AnchorMissing } from "../tools/fork/lib/patch.js";
-import { effortSlice } from "../customize/patches/54-fork-effort.js";
+import forkEffort, { effortSlice } from "../customize/patches/54-fork-effort.js";
 import patch, { labelCode, loopCode, resetCode, runCode, runLoopBlock, spinnerCode, turnCode } from "../customize/patches/74-effort-router.js";
 import { link } from "./upstream-link.js";
 import { sameCode } from "./support/patch-tree.js";
@@ -56,6 +58,7 @@ function unpatchEngine(text) {
   const out = text
     .replace('import { beforeRequest, levelForRequest, recordUsage } from "./meow-router-session.js";\n', "")
     .replace('import { ensureRouterConfigured } from "./meow-router-query.js";\n', "")
+    .replace('import { registryEntry } from "./meow-models.js";\n', "")
     .replace(/^( *)\/\/ meowcode: effort router: a main request waits[^\n]*\n\1\/\/[^\n]*\n\1if \(\w+\) \{\n\1  try \{\n\1    ensureRouterConfigured\(\);\n\1    await beforeRequest\(\);\n\1  \} catch \{\}\n\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\)[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouter = [^\n]*\n(?:\1  [^\n]*\n)*\1\}\) : undefined;\n/m, "")
     .replace(" ?? meowRouter?.effort;\n", ";\n")
@@ -65,7 +68,7 @@ function unpatchEngine(text) {
     .replace(/^ *try \{ onReset\(\); \} catch \{\} \/\/ meowcode: effort router[^\n]*\n/m, "")
     .replace(/^var routeCommand = \{\n(?:  [^\n]*\n)*\};\n/m, "")
     .replaceAll("updateCommand, routeCommand, ", "updateCommand, ");
-  if (/meowRouter|\/\/ meowcode: effort router|\bbeforeRequest\b|\bensureRouterConfigured\b|\brecordUsage\b|\bonReset\b|\brouteCommand\b/.test(out)) throw new Error("the engine still holds some of patch 74 after taking it out");
+  if (/meowRouter|\/\/ meowcode: effort router|\bbeforeRequest\b|\bensureRouterConfigured\b|\brecordUsage\b|\bonReset\b|\brouteCommand\b|import \{ registryEntry \}|registryEntry\(\w+\.model\)/.test(out)) throw new Error("the engine still holds some of patch 74 after taking it out");
   return out;
 }
 
@@ -126,11 +129,15 @@ suite("patch 74: the request builder", () => {
     expect(/let meowOwnEffort = \w+ === undefined \? undefined : ownTurnEffort\(\w+\.agentId\) \?\? meowRouter\?\.effort;\n/.test(slice.code)).toBe(true);
     // it can carry the marker and the line only with mid-conversation system messages for the body
     // model its messages are normalized for (without them upstream folds the line into the result)
-    const gate = /\n +perMessage: meowPerMessage\(\) && \w+\(\(\) => hasMidConversationSystemBeta\((\w+)\)\),\n/.exec(slice.code);
+    // a registry id's is its registry entry's effortPerRequest instead (it takes no line, and its
+    // effort goes top-level)
+    const gate = /\n +perMessage: foreignProviderOf\((\w+)\.model\) \? registryEntry\(\1\.model\)\?\.effortPerRequest === true : meowPerMessage\(\) && \w+\(\(\) => hasMidConversationSystemBeta\((\w+)\)\),\n/.exec(slice.code);
     expect(gate).not.toBeNull();
+    expect(slice.code).toContain(`  model: ${gate[1]}.model,\n`);
+    for (const name of ["foreignProviderOf", "registryEntry"]) expect(text).toContain(`import { ${name} } from "./meow-models.js";\n`);
     const at0 = text.indexOf(slice.code);
     const builder0 = text.slice(text.lastIndexOf("\nasync function", at0), text.indexOf("\n}\n", at0));
-    expect(new RegExp(`\\n( *)let \\w+ = \\{\\n\\1  model: \\w+\\.model,\\n\\1  bodyModel: ${gate[1]},\\n`).test(builder0)).toBe(true);
+    expect(new RegExp(`\\n( *)let \\w+ = \\{\\n\\1  model: \\w+\\.model,\\n\\1  bodyModel: ${gate[2]},\\n`).test(builder0)).toBe(true);
     expect(/^import \{[^}]*\bhasMidConversationSystemBeta\b[^}]*\} from/m.test(text)).toBe(true);
     // the slice runs synchronously; the wait ends right where it starts
     expect(/beforeRequest|\bawait\b/.test(slice.code)).toBe(false);
@@ -245,7 +252,12 @@ suite("patch 74: the request builder", () => {
       "the wait inside the effort code": (t) => t.replace(/^( *)    await beforeRequest\(\);\n/m, "").replace(/^( *)let meowRouter = /m, (m, i) => `${i}await beforeRequest();\n${m}`),
       "the wait not awaited": (t) => t.replace("await beforeRequest();", "beforeRequest();"),
       "a hook's effort not handed on": (t) => t.replace(/(\n +hookEffort: )\w+\.hookEffortValue,\n/, "$1undefined,\n"),
-      "the marker without mid-conversation system messages": (t) => t.replace(/(\n +perMessage: meowPerMessage\(\)) && \w+\(\(\) => hasMidConversationSystemBeta\(\w+\)\),\n/, "$1,\n"),
+      "the marker without mid-conversation system messages": (t) => t.replace(/(\n +perMessage: [^\n]*meowPerMessage\(\)) && \w+\(\(\) => hasMidConversationSystemBeta\(\w+\)\),\n/, "$1,\n"),
+      "a registry id routed on upstream's marker test": (t) => t.replace(/(\n +perMessage: )foreignProviderOf\(\w+\.model\) \? registryEntry\(\w+\.model\)\?\.effortPerRequest === true : /, "$1"),
+      "a registry id routed whatever its effortPerRequest": (t) => t.replace("?.effortPerRequest === true : ", "?.effortPerRequest !== undefined : "),
+      "a registry id's effortPerRequest read loosely": (t) => t.replace("?.effortPerRequest === true : ", "?.effortPerRequest : "),
+      "registryEntry not imported": (t) => t.replace('import { registryEntry } from "./meow-models.js";\n', ""),
+      "a registry id's own effort in the marker": (t) => t.replace(/let meowPerMessage = \(\) => !foreignProviderOf\(\w+\) && /, "let meowPerMessage = () => "),
       "the router's level not applied": (t) => t.replace(" ?? meowRouter?.effort;\n", ";\n"),
       "no report of the level sent": (t) => t.replace(/^ *meowRouter\?\.ran\([^\n]*\);\n/m, ""),
       "the runtime not imported": (t) => t.replace('import { beforeRequest, levelForRequest, recordUsage } from "./meow-router-session.js";\n', 'import { beforeRequest, levelForRequest } from "./meow-router-session.js";\n'),
@@ -346,6 +358,56 @@ suite("patch 74: the request builder", () => {
     await patch.apply(tree);
     for (const rel of Object.values(FILES)) expect(sameCode(tree.read(rel), read(rel)), rel).toBe(true);
   });
+});
+
+// Patch 54 on the files a build produced: an agent's own turn effort never goes in the marker for a
+// registry id, and its assert catches the registry test going wrong.
+suite("patch 54: a registry id's own turn effort", () => {
+  const TOOL = "agent/tools/agent-tool.js";
+  const takesFile = () => {
+    const files = openTree(SRC).grepFiles("function supportsPerTurnEffort(");
+    expect(files).toHaveLength(1);
+    return files[0];
+  };
+  const forkTree = (engineText = engine()) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "fork-effort-"));
+    roots.push(root);
+    const takes = takesFile();
+    for (const [rel, text] of [[ENGINE, engineText], [TOOL, read(TOOL)], [takes, read(takes)]]) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    }
+    return openTree(root);
+  };
+
+  test("the marker test leaves registry ids out, on the request's body model", () => {
+    const text = engine();
+    const { names } = effortSlice(text);
+    expect(text).toContain('import { foreignProviderOf } from "./meow-models.js";\n');
+    const line = new RegExp(`\\n *let meowPerMessage = \\(\\) => !foreignProviderOf\\(${names.bodyModel}\\) && ${names.betas}\\.includes\\(${names.beta}\\) && supportsPerTurnEffort\\(`).exec(text);
+    expect(line).not.toBeNull();
+  });
+
+  test("its assert passes on the built tree and catches the registry test going wrong", async () => {
+    await forkEffort.assert(forkTree());
+    const broken = {
+      "no registry test": (t) => t.replace(/(let meowPerMessage = \(\) => )!foreignProviderOf\(\w+\) && /, "$1"),
+      "the registry test on another model": (t) => t.replace(/(let meowPerMessage = \(\) => !foreignProviderOf\()\w+\)/, "$1undefined)"),
+      "the registry test negated": (t) => t.replace(/(let meowPerMessage = \(\) => )!(foreignProviderOf\(\w+\) && )/, "$1$2"),
+      "foreignProviderOf not imported": (t) => t.replaceAll('import { foreignProviderOf } from "./meow-models.js";\n', ""),
+    };
+    for (const [what, mutate] of Object.entries(broken)) {
+      const changed = mutate(engine());
+      expect(changed === engine(), what).toBe(false);
+      let err = null;
+      try {
+        await forkEffort.assert(forkTree(changed));
+      } catch (e) {
+        err = e;
+      }
+      expect(err, what).toBeInstanceOf(AnchorMissing);
+    }
+  }, 60000);
 });
 
 // The tree's own runtime (meow-router-session.js), configured with stand-ins: the side query (each

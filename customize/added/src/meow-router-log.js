@@ -179,6 +179,8 @@ const MODES = ["off", "shadow", "on"];
 const WHY = ["router", "user", "held-hook", "held-env", "stood-down"];
 const SWITCH_WHY = ["decision", "failure-raise", "held-raise"];
 const STAND_DOWN = ["off", "no-per-message", "no-effort", "budget", "paused", "no-turn"];
+// the provider that serves a step's model; google is Plan 2's, kept so its records need no change
+const PROVIDERS = ["anthropic", "openai", "google", "fake"];
 const OUTCOMES = ["ok", "error", "test-fail"];
 const REASON_CHARS = 120;
 
@@ -216,6 +218,9 @@ function usage(u) {
 // hold) or `held-raise` (a raise that landed inside the hold and applied once the hold ended);
 // a line retried after one the request didn't carry keeps the reason of the change it retries.
 // Null when the step follows no switch, or a switch that is the router stepping aside.
+// `provider` is the provider that serves `model` (null for any other value). `line` says the step
+// follows a line point that moved the level: for an anthropic model an effort line joined the
+// conversation there; for a registry id the level went top-level instead, with no line.
 export function stepRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {
@@ -223,6 +228,7 @@ export function stepRecord(f = {}) {
     turn: str(f.turn),
     step: int(f.step),
     model: str(f.model),
+    provider: oneOf(PROVIDERS)(f.provider),
     mode: oneOf(MODES)(f.mode),
     baseline: str(f.baseline),
     caps: strings(f.caps),

@@ -11,6 +11,9 @@
 // settings' effort caps) are stood in for.
 // Run against a built tree: MEOWCODE_SRC=<the customized tree>. Skipped only where there is no
 // tree at all; a tree without the router fails.
+// Registry ids (the fake provider, GPT) are read through the tree's registry, so the temp-config
+// helper comes first.
+import "./support/openai-env.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
@@ -57,6 +60,8 @@ async function upstream() {
   const router = await import(path.join(SRC, "meow-router-session.js"));
   const rows = await import(path.join(SRC, "meow-router-rows.js"));
   const own = await import(path.join(SRC, "meow-turn-effort.js"));
+  // the tree's registry: the registry cases hand the effort code its own answers
+  const models = await import(path.join(SRC, "meow-models.js"));
   // the query loop's blocks and logApiSuccess's usage block, as the tree holds them
   const loopText = fs.readFileSync(`${SRC}/agent/messaging/queued-prompt-host-hooks.js`, "utf8");
   let loop;
@@ -79,6 +84,7 @@ async function upstream() {
     router,
     rows,
     own,
+    models,
     lastMarkerOr: eng.get(top[1]),
     attach: eng.get("attachOutputConfig"),
     applyEffortParam: eng.get("applyEffortParam"),
@@ -248,7 +254,9 @@ function conversation(up, h, defaults = {}) {
 // body model the messages are normalized for is the request's model, which the builder hands both
 // its effort code and the normalizer; `normalizeAs` hands the normalizer another one only, standing
 // in for an upstream fold the request can't foresee. `reminderFold` is upstream's fold setting.
-function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookEffortValue, agentId, querySource, perMessageBeta = true, messages, credentials = { accessToken: "tok" }, thinking = { type: "adaptive" }, options: extra = {}, reminderFold = false, normalizeAs } = {}) {
+// `registry` hands the effort code the tree's registry (foreignProviderOf, registryEntry); without
+// it they answer as for a native model.
+function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookEffortValue, agentId, querySource, perMessageBeta = true, messages, credentials = { accessToken: "tok" }, thinking = { type: "adaptive" }, options: extra = {}, reminderFold = false, normalizeAs, registry = false } = {}) {
   const { slice, n, eng, pe, BETA } = up;
   const main = agentId === undefined;
   const options = {
@@ -265,6 +273,7 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
   const vars = {
     [n.options]: options, [n.model]: model, resolvedModel: model, [n.bodyModel]: model, [n.thinking]: thinking,
     [n.betas]: perMessageBeta ? [BETA] : [], [n.wrap]: (f) => f(), [up.midConv]: model,
+    ...registryStandIns(up, registry),
     // the builder's own bookkeeping the slice passes on: the context window size check
     getContextWindowLimit: () => undefined,
   };
@@ -284,6 +293,62 @@ function sendRequest(up, { model = OPUS, effortValue = "high", turnEffort, hookE
   up.applyEffortParam(sent, outputConfig, {}, [], model);
   const markers = sentMessages.filter((m) => m.type === "api_system" && m.outputConfig?.effort).map((m) => m.outputConfig.effort);
   return { ...r, markers, topLevel: outputConfig.effort, sentMessages, options };
+}
+
+// The registry lookups the effort code makes (patches 54 and 74): native by default (no provider,
+// no entry), else the tree's own.
+const registryStandIns = (up, registry) =>
+  registry ? { foreignProviderOf: up.models.foreignProviderOf, registryEntry: up.models.registryEntry } : { foreignProviderOf: () => null, registryEntry: () => undefined };
+
+// Patch 54's slice alone, for an agent's request with its own turn effort (`ownEffort`) on a
+// request whose own level is `perTurn`, with `betas` and the body model `bodyModel`: the
+// request's resolved, normalized and per-turn effort after it. Registry ids get the tree's
+// registry. `takesMarker` stands in for upstream's answer to whether the model takes the
+// per-message marker (supportsPerTurnEffort), which for a registry id the capability layer gives.
+function runSlice(up, { bodyModel, betas = [], ownEffort, perTurn = "high", registry = true, takesMarker }) {
+  const { slice, n, eng } = up;
+  const options = { model: bodyModel, effortValue: perTurn, agentId: "a1", querySource: "agent:fork", agentContext: { agentType: "subagent", agentId: "a1" } };
+  const vars = {
+    [n.options]: options, [n.model]: bodyModel, resolvedModel: bodyModel, [n.bodyModel]: bodyModel, [n.thinking]: { type: "adaptive" },
+    [n.betas]: betas, [n.wrap]: (f) => f(), [up.midConv]: bodyModel,
+    getContextWindowLimit: () => undefined,
+    ownTurnEffort: (id) => (id === "a1" ? ownEffort : undefined),
+    levelForRequest: () => { throw new Error("an agent's request asked the router"); },
+    ...(takesMarker === undefined ? {} : { supportsPerTurnEffort: () => takesMarker }),
+    ...registryStandIns(up, registry),
+  };
+  const scope = new Proxy(vars, {
+    has: (t, k) => typeof k === "string" && (k in t || !(k in globalThis)),
+    get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : eng.get(k)),
+    set: (t, k, v) => ((t[k] = v), true),
+  });
+  const r = runEffortSlice(slice, scope);
+  return { resolvedEffort: r.resolved, normalized: r.normalized, perTurn: r.perTurn };
+}
+
+// Patch 74's perMessage for a main request on `model`, from the tree's effort code: what it hands
+// the router. `betas` is the request's betas, `midConv` whether the body model takes
+// mid-conversation system messages. Registry ids get the tree's registry.
+function routerPerMessage(up, { model, betas = [], midConv = false, registry = true }) {
+  const { slice, n, eng } = up;
+  const asked = [];
+  const vars = {
+    [n.options]: { model, effortValue: "high", querySource: "repl_main_thread", agentContext: { agentType: "main" } },
+    [n.model]: model, resolvedModel: model, [n.bodyModel]: model, [n.thinking]: { type: "adaptive" },
+    [n.betas]: betas, [n.wrap]: (f) => f(), [up.midConv]: model,
+    getContextWindowLimit: () => undefined,
+    hasMidConversationSystemBeta: () => midConv,
+    levelForRequest: (req) => (asked.push(req), { effort: undefined, ran() {} }),
+    ...registryStandIns(up, registry),
+  };
+  const scope = new Proxy(vars, {
+    has: (t, k) => typeof k === "string" && (k in t || !(k in globalThis)),
+    get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : eng.get(k)),
+    set: (t, k, v) => ((t[k] = v), true),
+  });
+  runEffortSlice(slice, scope);
+  if (asked.length !== 1) throw new Error(`the request asked the router ${asked.length} times`);
+  return asked[0].perMessage;
 }
 
 const blocksOf = (m) => (typeof m.message?.content === "string" ? [{ type: "text", text: m.message.content }] : Array.isArray(m.message?.content) ? m.message.content : []);
@@ -532,6 +597,79 @@ suite("the router's level on the wire", () => {
     } finally {
       up.own.setOwnTurnEffort("fork-1", undefined);
     }
+  });
+});
+
+suite("registry ids on the wire", () => {
+  const SOL = "fake-sol"; // effortPerRequest: true
+  const LUNA = "fake-luna"; // effortPerRequest: false
+  const GPT = "gpt-6.2-sol"; // effortPerRequest: false (every gpt-* id is openai's)
+
+  test("a registry id's own turn effort goes top-level, whatever the betas", async () => {
+    saveEnv();
+    const up = await upstream();
+    // even where upstream's capability answer says the model takes the marker
+    for (const betas of [[up.BETA], []]) {
+      for (const takesMarker of [undefined, true]) {
+        expect(runSlice(up, { bodyModel: SOL, betas, ownEffort: "high", perTurn: "medium", takesMarker })).toMatchObject({ resolvedEffort: "high", normalized: "high", perTurn: "high" });
+        expect(runSlice(up, { bodyModel: GPT, betas, ownEffort: "high", perTurn: "medium", takesMarker })).toMatchObject({ resolvedEffort: "high", normalized: "high", perTurn: "high" });
+      }
+    }
+    // a Claude model with the beta keeps it in the marker only
+    expect(runSlice(up, { bodyModel: OPUS, betas: [up.BETA], ownEffort: "high", perTurn: "medium", registry: false })).toMatchObject({ resolvedEffort: "medium", normalized: "medium", perTurn: "high" });
+  });
+
+  test("the router's perMessage is the registry's effortPerRequest for registry ids", async () => {
+    saveEnv();
+    const up = await upstream();
+    expect(up.models.registryEntry(SOL)?.effortPerRequest).toBe(true);
+    expect(routerPerMessage(up, { model: SOL })).toBe(true);
+    expect(routerPerMessage(up, { model: SOL, betas: [up.BETA], midConv: true })).toBe(true);
+    expect(routerPerMessage(up, { model: LUNA, betas: [up.BETA], midConv: true })).toBe(false);
+    expect(routerPerMessage(up, { model: GPT, betas: [up.BETA], midConv: true })).toBe(false);
+    expect(routerPerMessage(up, { model: GPT })).toBe(false);
+    // a Claude model still needs the beta and mid-conversation system messages
+    expect(routerPerMessage(up, { model: OPUS, betas: [up.BETA], midConv: true })).toBe(true);
+    expect(routerPerMessage(up, { model: OPUS, betas: [up.BETA], midConv: false })).toBe(false);
+    expect(routerPerMessage(up, { model: OPUS, betas: [], midConv: true })).toBe(false);
+  });
+
+  test("a routed registry conversation changes only the top-level effort, and no line joins it", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h, { model: SOL, perMessageBeta: false, registry: true });
+    c.user();
+    await answer(h, "high", { kind: "debug", reason: "debugging a failing test" });
+    const first = c.request();
+    expect([first.markers, first.topLevel, first.resolved]).toEqual([[], "high", "high"]);
+    expect(await c.tools("low")).toBeNull();
+    const second = c.request();
+    expect([second.markers, second.topLevel, second.resolved]).toEqual([[], "low", "low"]);
+    expect(lines(c)).toEqual([]);
+    expect(c.step.yielded).toEqual([]);
+    expect(up.router.routerLevel()).toBe("low");
+    // the prefix the next request is built on is the one the last one sent, plus the step's turns
+    expect(await c.tools("low")).toBeNull();
+    expect(c.request()).toMatchObject({ markers: [], topLevel: "low" });
+    up.router.endTurn({});
+    expect(h.steps().map((s) => [s.provider, s.level, s.standDown, s.line])).toEqual([["fake", "high", null, false], ["fake", "low", null, true], ["fake", "low", null, false]]);
+    expect(lines(c)).toEqual([]);
+  });
+
+  test("a GPT conversation stands down: the user's level, top-level, no line", async () => {
+    saveEnv();
+    const up = await upstream();
+    const h = harness(up);
+    const c = conversation(up, h, { model: GPT, perMessageBeta: false, registry: true });
+    c.user();
+    if (h.decisions().length) await answer(h, "low");
+    expect(c.request()).toMatchObject({ markers: [], topLevel: "high" });
+    expect(await c.tools("low")).toBeNull();
+    expect(c.request()).toMatchObject({ markers: [], topLevel: "high" });
+    up.router.endTurn({});
+    expect(lines(c)).toEqual([]);
+    expect(h.steps().map((s) => [s.provider, s.standDown])).toEqual([["openai", "no-per-message"], ["openai", "no-per-message"]]);
   });
 });
 

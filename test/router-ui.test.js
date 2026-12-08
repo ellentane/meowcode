@@ -5,6 +5,8 @@
 // meow-router-ui.js imports React, ink and upstream's effort functions, so this runs against a
 // built tree: MEOWCODE_SRC=<the customized tree>. Skipped only where there is no tree at all; a
 // tree without the module fails.
+// The router runtime asks the registry of each request's model, so its reads go to a temp config dir.
+import "./support/provider-env.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";

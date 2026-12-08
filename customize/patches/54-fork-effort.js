@@ -19,6 +19,10 @@
 //     request can't carry the marker (no per-message effort beta, or supportsPerTurnEffort is
 //     false for the model) the agent's effort is sent top-level instead and the fork pays one
 //     cache write.
+//   - a registry id (meow-models.js foreignProviderOf) never takes the marker, whatever the betas
+//     and upstream's capability answer: its translator reads only the top-level effort, so its own
+//     turn effort, a fork's included, always goes top-level (spec §3, the patch 54 row). Only patch
+//     74 reads the registry's effortPerRequest;
 //   - when the server rejects the per-message statements, the request strips every marker and
 //     retries. Nothing is added there: the retry's top-level effort was taken from the last
 //     marker before the markers went (upstream's own copy, below), so it already carries the
@@ -61,7 +65,7 @@ const BETA_RE = /!(\w+)\.includes\((\w+)\) \? stripOutputConfig\(\w+\) : !\1\.in
 // normalizeEffortForModel(l, model))); let sent = top;`), and applyEffortParam sends that copy. It
 // is taken once, before any retry, so assigning the resolved effort later changes nothing sent.
 const TOP_RE = (resolved) => new RegExp(`^ *let (\\w+) = [\\w$]+\\(\\(\\) => ([\\w$]+)\\((\\w+), ${escapeRe(resolved)}, (\\w+) => normalizeEffortForModel\\(\\4, \\w+\\)\\)\\);\\n *let (\\w+) = \\1;\\n`, "m");
-const ENGINE_NAMES = ["resolveEffortLevel", "supportsEffort", "normalizeEffortLevel", "supportsPerTurnEffort", "resolveModelIdentity", "ownTurnEffort"];
+const ENGINE_NAMES = ["resolveEffortLevel", "supportsEffort", "normalizeEffortLevel", "supportsPerTurnEffort", "resolveModelIdentity", "ownTurnEffort", "foreignProviderOf"];
 
 // module-level names (imports, classes, functions) only; every local is captured
 const moduleBound = (text, name) =>
@@ -93,6 +97,9 @@ const toolFile = (tree) => fileWith(tree, "Async agent launched successfully", "
 const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
 const toolImport = (file) => `import { setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
 const engineImport = (file) => `import { ownTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
+const registryImport = (file) => `import { foreignProviderOf } from "${specifier(file, "meow-models.js")}";`;
+// the request's test that it can carry the per-message marker: never for a registry id
+const perMessageLine = (bodyModel, betas, beta, takes) => `let meowPerMessage = () => !foreignProviderOf(${bodyModel}) && ${betas}.includes(${beta}) && ${takes.call(bodyModel)};`;
 
 function patchTool(tree) {
   const file = toolFile(tree);
@@ -154,7 +161,8 @@ function patchEngine(tree) {
 ${i}// last marker's level top-level as well); without per-message effort it goes top-level only.
 ${i}// The helpers resolve another turn effort the way this request resolves its own (patch 74 uses
 ${i}// them for the effort router's level): hook effort and CLAUDE_CODE_EFFORT_LEVEL rank above
-${i}// a turn effort, and the model's ceiling caps it.
+${i}// a turn effort, and the model's ceiling caps it. A registry id never carries the marker: its
+${i}// translator reads only the top-level effort.
 ${i}let meowCeiling = () => ${ceiling};
 ${i}let meowResolveOwn = (meowTurnEffort) => ${cap}(${wrap}(() => resolveEffortLevel(${model}, ${options}.effortValue, {
 ${i}  turnEffort: meowTurnEffort,
@@ -162,7 +170,7 @@ ${i}  hookEffortValue: ${options}.hookEffortValue,
 ${i}  carriedEffort: ${carried}
 ${i}})), meowCeiling());
 ${i}let meowLevelOf = (meowResolved) => ${wrap}(() => supportsEffort(${model}) && meowResolved !== undefined ? normalizeEffortLevel(meowResolved) : undefined);
-${i}let meowPerMessage = () => ${betas}.includes(${perMessageBeta}) && ${perTurnTakes(tree).call(bodyModel)};
+${i}${perMessageLine(bodyModel, betas, perMessageBeta, perTurnTakes(tree))}
 ${i}let meowOwnEffort = ${perTurn} === undefined ? undefined : ownTurnEffort(${options}.agentId);
 ${i}if (meowOwnEffort !== undefined) {
 ${i}  let meowOwnResolved = meowResolveOwn(meowOwnEffort);
@@ -183,6 +191,7 @@ ${i}}
     tree.write(file, text.slice(0, a) + body + text.slice(b));
   }
   ensureImport(tree, file, engineImport(file));
+  ensureImport(tree, file, registryImport(file));
 }
 
 // ---- the request's effort, run -----------------------------------------------------------------
@@ -239,20 +248,24 @@ function checkSlice(etext, engine) {
   const slice = effortSlice(etext, engine);
   const n = slice.names;
   const BETA = { header: "per-message-effort" };
-  const run = ({ own, perMessage = true, thinking = { type: "adaptive" } }) =>
+  // `model` "r" is a registry id; any other is native
+  const run = ({ own, perMessage = true, thinking = { type: "adaptive" }, model = "m" }) =>
     runEffortSlice(slice, standIns({
-      [n.options]: { effortValue: "high", agentId: "a1", querySource: "agent:fork", agentContext: { agentId: "a1" } },
-      [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: "m", [n.bodyModel]: "m",
+      [n.options]: { model, effortValue: "high", agentId: "a1", querySource: "agent:fork", agentContext: { agentId: "a1" } },
+      [n.thinking]: thinking, [n.betas]: perMessage ? [BETA] : [], [n.beta]: BETA, [n.model]: model, [n.bodyModel]: model,
       [n.wrap]: (f) => f(), [n.cap]: (level) => level,
       resolveEffortLevel: (m, value, o = {}) => o.hookEffortValue ?? o.turnEffort ?? value,
       supportsEffort: () => true, normalizeEffortLevel: (l) => l, supportsPerTurnEffort: () => true, resolveModelIdentity: (m) => m,
       ownTurnEffort: (id) => (id === "a1" ? own : undefined),
+      foreignProviderOf: (m) => (m === "r" ? "fake" : null),
     }));
   const cases = [
     [{ own: "low" }, { perTurn: "low", resolved: "high", normalized: "high" }, "an own effort with per-message effort goes in the marker only"],
     [{ own: "low", perMessage: false }, { perTurn: "low", resolved: "low", normalized: "low" }, "an own effort without per-message effort goes top-level"],
     [{ own: undefined }, { perTurn: "high", resolved: "high", normalized: "high" }, "a request without an own effort keeps its own"],
     [{ own: "low", thinking: { type: "disabled", mechanical: true } }, { perTurn: undefined, resolved: "high", normalized: "high" }, "with thinking off nothing is set"],
+    [{ own: "low", model: "r" }, { perTurn: "low", resolved: "low", normalized: "low" }, "a registry id's own effort goes top-level, with per-message effort too"],
+    [{ own: "low", model: "r", perMessage: false }, { perTurn: "low", resolved: "low", normalized: "low" }, "a registry id's own effort goes top-level"],
   ];
   for (const [input, want, what] of cases) {
     const got = run(input);
@@ -278,7 +291,7 @@ export default {
     for (const name of TOOL_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the fork effort uses it`);
     const engine = engineFile(tree);
     const etext = tree.read(engine);
-    for (const s of [engineImport(engine), MARK_REQ, "ownTurnEffort(", "let meowCeiling = () => ", "let meowResolveOwn = (meowTurnEffort) => ", "let meowLevelOf = (meowResolved) => "]) {
+    for (const s of [engineImport(engine), registryImport(engine), MARK_REQ, "ownTurnEffort(", "let meowCeiling = () => ", "let meowResolveOwn = (meowTurnEffort) => ", "let meowLevelOf = (meowResolved) => "]) {
       if (!etext.includes(s)) throw new AnchorMissing(`${engine}: missing ${s}`);
     }
     // the own effort is set after the per-turn effort and before the request is normalized with it
@@ -300,9 +313,11 @@ export default {
     const beta = etext.match(BETA_RE);
     if (!beta) throw new AnchorMissing(`${engine}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
     for (const name of [...ENGINE_NAMES, beta[2]]) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);
-    // the marker test is called the way the tree defines it
+    // the marker test leaves registry ids out and calls supportsPerTurnEffort the way the tree
+    // defines it, both on the request's body model
     const takes = perTurnTakes(tree);
-    const call = new RegExp(`let meowPerMessage = \\(\\) => \\w+\\.includes\\(\\w+\\) && ${escapeRe(takes.call("@@")).replaceAll("@@", "(\\w+)")};\\n`).exec(etext.slice(at));
-    if (!call) throw new AnchorMissing(`${engine}: the own turn effort does not call supportsPerTurnEffort ${takes.object ? "with { model, canonical }" : "with the model and its canonical id"}, as the tree defines it`);
+    const n = effortSlice(etext, engine).names;
+    const line = perMessageLine(n.bodyModel, n.betas, n.beta, takes);
+    if (!builder.includes(`\n${pt[1]}${line}\n`)) throw new AnchorMissing(`${engine}: the own turn effort's marker test is not \`${line}\` (registry ids left out, supportsPerTurnEffort called ${takes.object ? "with { model, canonical }" : "with the model and its canonical id"}, as the tree defines it)`);
   },
 };

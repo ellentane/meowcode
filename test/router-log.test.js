@@ -188,7 +188,7 @@ describe("router log", () => {
   const COMMON = ["v", "type", "time", "session"];
   const STEP_KEYS = [
     ...COMMON,
-    "turn", "step", "model", "mode",
+    "turn", "step", "model", "provider", "mode",
     "baseline", "caps", "ceiling", "level", "why", "standDown",
     "decision", "wouldHave", "kind", "switched", "switchWhy", "line", "routerCostUsd",
     "usage", "costUsd", "outputCostUsd", "ms", "ttftMs", "thinkingMs", "requestId", "messageUuid",
@@ -208,7 +208,7 @@ describe("router log", () => {
     for (const k of STEP_KEYS) if (!["v", "type", "caps", "tools"].includes(k)) expect(emptyStep[k]).toBeNull();
 
     const full = stepRecord({
-      time: "2026-11-23T10:00:00.000Z", session: "s1", turn: "t1", step: 2, model: "claude-opus-5-5", mode: "on",
+      time: "2026-11-23T10:00:00.000Z", session: "s1", turn: "t1", step: 2, model: "claude-opus-5-5", provider: "anthropic", mode: "on",
       baseline: "high", caps: ["low", "medium", "high", "xhigh"], ceiling: "xhigh", level: "medium", why: "router", standDown: null,
       decision: { at: "step", level: "medium", confidence: 0.84, kind: "read", reason: "word ".repeat(60), routerModel: "claude-haiku-5-5", latencyMs: 640, ready: true, tokens: { input: 2800, output: 30, cacheRead: 1200, junk: 1 }, costUsd: 0.0004, extra: "dropped" },
       wouldHave: null, kind: "read", switched: true, switchWhy: "held-raise", line: true, routerCostUsd: 0.0004,
@@ -221,7 +221,7 @@ describe("router log", () => {
     expect(full.decision.reason).toHaveLength(120);
     expect(full.decision.tokens).toEqual({ input: 2800, output: 30, cacheRead: 1200 });
     expect(full.usage).toEqual({ input: 10, output: 400, cacheRead: 90000, cacheWrite: 500 });
-    expect(full).toMatchObject({ session: "s1", step: 2, mode: "on", why: "router", level: "medium", tools: ["Read", "Grep"], outcome: "ok", audit: false, switched: true, switchWhy: "held-raise" });
+    expect(full).toMatchObject({ session: "s1", step: 2, provider: "anthropic", mode: "on", why: "router", level: "medium", tools: ["Read", "Grep"], outcome: "ok", audit: false, switched: true, switchWhy: "held-raise" });
     // values outside their enumerations are unknown
     const bad = stepRecord({ mode: "sideways", why: "vibes", standDown: "nap", outcome: "meh", step: "two", caps: "high", tools: [1, "Bash"], switchWhy: "hunch" });
     expect(bad).toMatchObject({ mode: null, why: null, standDown: null, outcome: null, step: null, caps: [], tools: ["Bash"], switchWhy: null });
@@ -243,6 +243,14 @@ describe("router log", () => {
     expect(turnRecord({ redo: 2 }).redo).toBe(2);
     expect(turnRecord({ redo: true }).redo).toBeNull();
     expect(turnRecord({ down: 1, up: 0 })).toMatchObject({ down: null, up: null });
+  });
+
+  test("stepRecord keeps provider", () => {
+    for (const p of ["anthropic", "openai", "google", "fake"]) expect(stepRecord({ provider: p }).provider).toBe(p);
+    expect(stepRecord({ provider: "x" }).provider).toBeNull();
+    expect(stepRecord({ provider: "OpenAI" }).provider).toBeNull();
+    expect(stepRecord({ provider: 1 }).provider).toBeNull();
+    expect(stepRecord({}).provider).toBeNull();
   });
 
   test("sums the month's router and audit spend", () => {
