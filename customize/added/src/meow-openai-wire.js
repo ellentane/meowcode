@@ -18,6 +18,10 @@
 // error replies into the seam's provider events and failures (spec 6 "Stream", spec 11).
 
 import { providerInfo } from "./meow-models.js";
+import { loopbackOverride } from "./meow-provider-errors.js";
+
+// The one loopback rule lives in the provider leaf; it is handed out here too, where 1b put it.
+export { loopbackOverride };
 
 export const API_BASE = "https://api.openai.com/v1";
 export const NAMESPACE = "meowcode";
@@ -26,24 +30,9 @@ export const OPENAI_HEADER_NAMES = Object.freeze(["accept", "authorization", "co
 
 const TOOL_ID_PREFIX = "toolu_oa_";
 const NAMESPACE_DESCRIPTION = "Meowcode tools.";
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"]);
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isString = (value) => typeof value === "string";
-
-// A test base URL is honoured only when it points at this machine; anything else (another host,
-// a typo, a non-http scheme) gives the fallback, so a stray variable can never send a token away.
-export function loopbackOverride(value, fallback) {
-  if (!isString(value)) return fallback;
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    return fallback;
-  }
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || !LOOPBACK_HOSTS.has(url.hostname)) return fallback;
-  return value.replace(/\/+$/, "");
-}
 
 export const apiBase = () => loopbackOverride(process.env.MEOWCODE_OPENAI_API_BASE, API_BASE);
 

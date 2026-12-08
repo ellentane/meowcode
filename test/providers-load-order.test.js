@@ -8,7 +8,8 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { ProviderAuthError as FromOpenAI, fsyncDir as fsyncFromOpenAI, providersDir as dirFromOpenAI } from "../customize/added/src/meow-openai-auth.js";
-import { ProviderAuthError, fsyncDir, providersDir } from "../customize/added/src/meow-provider-errors.js";
+import { loopbackOverride as loopbackFromWire } from "../customize/added/src/meow-openai-wire.js";
+import { ProviderAuthError, fsyncDir, loopbackOverride, providersDir } from "../customize/added/src/meow-provider-errors.js";
 
 const ADDED = path.join(new URL(".", import.meta.url).pathname, "..", "customize", "added", "src");
 const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : ADDED;
@@ -32,6 +33,7 @@ test("the leaf module imports only node built-ins, and meow-openai-auth.js hands
   expect(FromOpenAI).toBe(ProviderAuthError);
   expect(dirFromOpenAI).toBe(providersDir);
   expect(fsyncFromOpenAI).toBe(fsyncDir);
+  expect(loopbackFromWire).toBe(loopbackOverride);                    // one loopback rule for every provider
   const e = new ProviderAuthError({ kind: "terminal", code: "x", message: "m" });
   expect([e instanceof Error, e.name, e.message, e.failure]).toEqual([true, "ProviderAuthError", "m", { kind: "terminal", code: "x", message: "m" }]);
 });
