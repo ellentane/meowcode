@@ -265,6 +265,25 @@ describe("google's rule", () => {
     expect(m.takeNotices()).toEqual([]);
     expect(m.summary().requests).toBe(5);
   });
+  test("google: a previous prompt of exactly 4,096 tokens counts", () => {
+    const m = createCacheMonitor(GEMINI_RULE);
+    for (const items of [["a"], ["a", "b"], ["a", "b", "c"]]) m.record({ cacheKey: "k", body: G(items), usage: u(4096, 0) });
+    expect(m.takeNotices().map((r) => r.content)).toEqual([GEMINI_MISS_WARNING]);
+  });
+  test("google: a tool added or dropped, and a shorter history, are exceptions", () => {
+    const one = { tools: [{ functionDeclarations: [{ name: "Read" }] }] };
+    expect(classifyRequest(gv(["a"]), gv(["a", "b"], one))).toBe("exception"); // a tool dropped
+    expect(classifyRequest(gv(["a"], one), gv(["a", "b"]))).toBe("exception"); // a tool added
+    expect(classifyRequest(gv(["a", "b", "c"]), gv(["a", "x"]))).toBe("exception"); // compaction or /rewind
+  });
+  test("google: an unmeasured finish keeps the last measured input as the bar", () => {
+    const m = createCacheMonitor(GEMINI_RULE);
+    m.record({ cacheKey: "k", body: G(["a"]), usage: u(12000, 0) });
+    m.record({ cacheKey: "k", body: G(["a", "b"]), usage: undefined }); // unmeasured: no miss, no reset
+    m.record({ cacheKey: "k", body: G(["a", "b", "c"]), usage: u(12000, 0) });
+    m.record({ cacheKey: "k", body: G(["a", "b", "c", "d"]), usage: u(12000, 0) });
+    expect(m.takeNotices().map((r) => r.content)).toEqual([GEMINI_MISS_WARNING]);
+  });
   test("google: an allowed exception starts a new chain", () => {
     const m = createCacheMonitor(GEMINI_RULE);
     m.record({ cacheKey: "k", body: G(["a"]), usage: u(12000, 0) });
