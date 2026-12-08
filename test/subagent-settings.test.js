@@ -12,7 +12,7 @@ const DEFAULTS = {
   maxModel: null, maxEffort: null, promptCheck: "on",
   routerMode: "off", routerModel: "haiku-high", routerTiming: "points", routerRows: true,
   routerBudget: 20, routerAuditBudget: 5, routerAuditModel: "opus-medium",
-  subagentProviders: null, foreignClassifierModel: "haiku", foreignAutoMode: "yolo", gptDefault: null,
+  subagentProviders: null, foreignClassifierModel: "haiku", foreignAutoMode: "yolo", gptDefault: null, geminiDefault: null,
 };
 
 suite("subagent settings", () => {
@@ -62,6 +62,11 @@ suite("subagent settings", () => {
   test("gptDefault keeps a model id and drops junk", () => {
     expect(normalizeSubagentSettings({ gptDefault: " GPT-6.1-Sol " }).gptDefault).toBe("gpt-6.1-sol");
     for (const v of [3, "", "gpt 6", "../x", null]) expect(normalizeSubagentSettings({ gptDefault: v }).gptDefault).toBeNull();
+  });
+  test("geminiDefault keeps a model id and drops junk", () => {
+    expect(normalizeSubagentSettings({ geminiDefault: " Gemini-4-Carbon " }).geminiDefault).toBe("gemini-4-carbon");
+    for (const v of [3, "", "gemini 4", "../x", null]) expect(normalizeSubagentSettings({ geminiDefault: v }).geminiDefault).toBeNull();
+    expect(normalizeSubagentSettings({ geminiDefault: "gemini-4-neon", gptDefault: "gpt-6-luna" })).toMatchObject({ geminiDefault: "gemini-4-neon", gptDefault: "gpt-6-luna" });
   });
   test("max is not a cap for effort", () => {
     expect(normalizeSubagentSettings({ subagentMaxEffort: "max" }).maxEffort).toBeNull();

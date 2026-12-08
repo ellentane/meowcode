@@ -1,5 +1,5 @@
 import { GOOGLE_ROWS, LINK, configDir, fixture, seedGoogle } from "./support/gemini-env.js";
-import { cleanProviders } from "./support/openai-env.js";
+import { ROWS, cleanProviders, seedOpenAI } from "./support/openai-env.js";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,12 +7,17 @@ import {
   AGY_UA_CL, AGY_UA_VERSION, CodeAssistError, GEMINI_HOST, GEMINI_USER_AGENT, codeAssist, fetchAvailableModels, geminiBaseUrl, geminiHeaders,
   geminiTransport, geminiUserAgent, loadCodeAssist, retrieveQuotaSummary, setGeminiTransport,
 } from "../customize/added/src/meow-gemini-api.js";
-import { _resetGeminiAuth } from "../customize/added/src/meow-gemini-auth.js";
+import { _resetGeminiAuth, removeLink, writeLink } from "../customize/added/src/meow-gemini-auth.js";
 import {
   LIST_MAX_AGE_MS, SUFFIX_LEVELS, googleListAgeMs, googleListFile, googleListedRows, readGoogleCache, readGoogleList, refreshGoogleList, removeGoogleList,
   writeGoogleList,
 } from "../customize/added/src/meow-gemini-models.js";
-import { _resetRegistry, setForeignSettingsReader } from "../customize/added/src/meow-models.js";
+import {
+  FOREIGN_ALIASES, _resetRegistry, addForeignEntries, aliasTarget, buildRegistry, foreignProviderOf, isForeignAlias, listedEntries, ownedLedgerFile,
+  providerInfo, readOwnedLedger, registryEntry, reloadForeignList, setForeignSettingsReader, signedInAtStart, signedInNow, unlistedRefusal,
+} from "../customize/added/src/meow-models.js";
+import { CONSERVATIVE, PROVIDERS } from "../customize/added/src/meow-models-hand.js";
+import { foreignPickerRows, foreignValidation } from "../customize/added/src/meow-provider-choice.js";
 
 const LIST = fixture("fetchAvailableModels.json"), NOW = Date.parse("2026-12-01T10:00:00Z");
 
@@ -196,4 +201,140 @@ test("retrieveQuotaSummary: its body, and malformed parts", async () => {
   expect(got).toEqual({ url: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary", body: { project: "proj-1" } });
   expect(await retrieveQuotaSummary("t", "p", reply({ groups: [null, { buckets: [{ bucketId: "gemini-weekly", window: "weekly", remainingFraction: "x" }, { bucketId: "gemini-5h", window: "5h", remainingFraction: 0 }] }] })))
     .toEqual([{ group: "", window: "5h", remaining: 0, resetTime: null }]);
+});
+
+// ---- Google in the registry and in model choice ---------------------------------------------------
+
+const NO_LIST = "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models";
+const NOT_LISTED = (id) => `${id} is not on your Antigravity plan's model list; /gemini models shows the models you can use.`;
+const ORBIT = { ...GOOGLE_ROWS[0], id: "orbit-1", displayName: "Orbit 1" };   // a Google id the gemini- prefix does not own
+
+test("the registry takes Google's listed rows; forced tool choice and effortPerRequest are false", () => {
+  const r = buildRegistry({ handKept: {}, facts: {}, listed: { google: googleListedRows(LIST) }, fakeEnabled: false });
+  expect(r.get("gemini-4-carbon")).toMatchObject({ provider: "google", planLabel: "Antigravity plan", displayName: "Gemini 4 Carbon", listed: true,
+    contextWindow: 1048576, maxOutput: 262144, effortLevels: ["low", "medium", "high"], defaultEffort: "medium",
+    effortForm: "suffix+thinkingLevel", effortPerRequest: false, forcedToolChoice: false, parallelToolCalls: true, imageInput: true, pdfInput: true, hasFacts: false });
+  const openai = buildRegistry({ handKept: {}, facts: {}, listed: { openai: [{ id: "gpt-x", maxOutput: 64000 }] }, fakeEnabled: false });
+  expect(openai.get("gpt-x").maxOutput).toBe(64000);
+});
+test("the conservative Google facts and its provider copy", () => {
+  expect(CONSERVATIVE.google).toEqual({ contextWindow: 128000, maxOutput: 32000, imageInput: false, pdfInput: false, imageLimits: null, effortPerRequest: false,
+    forcedToolChoice: false, parallelToolCalls: true, effortLevels: ["low", "medium", "high"], defaultEffort: "high", effortForm: "suffix+thinkingLevel" });
+  expect(PROVIDERS.google).toMatchObject({ planLine: "Using Antigravity plan", manageUsageUrl: null, modelsCommand: "/gemini models" });
+  expect([PROVIDERS.openai.modelsCommand, PROVIDERS.fake.modelsCommand]).toEqual(["/openai models", null]);
+});
+test("registry(): the cached list makes the ids exist, listed", () => {
+  seedGoogle(configDir);
+  expect(foreignProviderOf("gemini-4-hydrogen")).toBe("google"); expect(foreignProviderOf("Gemini-4-Neon[1m]")).toBe("google");
+  expect(registryEntry("gemini-4-carbon").listed).toBe(true);
+  // a suffixed id typed by the user is not accepted (spec section 4), and is still Google's (ruling B2): never the native route
+  expect(foreignProviderOf("gemini-4-neon-high")).toBe("google");
+  expect(registryEntry("gemini-4-neon-high")).toMatchObject({ provider: "google", listed: false, hasFacts: false });
+  expect(foreignValidation("gemini-4-neon-high")).toEqual({ valid: false, error: NOT_LISTED("gemini-4-neon-high") });
+  expect(unlistedRefusal(registryEntry("gemini-4-neon-high"))).toEqual({ code: "not_listed", message: NOT_LISTED("gemini-4-neon-high") });
+});
+test("a gemini-* id with no list and no ledger entry is Google's and refused, never routed natively", () => {
+  for (const id of ["gemini-9-zeta", "GEMINI-9-ZETA[1m]", "gemini-3-flash"]) expect(foreignProviderOf(id)).toBe("google");
+  expect(readOwnedLedger()).toEqual({});
+  expect(registryEntry("gemini-9-zeta")).toMatchObject({ id: "gemini-9-zeta", provider: "google", listed: false, contextWindow: 128000, effortForm: "suffix+thinkingLevel" });
+  expect(foreignValidation("gemini-9-zeta")).toEqual({ valid: false, error: "Gemini models need `/gemini login`" });
+  writeLink(LINK);
+  expect(foreignValidation("gemini-9-zeta")).toEqual({ valid: false, error: NO_LIST });
+  expect(foreignProviderOf("gemini")).toBe("google"); expect(foreignProviderOf("claude-gemini-x")).toBeNull(); expect(foreignProviderOf("geminix")).toBeNull();
+});
+test("linked with no list yet: Google's no-list text, for an id and for the alias", () => {   // m10
+  seedGoogle(configDir, { rows: null });
+  expect(signedInNow("google")).toBe(true);
+  expect(foreignValidation("gemini-4-neon")).toEqual({ valid: false, error: NO_LIST });
+  expect(foreignValidation("gemini")).toEqual({ valid: false, error: NO_LIST });
+  expect(unlistedRefusal(registryEntry("gemini-4-neon"))).toEqual({ code: "no_model_list", message: NO_LIST });
+});
+test("signedInAtStart is frozen at the first registry read; signedInNow follows the link record", () => {   // Review Focus 4
+  seedGoogle(configDir);
+  expect(signedInAtStart("google")).toBe(true); expect(signedInNow("google")).toBe(true);
+  removeLink(); expect(signedInAtStart("google")).toBe(true); expect(signedInNow("google")).toBe(false);
+  writeLink(LINK); expect(signedInNow("google")).toBe(true);
+  _resetRegistry(); removeLink(); expect(signedInAtStart("google")).toBe(false);
+  writeLink(LINK); expect(signedInAtStart("google")).toBe(false); reloadForeignList(); expect(signedInAtStart("google")).toBe(false);
+});
+test("the gemini alias: geminiDefault when it names a listed Google id, else the first listed row", () => {
+  seedGoogle(configDir);
+  expect(FOREIGN_ALIASES).toEqual({ gpt: "openai", gemini: "google" });
+  expect(isForeignAlias("gemini")).toBe(true); expect(foreignProviderOf("gemini")).toBe("google");
+  setForeignSettingsReader(() => ({})); expect(aliasTarget("gemini")).toBe("gemini-4-neon");
+  _resetRegistry(); setForeignSettingsReader(() => ({ geminiDefault: "gemini-4-carbon" })); expect(aliasTarget("gemini")).toBe("gemini-4-carbon");
+  expect(registryEntry("Gemini").id).toBe("gemini-4-carbon");
+  for (const bad of ["gpt-6.1-sol", "gemini-4-argon"]) { _resetRegistry(); setForeignSettingsReader(() => ({ geminiDefault: bad })); expect(aliasTarget("gemini")).toBe("gemini-4-neon"); }
+  _resetRegistry(); setForeignSettingsReader(() => ({ geminiDefault: "gemini-4-carbon", gptDefault: "gemini-4-hydrogen" }));
+  expect(aliasTarget("gemini")).toBe("gemini-4-carbon"); expect(aliasTarget("gpt")).toBeNull();   // each alias reads its own setting, from its own provider's list
+  cleanProviders(); _resetRegistry();
+  expect(aliasTarget("gemini")).toBeNull();
+  expect(registryEntry("gemini")).toMatchObject({ id: "gemini", provider: "google", hasFacts: false, listed: false, planLabel: "Antigravity plan" });
+});
+test("the alias placeholders carry the alias's display name", () => {   // m4
+  expect(registryEntry("gemini")).toMatchObject({ id: "gemini", displayName: "Gemini", knowledgeCutoff: null, contextWindow: 128000, maxOutput: 32000,
+    effortLevels: ["low", "medium", "high"], effortForm: "suffix+thinkingLevel" });
+  expect(registryEntry("gpt").displayName).toBe("GPT");
+});
+test("validation and picker rows for Google", () => {                       // Review Focus 4
+  seedGoogle(configDir);
+  expect(foreignValidation("gemini-4-neon")).toEqual({ valid: true }); expect(foreignValidation("gemini").valid).toBe(true);
+  removeLink(); expect(foreignValidation("gemini-4-neon")).toEqual({ valid: false, error: "Gemini models need `/gemini login`" });
+  writeLink(LINK);
+  expect(foreignPickerRows([]).filter(r => r.value.startsWith("gemini-"))).toEqual([
+    { value: "gemini-4-neon", label: "Gemini 4 Neon \u00b7 Antigravity plan", description: "Using Antigravity plan" },
+    { value: "gemini-4-carbon", label: "Gemini 4 Carbon \u00b7 Antigravity plan", description: "Using Antigravity plan" },
+    { value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen \u00b7 Antigravity plan", description: "Using Antigravity plan" }]);
+  expect(providerInfo("google").modelsCommand).toBe("/gemini models"); expect(providerInfo("openai").modelsCommand).toBe("/openai models");
+  expect(foreignPickerRows([{ value: "Gemini-4-Carbon" }]).map((r) => r.value)).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
+});
+test("a list cached while the process started unlinked offers no picker row", () => {
+  seedGoogle(configDir, { linked: false });
+  expect(listedEntries("google").length).toBe(3); expect(foreignPickerRows([])).toEqual([]);
+});
+test("both providers' lists side by side; OpenAI's answers are unchanged", () => {
+  seedOpenAI(configDir); seedGoogle(configDir);
+  expect(listedEntries().map((e) => e.id)).toEqual([...ROWS.map((r) => r.id), ...GOOGLE_ROWS.map((r) => r.id)]);
+  expect(listedEntries("google").map((e) => e.provider)).toEqual(["google", "google", "google"]);
+  expect(aliasTarget("gpt")).toBe("gpt-6.2-sol"); expect(aliasTarget("gemini")).toBe("gemini-4-neon");
+  expect(foreignValidation("gpt-6.2-sol")).toEqual({ valid: true });
+  expect(foreignPickerRows([]).map((r) => r.description)).toEqual([...ROWS.map(() => "Using ChatGPT plan \u00b7 https://chatgpt.com/settings/usage"), ...GOOGLE_ROWS.map(() => "Using Antigravity plan")]);
+});
+
+// ---- ownership (ruling B2): the ledger, dropped rows and the reload --------------------------------
+
+test("the ledger records Google's list rows", () => {
+  seedGoogle(configDir, { rows: [...GOOGLE_ROWS, ORBIT] });
+  expect(foreignProviderOf("orbit-1")).toBe("google");
+  expect(readOwnedLedger()).toEqual({ "gemini-4-neon": "google", "gemini-4-carbon": "google", "gemini-4-hydrogen": "google", "orbit-1": "google" });
+  removeGoogleList(); _resetRegistry();                                                      // the cache lost: the ledger still owns the id
+  expect(registryEntry("orbit-1")).toMatchObject({ provider: "google", listed: false });
+  expect(foreignValidation("orbit-1")).toEqual({ valid: false, error: NO_LIST });
+});
+test("a dropped Google id stays owned and unlisted after a restart", () => {
+  seedGoogle(configDir, { rows: [GOOGLE_ROWS[0], ORBIT] });
+  writeGoogleList([GOOGLE_ROWS[0]], NOW);
+  fs.rmSync(ownedLedgerFile(), { force: true }); _resetRegistry();                            // not the ledger: the cache's dropped rows own it
+  expect(registryEntry("orbit-1")).toMatchObject({ provider: "google", listed: false, displayName: "Orbit 1" });
+  expect(listedEntries("google").map((e) => e.id)).toEqual(["gemini-4-neon"]);
+  expect(foreignValidation("orbit-1")).toEqual({ valid: false, error: NOT_LISTED("orbit-1") });
+});
+test("a reload after refreshGoogleList lists a new row in the registry and in the catalog", async () => {
+  seedGoogle(configDir, { rows: [GOOGLE_ROWS[1]], fetchedAt: NOW });
+  setForeignSettingsReader(() => ({ geminiDefault: null }));
+  expect(aliasTarget("gemini")).toBe("gemini-4-carbon");                                     // frozen now
+  const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };
+  addForeignEntries(index);
+  expect(index.entriesById.has("gemini-4-neon")).toBe(false);
+  expect(await refreshGoogleList({ token: "t", project: "p", transport: async () => new Response(JSON.stringify(LIST)), now: NOW, force: true })).toBe(true);
+  expect(registryEntry("gemini-4-neon").listed).toBe(false);                                 // owned by its prefix, unlisted, until the reload
+  reloadForeignList();
+  expect(registryEntry("gemini-4-neon")).toMatchObject({ provider: "google", listed: true, contextWindow: 1048576, maxOutput: 262144 });
+  expect(index.entriesById.get("gemini-4-neon")).toMatchObject({ display_name: "Gemini 4 Neon", context: { window: 1048576, maximum_window: 1048576 },
+    max_output_tokens: { default: 262144, upper: 262144 }, default_effort: "high" });
+  expect(index.entriesById.get("gemini-4-neon[1m]")).toBe(index.entriesById.get("gemini-4-neon"));
+  expect(listedEntries("google").map((e) => e.id)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]);
+  expect(aliasTarget("gemini")).toBe("gemini-4-carbon");                                     // the alias keeps its target (ruling 13)
+  expect(signedInAtStart("google")).toBe(true);
+  expect(readOwnedLedger()).toMatchObject({ "gemini-4-neon": "google" });
 });

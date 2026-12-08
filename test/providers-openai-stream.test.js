@@ -211,5 +211,6 @@ test("the assembled translator", () => {
 });
 test("the plan line and the usage link (ProviderInfo)", () => {
   expect(providerInfo("openai")).toMatchObject({ planLine: "Using ChatGPT plan", manageUsageUrl: "https://chatgpt.com/settings/usage" });
-  for (const p of ["google", "fake"]) expect(providerInfo(p)).toMatchObject({ planLine: null, manageUsageUrl: null });
+  expect(providerInfo("google")).toMatchObject({ planLine: "Using Antigravity plan", manageUsageUrl: null });
+  expect(providerInfo("fake")).toMatchObject({ planLine: null, manageUsageUrl: null });
 });

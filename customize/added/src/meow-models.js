@@ -6,8 +6,9 @@
 // below) owns, unlisted, every id a provider's list ever gave, whatever the account.
 // Ownership never shrinks (ruling 68): an id the registry has owned stays owned for the process,
 // with the entry it was first built with, and an id a list drops is owned unlisted (the model
-// cache keeps it as dropped, so a restart owns it too). `gpt` and every `gpt-*` id are OpenAI's
-// whether listed or not: no other provider serves one. The provider fetch refuses an unlisted id.
+// cache keeps it as dropped, so a restart owns it too). `gpt` and every `gpt-*` id are OpenAI's,
+// and `gemini` and every `gemini-*` id Google's, whether listed or not: no other provider serves
+// one. The provider fetch refuses an unlisted id.
 // Learned context windows live apart from the registry (providers/windows.json) and are
 // applied on read. No network: this module only reads and writes those two small files.
 import crypto from "node:crypto";
@@ -18,6 +19,8 @@ import { CONSERVATIVE, FAKE_MODELS, HAND_KEPT, PLAN_CONTEXT_CAP, PROVIDERS } fro
 import { DOCS_FACTS } from "./meow-models-facts.js";
 import { fsyncDir, isSignedIn, providersDir, readStore } from "./meow-openai-auth.js";
 import { readOpenAIStart } from "./meow-openai-models.js";
+import { readLink } from "./meow-gemini-auth.js";
+import { readGoogleCache } from "./meow-gemini-models.js";
 
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 // Forks that stay off while the main model is foreign (they feed Claude-only side channels).
@@ -65,7 +68,7 @@ function fromSources(id, provider, facts, listedRow, hand, listed = !!listedRow)
     hasFacts: !!facts,
     listed,
     contextWindow: listedRow?.contextWindow ?? Math.min(f?.contextWindow ?? base.contextWindow, hand?.contextCap ?? PLAN_CONTEXT_CAP[provider] ?? Infinity),
-    maxOutput: f?.maxOutput ?? base.maxOutput,
+    maxOutput: listedRow?.maxOutput ?? f?.maxOutput ?? base.maxOutput,
     effortLevels: listedRow?.effortLevels?.length ? listedRow.effortLevels : f?.effortLevels ?? base.effortLevels,
     defaultEffort: listedRow?.effortLevels?.length ? listedRow.defaultEffort : f?.defaultEffort ?? base.defaultEffort,
     effortForm: base.effortForm,
@@ -123,13 +126,28 @@ export function buildRegistry({ handKept, facts, listed, unlisted, ledger, fakeE
   return registry;
 }
 
-// What the process saw of the OpenAI account when the registry was first used: whether it was
-// signed in, and the active account's cached list. Frozen for the session; signedInAtStart reads
-// it. The rows are the list until reloadForeignList reads the cache again.
+// Each provider's cached list, { rows, dropped }: OpenAI's for the active account, Google's from
+// models-google.json. Never throws.
+function readLists(openai = readOpenAIStart()) {
+  const google = readGoogleCache();
+  return {
+    openai: { rows: openai.rows, dropped: openai.dropped ?? [] },
+    google: { rows: google?.rows ?? [], dropped: google?.dropped ?? [] },
+  };
+}
+
+// What the process saw when the registry was first used: whether each provider was signed in
+// (OpenAI's token file, Google's link record), and each provider's cached list. Frozen for the
+// session; signedInAtStart reads it. The lists are the lists until reloadForeignList reads the
+// caches again.
 let start = null;
-let cachedOpenAI = null; // { rows, dropped } read by the last reloadForeignList
-const openaiStart = () => (start ??= readOpenAIStart());
-const openaiCache = () => cachedOpenAI ?? openaiStart();
+let cachedLists = null; // the lists read by the last reloadForeignList
+function readStart() {
+  const openai = readOpenAIStart();
+  return { signedIn: { openai: openai.signedIn, google: readLink() !== null }, lists: readLists(openai) };
+}
+const startSnapshot = () => (start ??= readStart());
+const lists = () => cachedLists ?? startSnapshot().lists;
 
 // Every entry the registry has owned in this process, as it was first built: a later list changes
 // only whether it is listed, never its fields, so a reload never changes the request an in-use
@@ -142,12 +160,14 @@ const withListed = (entry, listed) => (entry.listed === listed ? entry : freezeE
 let memo = null;
 function registry() {
   if (!memo) {
-    const { rows, dropped } = openaiCache();
+    const byProvider = Object.entries(lists());
     const ledger = readOwnedLedger();
     const built = buildRegistry({
-      handKept: HAND_KEPT, facts: DOCS_FACTS, listed: { openai: rows }, unlisted: { openai: dropped ?? [] }, ledger, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER,
+      handKept: HAND_KEPT, facts: DOCS_FACTS, ledger, fakeEnabled: !!process.env.MEOWCODE_FAKE_PROVIDER,
+      listed: Object.fromEntries(byProvider.map(([provider, { rows }]) => [provider, rows])),
+      unlisted: Object.fromEntries(byProvider.map(([provider, { dropped }]) => [provider, dropped])),
     });
-    recordListOwned(built, { openai: [...rows, ...(dropped ?? [])] }, ledger);
+    recordListOwned(built, Object.fromEntries(byProvider.map(([provider, { rows, dropped }]) => [provider, [...rows, ...dropped]])), ledger);
     memo = new Map();
     for (const [key, entry] of built) {
       let kept = everOwned.get(key);
@@ -161,7 +181,7 @@ function registry() {
 }
 
 // An id no list or facts row names, owned by the provider its prefix names: conservative, unlisted.
-const PREFIX_OWNERS = [["gpt-", "openai"]];
+const PREFIX_OWNERS = [["gpt-", "openai"], ["gemini-", "google"]];
 const strays = new Map();
 function strayEntry(key) {
   const owner = PREFIX_OWNERS.find(([prefix]) => key.startsWith(prefix))?.[1];
@@ -172,15 +192,18 @@ function strayEntry(key) {
 
 // ---- aliases and the sign-in snapshot --------------------------------------------------------------
 
-// An alias names a provider's default model; the provider owns the alias name itself.
-export const FOREIGN_ALIASES = Object.freeze({ gpt: "openai" });
+// An alias names a provider's default model; the provider owns the alias name itself. Each alias
+// reads its own setting, `<alias>Default` (gptDefault, geminiDefault).
+export const FOREIGN_ALIASES = Object.freeze({ gpt: "openai", gemini: "google" });
+// What an alias with no target shows as its model's name.
+const ALIAS_NAMES = Object.freeze({ gpt: "GPT", gemini: "Gemini" });
 const aliasKey = (name) => {
   const key = typeof name === "string" ? keyOf(name) : null;
   return key !== null && Object.hasOwn(FOREIGN_ALIASES, key) ? key : null;
 };
 export const isForeignAlias = (name) => aliasKey(name) !== null;
 
-// The reader of the user's settings (`{ gptDefault }`), installed by meow-provider-client.js; null
+// The reader of the user's settings (`{ gptDefault?, geminiDefault? }`), installed by meow-provider-client.js; null
 // uninstalls it (tests). It cannot be imported here: it lives in the built tree and reads the
 // global config, which throws until upstream has allowed config reads.
 let settingsReader = null;
@@ -197,7 +220,7 @@ export function setForeignLog(fn) {
 
 // The ids of the provider's list, in the list's order, that the registry owns and lists.
 function listedIds(provider) {
-  const rows = provider === "openai" ? openaiCache().rows : [];
+  const rows = Object.hasOwn(lists(), provider) ? lists()[provider].rows : [];
   const reg = registry();
   return rows.map((row) => row.id.toLowerCase()).filter((id) => reg.get(id)?.provider === provider && reg.get(id).listed);
 }
@@ -249,14 +272,17 @@ export function aliasTarget(name) {
 }
 
 // Whether the provider was signed in when the process started (frozen: it decides the aliases, the
-// Agent enum and the guide), and whether it is now (read from the token file on every call).
+// Agent enum and the guide), and whether it is now (read on every call: OpenAI's token file,
+// Google's link record).
 export function signedInAtStart(provider) {
   if (provider === "fake") return true;
-  return provider === "openai" ? openaiStart().signedIn : false;
+  return startSnapshot().signedIn[provider] === true;
 }
 export function signedInNow(provider) {
   if (provider === "fake") return true;
-  return provider === "openai" ? isSignedIn(readStore()) : false;
+  if (provider === "openai") return isSignedIn(readStore());
+  if (provider === "google") return readLink() !== null;
+  return false;
 }
 
 // The providers a subagent may run on. The saved list when there is one, else OpenAI when it was
@@ -274,7 +300,7 @@ const placeholders = new Map();
 function placeholderFor(key) {
   if (!placeholders.has(key)) {
     const provider = FOREIGN_ALIASES[key];
-    placeholders.set(key, finishEntry(key, { ...CONSERVATIVE[provider], provider, displayName: key.toUpperCase(), hasFacts: false, knowledgeCutoff: null }));
+    placeholders.set(key, finishEntry(key, { ...CONSERVATIVE[provider], provider, displayName: ALIAS_NAMES[key] ?? key, hasFacts: false, knowledgeCutoff: null }));
   }
   return placeholders.get(key);
 }
@@ -285,8 +311,9 @@ function placeholderFor(key) {
 // has given the registry, for any account. Read at each build as an unlisted source, so an id once
 // listed stays its provider's after the model cache is lost, corrupted or replaced by another
 // account's (/openai login --new): the fetch refuses it until a list holds it again, and it never
-// reaches the first-party route. Only list rows are written (listed or dropped); docs facts and the
-// gpt-* prefix own their ids anyway. Entries pass buildRegistry's refusals, like list rows.
+// reaches the first-party route. Only list rows are written (listed or dropped), every provider's;
+// docs facts and the gpt-* and gemini-* prefixes own their ids anyway. Entries pass buildRegistry's
+// refusals, like list rows.
 const LEDGER_VERSION = 1;
 export const ownedLedgerFile = () => path.join(providersDir(), "owned.json");
 const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -515,16 +542,16 @@ export function addForeignEntries(index) {
   return index;
 }
 
-// The account's list changed (a refresh wrote the cache, or the account did): list the ids the
-// cached list now holds, own the new ones, keep every id already owned (unlisted when the list
-// dropped it, with the fields it was first built with), and bring upstream's catalog index, if it is
-// built, up to date so a new id has its capabilities, its window and no "unrecognized model"
-// warning. The sign-in snapshot stays as it was at start, and so does an alias target already
-// found, listed or not (aliasTarget).
+// An account's list changed (a refresh wrote a cache, a login or logout did, or the account did):
+// read every provider's cached list again, list the ids they now hold, own the new ones, keep every
+// id already owned (unlisted when its list dropped it, with the fields it was first built with),
+// and bring upstream's catalog index, if it is built, up to date so a new id has its capabilities,
+// its window and no "unrecognized model" warning. Called after every write of either list. The
+// sign-in snapshot stays as it was at start, and so does an alias target already found, listed or
+// not (aliasTarget).
 export function reloadForeignList() {
-  openaiStart(); // take the sign-in snapshot first: a reload caused by a login must not be what start saw
-  const { rows, dropped } = readOpenAIStart();
-  cachedOpenAI = { rows, dropped };
+  startSnapshot(); // take the sign-in snapshot first: a reload caused by a login must not be what start saw
+  cachedLists = readLists();
   memo = null;
   strays.clear();
   if (catalogIndex) addForeignEntries(catalogIndex);
@@ -579,7 +606,7 @@ export function _resetRegistry() {
   memo = null;
   learned = null;
   start = null;
-  cachedOpenAI = null;
+  cachedLists = null;
   everOwned.clear();
   strays.clear();
   frozenTargets.clear();

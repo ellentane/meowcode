@@ -14,8 +14,7 @@ import { ProviderAuthError, fsyncDir, loopbackOverride, providersDir } from "../
 const ADDED = path.join(new URL(".", import.meta.url).pathname, "..", "customize", "added", "src");
 const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : ADDED;
 
-// Task 4 adds meow-gemini-models.js here.
-const FIRST = ["meow-openai-auth.js", "meow-gemini-auth.js", "meow-models.js"];
+const FIRST = ["meow-openai-auth.js", "meow-gemini-auth.js", "meow-gemini-models.js", "meow-models.js"];
 
 // Every module a source names: `import ... from "x"`, a bare `import "x"`, `export ... from "x"`,
 // over any number of lines.

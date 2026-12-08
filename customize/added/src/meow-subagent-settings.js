@@ -21,6 +21,8 @@
 //                        while yolo is on (meow-auto-yolo.js, patch 83-foreign-auto-yolo.js)
 //   gptDefault           the model the `gpt` alias names: a model id (lower-cased), null = the first
 //                        model on the account's list; an id that is not listed falls back at use
+//   geminiDefault        the model the `gemini` alias names, by the same rule: null = the first
+//                        Google model in the Antigravity list's order
 // The router replaces self-routing: an old subagentSelfRouting true, with no routerMode saved
 // yet, reads as shadow, so the router watches without acting until the user turns it on.
 // Anything else in the file (an old build, a hand edit) reads as the default.
@@ -87,6 +89,7 @@ export function normalizeSubagentSettings(raw) {
     foreignClassifierModel: helperModel(c.foreignClassifierModel, "haiku"),
     foreignAutoMode: pick(FOREIGN_AUTO_MODE_CHOICES, c.foreignAutoMode, "yolo"),
     gptDefault: modelId(c.gptDefault),
+    geminiDefault: modelId(c.geminiDefault),
   };
 }
 

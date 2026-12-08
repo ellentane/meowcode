@@ -65,8 +65,8 @@ test("merge: modalities, cutoff, parallel calls and wire map", () => {
     handKept: { "gem-a": { knowledgeCutoff: "June 2026", displayName: "Gem A" } },
     facts: { "gem-a": { provider: "google", modalities: ["text", "image", "pdf"] } },
     listed: { google: [{ id: "gem-b", imageInput: true, parallelToolCalls: true }] }, fakeEnabled: false });
-  expect(r.get("gem-a")).toMatchObject({ imageInput: true, pdfInput: true, knowledgeCutoff: "June 2026", displayName: "Gem A", parallelToolCalls: false,
-    effortForm: "thinkingLevel", effortWire: { low: "low", high: "high" }, planLabel: "Antigravity plan" });
+  expect(r.get("gem-a")).toMatchObject({ imageInput: true, pdfInput: true, knowledgeCutoff: "June 2026", displayName: "Gem A", parallelToolCalls: true,
+    effortForm: "suffix+thinkingLevel", effortWire: { low: "low", medium: "medium", high: "high" }, planLabel: "Antigravity plan" });
   expect(r.get("gem-b")).toMatchObject({ imageInput: true, pdfInput: false, parallelToolCalls: true, displayName: "gem-b", knowledgeCutoff: null });
 });
 test("the catalog entry for fake-sol", () => {

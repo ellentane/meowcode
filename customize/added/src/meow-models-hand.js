@@ -26,7 +26,7 @@ export const PROVIDERS = {
     signedOut: "Gemini models need `/gemini login`",
     signedOutAfterRefresh: "Signed out of Google: sign in again in agy, then run `/gemini login`",
     idTag: "gg",
-    planLine: null,
+    planLine: "Using Antigravity plan",
     manageUsageUrl: null,
     listName: "Antigravity",
     modelsCommand: "/gemini models",
@@ -60,6 +60,8 @@ export const CONSERVATIVE = {
     defaultEffort: "medium",
     effortForm: "reasoning.effort",
   },
+  // Live test #8, #9, #24 and #33: the suffixed id plus its thinkingLevel carries the effort, a
+  // changed effort misses the cache, parallel calls work and toolConfig is ignored.
   google: {
     contextWindow: 128000,
     maxOutput: 32000,
@@ -67,11 +69,11 @@ export const CONSERVATIVE = {
     pdfInput: false,
     imageLimits: null,
     effortPerRequest: false,
-    forcedToolChoice: true,
-    parallelToolCalls: false,
-    effortLevels: ["low", "high"],
+    forcedToolChoice: false,
+    parallelToolCalls: true,
+    effortLevels: ["low", "medium", "high"],
     defaultEffort: "high",
-    effortForm: "thinkingLevel",
+    effortForm: "suffix+thinkingLevel",
   },
 };
 
