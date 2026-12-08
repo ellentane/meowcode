@@ -13,7 +13,7 @@ import { LINK } from "./support/gemini-env.js";
 import { ProviderAuthError } from "../customize/added/src/meow-provider-errors.js";
 import { PROVIDERS } from "../customize/added/src/meow-models-hand.js";
 import {
-  AGY_TIMEOUT_MS, AUTH_MESSAGES, GeminiAuthProblem, KEYRING_ARGS, KEYRING_TIMEOUT_MS, MISSING_PROGRAM, REFRESH_MARGIN_MS,
+  AGY_TIMEOUT_MS, AUTH_MESSAGES, GeminiAuthProblem, KEYRING_ARGS, KEYRING_TIMEOUT_MS, KILL_GRACE_MS, MISSING_PROGRAM, REFRESH_MARGIN_MS,
   _resetGeminiAuth, createGeminiAuth, defaultGeminiDeps, geminiAuth, linkFile, readLink, removeLink, writeLink,
 } from "../customize/added/src/meow-gemini-auth.js";
 
@@ -40,7 +40,7 @@ function restoreEnv(vars) {
   for (const [key, value] of Object.entries(vars)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
 }
 const tempScript = (name, body) => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), `${name}-`)), name);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), `meowcode-${name}-`)), name);
   fs.writeFileSync(file, body, { mode: 0o755 });
   return file;
 };
@@ -262,33 +262,81 @@ test("with the fake provider on, unset program overrides never reach the real pr
 });
 test("the default run: secret-tool's output and exit code, an absent program, and a program that cannot start", async () => {
   const saved = { MEOWCODE_SECRET_TOOL: process.env.MEOWCODE_SECRET_TOOL, MEOWCODE_AGY: process.env.MEOWCODE_AGY };
+  const made = []; const script = (name, body) => { const f = tempScript(name, body); made.push(path.dirname(f)); return f; };
   try {
-    process.env.MEOWCODE_SECRET_TOOL = tempScript("secret-tool", '#!/bin/sh\nprintf \'%s\' "$*"\necho oops >&2\nexit 3\n');
+    process.env.MEOWCODE_SECRET_TOOL = script("secret-tool", '#!/bin/sh\nprintf \'%s\' "$*"\necho oops >&2\nexit 3\n');
     expect(await defaultGeminiDeps().run("secret-tool", KEYRING_ARGS, { timeoutMs: 5000 }))
       .toMatchObject({ code: 3, stdout: KEYRING_ARGS.join(" "), stderr: "oops\n", timedOut: false, missing: false });
-    process.env.MEOWCODE_AGY = tempScript("agy", "#!/bin/sh\necho noisy\nexit 0\n");
+    process.env.MEOWCODE_AGY = script("agy", "#!/bin/sh\necho noisy\nexit 0\n");
     expect(await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 5000 })).toMatchObject({ code: 0, stdout: "", stderr: "", timedOut: false });
     expect(defaultGeminiDeps().which("agy")).toBe(process.env.MEOWCODE_AGY);
     process.env.MEOWCODE_AGY = path.join(os.tmpdir(), "meowcode-no-such-dir", "agy");
     expect(await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 5000 })).toMatchObject({ missing: true });
-    const notExec = tempScript("agy", "#!/bin/sh\nexit 0\n"); fs.chmodSync(notExec, 0o644); process.env.MEOWCODE_AGY = notExec;
+    const notExec = script("agy", "#!/bin/sh\nexit 0\n"); fs.chmodSync(notExec, 0o644); process.env.MEOWCODE_AGY = notExec;
     expect((await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 5000 })).spawnError).toBe("EACCES");
-  } finally { restoreEnv(saved); }
+  } finally { restoreEnv(saved); for (const d of made) fs.rmSync(d, { recursive: true, force: true }); }
 });
+// Whether process group `pgid` is gone (kill -0 says ESRCH), polled for up to `withinMs`.
+async function groupGone(pgid, withinMs) {
+  const until = Date.now() + withinMs;
+  for (;;) {
+    try { process.kill(-pgid, 0); } catch (e) { if (e.code === "ESRCH") return true; throw e; }
+    if (Date.now() >= until) return false;
+    await Bun.sleep(50);
+  }
+}
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === "ESRCH") return false; throw e; } };
+// A program whose helper ignores SIGTERM and writes its pid to a file beside the script.
+const stubbornScript = (name) => {
+  const file = tempScript(name, "");
+  const pidFile = path.join(path.dirname(file), "helper.pid");
+  fs.writeFileSync(file, `#!/bin/sh\n(trap '' TERM; exec sleep 30) &\necho $! > '${pidFile}'\nsleep 30\n`, { mode: 0o755 });
+  return { file, helperPid: () => Number(fs.readFileSync(pidFile, "utf8").trim()) };
+};
+
 test("a child that never closes its pipes still times out at the limit", async () => {   // Review Focus 1
-  const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-hang-")), "agy");
-  fs.writeFileSync(script, "#!/bin/sh\n(sleep 30) &\nsleep 30\n", { mode: 0o755 });
+  const script = tempScript("agy", "#!/bin/sh\n(sleep 30) &\nsleep 30\n");
   const saved = process.env.MEOWCODE_AGY; process.env.MEOWCODE_AGY = script;
   try {
     const t0 = Date.now(); const r = await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 300 });
     expect(r.timedOut).toBe(true); expect(Date.now() - t0).toBeLessThan(3000);
-  } finally { restoreEnv({ MEOWCODE_AGY: saved }); }
+    expect(await groupGone(r.pid, KILL_GRACE_MS + 1000)).toBe(true);
+  } finally { restoreEnv({ MEOWCODE_AGY: saved }); fs.rmSync(path.dirname(script), { recursive: true, force: true }); }
 });
 test("a secret-tool whose helper keeps its pipes open still times out at the limit", async () => {
   const saved = process.env.MEOWCODE_SECRET_TOOL;
-  process.env.MEOWCODE_SECRET_TOOL = tempScript("secret-tool", "#!/bin/sh\n(sleep 30) &\necho partial\nexit 0\n");
+  const script = tempScript("secret-tool", "#!/bin/sh\n(sleep 30) &\necho partial\nexit 0\n");
+  process.env.MEOWCODE_SECRET_TOOL = script;
   try {
     const t0 = Date.now(); const r = await defaultGeminiDeps().run("secret-tool", KEYRING_ARGS, { timeoutMs: 300 });
     expect(r.timedOut).toBe(true); expect(Date.now() - t0).toBeLessThan(3000);
-  } finally { restoreEnv({ MEOWCODE_SECRET_TOOL: saved }); }
+    expect(await groupGone(r.pid, KILL_GRACE_MS + 1000)).toBe(true);
+  } finally { restoreEnv({ MEOWCODE_SECRET_TOOL: saved }); fs.rmSync(path.dirname(script), { recursive: true, force: true }); }
+});
+test("a timed-out program's helper that ignores SIGTERM is killed with its group after the grace", async () => {
+  const { file, helperPid } = stubbornScript("agy");
+  const saved = process.env.MEOWCODE_AGY; process.env.MEOWCODE_AGY = file;
+  try {
+    const r = await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 300 });
+    expect(r.timedOut).toBe(true);
+    const helper = helperPid();
+    expect(alive(helper)).toBe(true);                                             // SIGTERM alone did not end it
+    await Bun.sleep(KILL_GRACE_MS + 300);
+    expect(() => process.kill(helper, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(await groupGone(r.pid, 0)).toBe(true);
+  } finally { restoreEnv({ MEOWCODE_AGY: saved }); fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+});
+test("a process that exits before the grace ends still kills a timed-out group on its way out", async () => {
+  const { file, helperPid } = stubbornScript("agy");
+  const mod = new URL("../customize/added/src/meow-gemini-auth.js", import.meta.url).pathname;
+  const code = `const m = await import(${JSON.stringify(mod)}); const r = await m.defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 300 }); console.log(JSON.stringify(r)); process.exit(0);`;
+  try {
+    const proc = Bun.spawn(["bun", "-e", code], { env: { ...process.env, MEOWCODE_AGY: file }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [out, , status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect([status, JSON.parse(out).timedOut]).toEqual([0, true]);
+    const helper = helperPid();
+    const until = Date.now() + KILL_GRACE_MS / 2;                                 // well before the grace would have ended
+    while (alive(helper) && Date.now() < until) await Bun.sleep(50);
+    expect(alive(helper)).toBe(false);
+  } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
 });

@@ -28,7 +28,7 @@ const LINK_FILE_NAME = "google.json";
 // The link record's fields, in the order they are written (spec section 9); nothing else is kept.
 const LINK_FIELDS = Object.freeze(["version", "source", "email", "project", "tier", "linkedAt", "noticeShownAt"]);
 const DETAIL_MAX = 120;
-const KILL_GRACE_MS = 2000;
+export const KILL_GRACE_MS = 2000;
 const NOT_MOVED_LINE = "agy did not move the token's expiry; using the current token until it expires";
 
 // Spec section 9, "Link failures": the text a request ends with, and /gemini login's.
@@ -65,14 +65,35 @@ function programsNow(env = process.env) {
 
 const result = (fields) => ({ code: null, stdout: "", stderr: "", timedOut: false, missing: false, ...fields });
 
-// Runs `program` with stdin closed. agy's output is discarded (spec section 10); secret-tool's is
-// read. At `timeoutMs` the child is sent SIGTERM (SIGKILL after a grace) and the call resolves at
-// once, never waiting on the pipes, which a grandchild may hold open. A program that is not there
-// resolves `missing`; one that cannot start for another reason resolves `spawnError` (its code).
+// Process groups that were sent SIGTERM at a timeout and are owed a SIGKILL once the grace ends.
+// The grace timer does not hold the process open, so an exit before it fires sends the SIGKILL
+// from the exit hook instead: no helper of a timed-out program outlives this process.
+const owedKill = new Set();
+let exitHooked = false;
+function signalGroup(pgid, signal) {
+  try { process.kill(-pgid, signal); } catch {}   // ESRCH: the group is gone already
+}
+function endGroup(pgid) {
+  signalGroup(pgid, "SIGTERM");
+  owedKill.add(pgid);
+  if (!exitHooked) {
+    exitHooked = true;
+    process.on("exit", () => { for (const g of owedKill) signalGroup(g, "SIGKILL"); owedKill.clear(); });
+  }
+  const hard = setTimeout(() => { owedKill.delete(pgid); signalGroup(pgid, "SIGKILL"); }, KILL_GRACE_MS);
+  hard.unref?.();
+}
+
+// Runs `program` with stdin closed, as the leader of its own process group. agy's output is
+// discarded (spec section 10); secret-tool's is read. At `timeoutMs` the whole group is sent
+// SIGTERM, and SIGKILL after KILL_GRACE_MS whether or not it is still there, so a helper the
+// program started goes too; the call resolves at once, never waiting on the pipes, which such a
+// helper may hold open. A program that is not there resolves `missing`; one that cannot start for
+// another reason resolves `spawnError` (its code).
 async function runProgram(program, args, { timeoutMs, quiet }) {
   let proc;
   try {
-    proc = Bun.spawn([program, ...args], { stdin: "ignore", stdout: quiet ? "ignore" : "pipe", stderr: quiet ? "ignore" : "pipe" });
+    proc = Bun.spawn([program, ...args], { detached: true, stdin: "ignore", stdout: quiet ? "ignore" : "pipe", stderr: quiet ? "ignore" : "pipe" });
   } catch (e) {
     if (e?.code === "ENOENT") return result({ missing: true });
     return result({ spawnError: String(e?.code ?? e?.message ?? e).slice(0, DETAIL_MAX) });
@@ -88,11 +109,9 @@ async function runProgram(program, args, { timeoutMs, quiet }) {
   try {
     const done = await Promise.race([finished, limit]);
     if (done === null) {
-      try { proc.kill("SIGTERM"); } catch {}
-      const hard = setTimeout(() => { try { if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL"); } catch {} }, KILL_GRACE_MS);
-      hard.unref?.();
+      endGroup(proc.pid);
       try { proc.unref(); } catch {}
-      return result({ timedOut: true });
+      return result({ timedOut: true, pid: proc.pid });
     }
     const [code, stdout, stderr] = done;
     return result({ code, stdout, stderr, signal: proc.signalCode ?? null });
