@@ -18,7 +18,8 @@ import { createOpenAIAuth } from "../customize/added/src/meow-openai-auth.js";
 import { openaiTranslator } from "../customize/added/src/meow-openai-wire.js";
 import { _resetProviderState, createProviderFetch, registerProvider } from "../customize/added/src/meow-provider-fetch.js";
 import {
-  MAX_STREAMS, MISS_WARNING, cacheMonitor, cacheSummary, classifyRequest, createCacheMonitor, requestView, takeProviderNotices,
+  GEMINI_MISS_WARNING, GEMINI_RULE, MAX_STREAMS, MISS_WARNING, OPENAI_RULE, cacheMonitor, cacheSummary, classifyRequest, createCacheMonitor,
+  geminiCacheMonitor, geminiCacheSummary, geminiRequestView, queueProviderNotice, requestView, takeProviderNotices,
 } from "../customize/added/src/meow-cache-monitor.js";
 
 const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : null;
@@ -198,6 +199,107 @@ describe("the monitor", () => {
     expect(cacheSummary()).toMatchObject({ requests: 3, keys: 1 });
     expect(takeProviderNotices().map((r) => r.content)).toEqual([MISS_WARNING]); expect(takeProviderNotices()).toEqual([]);
     cacheMonitor.reset();
+  });
+});
+
+// Google's rule (Plan 2 Task 7, spec section 7 (c)): the implicit cache reads back the previous
+// request's prompt minus its last 2,049 tokens (the live report's measurements), so a request
+// misses when it read less than half of that, and only after a prompt of at least 4,096 tokens.
+const G = (items, over = {}) => JSON.stringify({ project: "p", model: "gemini-4-neon-high", request: { contents: items.map((t) => ({ role: "user", parts: [{ text: t }] })),
+  systemInstruction: { role: "user", parts: [{ text: "POINTER" }] }, tools: [{ functionDeclarations: [{ name: "Read" }, { name: "Bash" }] }],
+  generationConfig: { maxOutputTokens: 262144, thinkingConfig: { includeThoughts: true, thinkingLevel: "HIGH" } }, ...over } });
+const gv = (items, over) => geminiRequestView(G(items, over));
+
+describe("google's rule", () => {
+  test("geminiRequestView keeps digests and names, never the body", () => {
+    const T = [{ functionDeclarations: [{ name: "Read" }, { name: "Bash" }] }];
+    expect(gv(["a", "b"])).toEqual({
+      model: "gemini-4-neon-high", effort: "HIGH", tools: sha(T), toolNames: ["Bash", "Read"],
+      instructions: sha({ role: "user", parts: [{ text: "POINTER" }] }),
+      items: [sha({ role: "user", parts: [{ text: "a" }] }), sha({ role: "user", parts: [{ text: "b" }] })],
+    });
+    expect(gv(["a"], { generationConfig: {} }).effort).toBe("none");
+    expect(gv(["a"], { tools: undefined, systemInstruction: undefined })).toMatchObject({ tools: sha(null), toolNames: [], instructions: sha(null) });
+    for (const bad of ["not json", "", "[1]", "null", undefined, null, 42]) expect(geminiRequestView(bad)).toBeNull();
+  });
+  test("google: the view classifies like OpenAI's", () => {
+    expect(classifyRequest(gv(["a"]), gv(["a", "b"]))).toBe("extends");
+    expect(classifyRequest(gv(["a"]), geminiRequestView(G(["a", "b"]).replace("gemini-4-neon-high", "gemini-4-neon-low")))).toBe("exception"); // an effort change
+    expect(classifyRequest(gv(["S1 a"]), gv(["S2 a", "b"]))).toBe("exception"); // the system part changed
+    expect(classifyRequest(gv(["a"]), gv(["a", "b"], { tools: [{ functionDeclarations: [{ name: "Bash" }, { name: "Read" }] }] }))).toBe("rewrite"); // reordered tools count
+    expect(geminiRequestView("{oops")).toBeNull();
+  });
+  test("google: reading back the previous prompt minus 2,049 is a hit (agy's own numbers)", () => {
+    const m = createCacheMonitor(GEMINI_RULE);
+    m.record({ cacheKey: "k", streamKey: "k", body: G(["a"]), usage: u(11448, 0) });
+    m.record({ cacheKey: "k", streamKey: "k", body: G(["a", "b"]), usage: u(11999, 9399) });
+    m.record({ cacheKey: "k", streamKey: "k", body: G(["a", "b", "c"]), usage: u(12119, 9950) });
+    expect(m.takeNotices()).toEqual([]);
+    expect(m.summary()).toEqual({ requests: 3, keys: 1, inputTokens: 11999 + 12119, cachedTokens: 9399 + 9950, hitRate: (9399 + 9950) / (11999 + 12119) });
+  });
+  test("google: below half of the previous prompt minus 2,049 is a miss; two in a row warn once, with Google's text", () => {
+    const m = createCacheMonitor(GEMINI_RULE), items = [];
+    for (let i = 0; i < 5; i++) { items.push(String(i)); m.record({ cacheKey: "k", streamKey: "k", body: G([...items]), usage: u(12000 + i, 0) }); }
+    expect(m.takeNotices().map((r) => r.content)).toEqual([GEMINI_MISS_WARNING]);
+  });
+  test("google: the boundary is half of the previous prompt minus 2,049", () => {
+    // prev 10049 -> (10049 - 2049) / 2 = 4000: 4000 cached is a hit, 3999 a miss.
+    const run = (cached) => {
+      const m = createCacheMonitor(GEMINI_RULE);
+      m.record({ cacheKey: "k", body: G(["a"]), usage: u(10049, 0) });
+      m.record({ cacheKey: "k", body: G(["a", "b"]), usage: u(10049, cached) });
+      m.record({ cacheKey: "k", body: G(["a", "b", "c"]), usage: u(10049, cached) });
+      return m.takeNotices().length;
+    };
+    expect(run(4000)).toBe(0);
+    expect(run(3999)).toBe(1);
+    // OpenAI's rule would call 4000 of 10049 a miss.
+    const o = createCacheMonitor(OPENAI_RULE);
+    for (const items of [["a"], ["a", "b"], ["a", "b", "c"]]) o.record({ cacheKey: "k", body: B(items), usage: u(10049, 4000) });
+    expect(o.takeNotices().map((r) => r.content)).toEqual([MISS_WARNING]);
+  });
+  test("google: a previous prompt under 4,096 tokens never counts", () => {
+    const m = createCacheMonitor(GEMINI_RULE);
+    for (const items of [["a"], ["a", "b"], ["a", "b", "c"]]) m.record({ cacheKey: "k", body: G(items), usage: u(3000, 0) });
+    for (const items of [["a", "b", "c", "d"], ["a", "b", "c", "d", "e"]]) m.record({ cacheKey: "k", body: G(items), usage: u(4095, 0) });
+    expect(m.takeNotices()).toEqual([]);
+    expect(m.summary().requests).toBe(5);
+  });
+  test("google: an allowed exception starts a new chain", () => {
+    const m = createCacheMonitor(GEMINI_RULE);
+    m.record({ cacheKey: "k", body: G(["a"]), usage: u(12000, 0) });
+    m.record({ cacheKey: "k", body: G(["a", "b"]), usage: u(12000, 0) }); // a miss
+    m.record({ cacheKey: "k", body: G(["a", "b", "c"]).replace("gemini-4-neon-high", "gemini-4-neon-low"), usage: u(12000, 0) }); // a new wire id
+    m.record({ cacheKey: "k", body: G(["a", "b", "c", "d"]).replace("gemini-4-neon-high", "gemini-4-neon-low"), usage: u(12000, 0) }); // a miss
+    expect(m.takeNotices()).toEqual([]);
+  });
+  test("google: an OpenAI body is unreadable to Google's view and skipped", () => {
+    const m = createCacheMonitor(GEMINI_RULE);
+    m.record({ cacheKey: "k", body: B(["a"]), usage: u(12000, 0) });
+    expect(m.summary().requests).toBe(0);
+  });
+  test("the two monitors keep separate totals and notices", () => {
+    cacheMonitor.reset(); geminiCacheMonitor.reset();
+    for (const [items, c] of [[["a"], 0], [["a", "b"], 0], [["a", "b", "c"], 0]]) geminiCacheMonitor.record({ cacheKey: "k", streamKey: "k", body: G(items), usage: u(10000, c) });
+    expect(cacheSummary().requests).toBe(0); expect(geminiCacheSummary().requests).toBe(3);
+    expect(takeProviderNotices().map((r) => r.content)).toEqual([GEMINI_MISS_WARNING]);
+    geminiCacheMonitor.reset();
+  });
+  test("takeProviderNotices: OpenAI's rows, then Google's, then the queued ones, each once", () => {
+    cacheMonitor.reset(); geminiCacheMonitor.reset();
+    queueProviderNotice("queued first", "warning");
+    for (const items of [["a"], ["a", "b"], ["a", "b", "c"]]) geminiCacheMonitor.record({ cacheKey: "k", body: G(items), usage: u(10000, 0) });
+    for (const items of [["a"], ["a", "b"], ["a", "b", "c"]]) cacheMonitor.record({ cacheKey: "k", body: B(items), usage: u(10000, 0) });
+    expect(takeProviderNotices().map((r) => r.content)).toEqual([MISS_WARNING, GEMINI_MISS_WARNING, "queued first"]);
+    expect(takeProviderNotices()).toEqual([]);
+    cacheMonitor.reset(); geminiCacheMonitor.reset();
+  });
+  test("createCacheMonitor() with no rule is OpenAI's", () => {
+    expect(OPENAI_RULE).toMatchObject({ view: requestView, warning: MISS_WARNING });
+    const m = createCacheMonitor();
+    expect(m.summary()).toEqual({ requests: 0, keys: 0, inputTokens: 0, cachedTokens: 0, hitRate: null });
+    for (const items of [["a"], ["a", "b"], ["a", "b", "c"]]) m.record({ cacheKey: "k", body: B(items), usage: u(10000, 4999) });
+    expect(m.takeNotices().map((r) => r.content)).toEqual([MISS_WARNING]);
   });
 });
 
