@@ -59,6 +59,10 @@
 //             the leader's)
 //             and checked with resumeChange (a registry id against its recorded id too), refused
 //             like the teammate line.
+//             Upstream's resolveSubagentModel writes a debug warning for a model of ours the
+//             settings don't allow as it resolves it (logDisallowedSubagentModel), so a teammate
+//             resume that goes on writes it twice: here and again on the runner's first turn.
+//             Left as it is (m4): a second identical debug line, no change in behaviour.
 // A sidecar from before this patch has no record: its resume resolves the model as it always has.
 import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, specifier } from "../../tools/fork/lib/patch.js";
 
