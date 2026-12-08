@@ -152,6 +152,14 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     expect(appendOnlyBreaks(qs.slice(0, 3), geminiView).filter((i) => !(RESUME_REBUILDS_SYSTEM && i === 2))).toEqual([]);
     expect(appendOnlyBreaks(qs, geminiView).filter((i) => !(RESUME_REBUILDS_SYSTEM && i === 2))).toEqual([3]);
     expect([qs[2].body.model, qs[3].body.model]).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-high"]);
+    // the signatures come back on each resumed request: SIG-1 on its call, and each `on: "end"`
+    // carrier as an empty signed text part right after its turn's text
+    const modelParts = (q) => q.body.request.contents.filter((c) => c.role === "model").map((c) => c.parts);
+    const callTurn = [call("call_1", note, "SIG-1")];
+    const first = [{ text: "first" }, { text: "", thoughtSignature: "SIG-2" }];
+    expect(modelParts(qs[2])).toEqual([callTurn, first]);
+    expect(modelParts(qs[3])).toEqual([callTurn, first, [{ text: "second" }, { text: "", thoughtSignature: "SIG-3" }]]);
+    expect(qs[3].body.request.generationConfig.thinkingConfig.thinkingLevel).toBe("HIGH");
     // only the head moved: the history the effort change sends is the one before it, extended
     expect(appendOnlyBreaks(qs, (q) => ({ head: null, items: q.body.request.contents }))).toEqual([]);
   }, 120000);
