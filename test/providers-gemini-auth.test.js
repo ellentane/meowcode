@@ -4,7 +4,7 @@ import "./support/gemini-env.js";
 // Every case injects its programs: nothing here runs the real secret-tool or agy, reads the owner's
 // keyring or agy login, or reaches Google. The two cases that spawn a process run a script written
 // into a temp dir.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -190,6 +190,17 @@ test("the link record's directory and file, and a version this code does not kno
   expect(fs.readdirSync(path.dirname(linkFile()))).toEqual(["google.json"]);   // no temp file left
   fs.writeFileSync(linkFile(), JSON.stringify({ ...LINK, version: 2 })); expect(readLink()).toBeNull();
   removeLink(); removeLink();                                                    // removing twice is fine
+});
+test("writeLink is durable: the file's fsync, the rename, then the directory's fsync", () => {
+  const realFsync = fs.fsyncSync, realRename = fs.renameSync, events = [];
+  const fsync = spyOn(fs, "fsyncSync").mockImplementation((fd) => { events.push(fs.fstatSync(fd).isDirectory() ? `fsync dir ${fd}` : "fsync file"); return realFsync(fd); });
+  const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => { events.push(`rename to ${path.basename(to)}`); return realRename(from, to); });
+  const opened = spyOn(fs, "openSync");
+  try { writeLink(LINK); } finally { fsync.mockRestore(); rename.mockRestore(); }
+  const dirFd = opened.mock.calls.findIndex(([p]) => p === path.dirname(linkFile()));
+  const fd = opened.mock.results[dirFd]?.value; opened.mockRestore();
+  expect(events).toEqual(["fsync file", "rename to google.json", `fsync dir ${fd}`]);
+  expect(readLink()).toEqual(LINK);
 });
 test("signedIn() follows the link record and runs nothing", () => {
   const d = deps([]); const a = createGeminiAuth(d);

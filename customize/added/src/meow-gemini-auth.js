@@ -13,7 +13,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ProviderAuthError, providersDir } from "./meow-provider-errors.js";
+import { ProviderAuthError, fsyncDir, providersDir } from "./meow-provider-errors.js";
 
 export const KEYRING_ARGS = Object.freeze(["lookup", "service", "gemini", "username", "antigravity"]);
 export const KEYRING_TIMEOUT_MS = 10000;
@@ -172,21 +172,28 @@ export function readLink() {
   }
 }
 
-// Owner-only and atomic: providers/ at 0700, a 0600 temp file beside the record, then a rename.
+// Owner-only, atomic and durable: providers/ at 0700, a 0600 temp file beside the record, fsync,
+// rename, then an fsync of the directory, as the OpenAI token file is written.
 export function writeLink(record) {
   const dir = providersDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   const file = linkFile();
-  const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+  let fd;
   try {
-    fs.writeFileSync(temp, JSON.stringify(record, null, 2), { mode: 0o600 });
-    fs.chmodSync(temp, 0o600);
+    fd = fs.openSync(temp, "wx", 0o600);
+    fs.writeSync(fd, `${JSON.stringify(record, null, 2)}\n`);
+    fs.fchmodSync(fd, 0o600);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = undefined;
     fs.renameSync(temp, file);
   } catch (e) {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
     try { fs.rmSync(temp, { force: true }); } catch {}
     throw e;
   }
+  fsyncDir(dir);
 }
 
 export function removeLink() {
