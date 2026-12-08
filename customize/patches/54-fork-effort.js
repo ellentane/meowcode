@@ -32,6 +32,7 @@
 // patch 52 wrote and the agent id, each matched inside its own function;
 // every local the inserted code uses is captured there, and module-level names are checked to be
 // bound at module level.
+import path from "node:path";
 import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: a fork's own effort";
@@ -194,6 +195,61 @@ ${i}}
   ensureImport(tree, file, registryImport(file));
 }
 
+// ---- names the request builder must not bind ---------------------------------------------------
+// The inserted code calls module-level imports (foreignProviderOf here, registryEntry too in patch
+// 74). A local of the same name anywhere in the request builder (a let, const or var, a parameter,
+// a function, class or catch binding) could shadow the import where the code runs, and nothing
+// else would see it: `moduleBound` only finds the import. So the builder's own text is parsed
+// (one function, not the 12 MB module) and every binding in it is listed.
+let babelParse;
+const NOT_CHILDREN = new Set(["loc", "extra", "leadingComments", "trailingComments", "innerComments"]);
+// the identifiers a binding pattern declares
+function patternNames(p, out = []) {
+  if (!p) return out;
+  if (p.type === "Identifier") out.push(p.name);
+  else if (p.type === "ObjectPattern") for (const q of p.properties) patternNames(q.type === "RestElement" ? q.argument : q.value, out);
+  else if (p.type === "ArrayPattern") for (const q of p.elements) patternNames(q, out);
+  else if (p.type === "AssignmentPattern") patternNames(p.left, out);
+  else if (p.type === "RestElement") patternNames(p.argument, out);
+  return out;
+}
+// every name `fnText` (one function declaration's source) binds anywhere inside it, its own
+// parameters included
+export async function bindingsIn(fnText, file, what) {
+  babelParse ??= (await import(path.join(path.resolve(import.meta.dirname, "../../tools/deminify/node_modules"), "@babel/parser/lib/index.js"))).parse;
+  let ast;
+  try {
+    ast = babelParse(fnText, { sourceType: "module", allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true, plugins: ["jsx"] });
+  } catch (e) {
+    throw new AnchorMissing(`${file}: ${what} does not parse on its own (${e?.message ?? e})`);
+  }
+  const names = new Set();
+  const stack = [ast.program];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || typeof n.type !== "string") continue;
+    if (n.type === "VariableDeclarator") patternNames(n.id).forEach((x) => names.add(x));
+    else if (/^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/.test(n.type)) {
+      if (n.id && n.type !== "ClassMethod" && n.type !== "ObjectMethod") names.add(n.id.name);
+      for (const q of n.params) patternNames(q).forEach((x) => names.add(x));
+    } else if (n.type === "ClassDeclaration" || n.type === "ClassExpression") { if (n.id) names.add(n.id.name); }
+    else if (n.type === "CatchClause") patternNames(n.param).forEach((x) => names.add(x));
+    for (const k in n) {
+      if (NOT_CHILDREN.has(k)) continue;
+      const v = n[k];
+      if (Array.isArray(v)) for (const c of v) stack.push(c);
+      else if (v && typeof v === "object" && typeof v.type === "string") stack.push(v);
+    }
+  }
+  return names;
+}
+// throws unless the function `fnText` leaves every one of `imports` to its module-level import
+export async function assertNotShadowed(fnText, imports, file, what) {
+  const bound = await bindingsIn(fnText, file, what);
+  const clash = imports.filter((name) => bound.has(name));
+  if (clash.length) throw new AnchorMissing(`${file}: ${what} binds ${clash.join(" and ")} itself, which shadows the import the inserted code calls`);
+}
+
 // ---- the request's effort, run -----------------------------------------------------------------
 // The request builder's effort code as a customized tree has it: from the request's effort
 // resolution (its carried effort first) through this patch's block, with whatever later patches
@@ -310,6 +366,7 @@ export default {
     const late = new RegExp(`^ *${escapeRe(pt[3])} = `, "m").exec(builder.slice(top.index));
     if (late) throw new AnchorMissing(`${engine}: the resolved effort ${pt[3]} is assigned after the top-level effort was taken from it, where it changes nothing sent`);
     checkSlice(etext, engine);
+    await assertNotShadowed(builder, ["foreignProviderOf"], engine, "the request builder (the own turn effort's function)");
     const beta = etext.match(BETA_RE);
     if (!beta) throw new AnchorMissing(`${engine}: the per-message effort beta (!betas.includes(...) ? stripOutputConfig(...) : ... stripEmptyOutputConfig(...))`);
     for (const name of [...ENGINE_NAMES, beta[2]]) if (!moduleBound(etext, name)) throw new AnchorMissing(`${engine}: ${name} is not bound at module level where the own turn effort uses it`);

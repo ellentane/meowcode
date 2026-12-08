@@ -1465,10 +1465,10 @@ describe("registry models", () => {
     const steps = h.steps();
     expect(steps.map((s) => s.provider)).toEqual(["fake", "fake", "fake"]);
     expect(steps.map((s) => s.level)).toEqual(["high", "low", "low"]);
-    expect(steps.map((s) => s.line)).toEqual([false, true, false]);
+    // the level changed, but no line joined the conversation
+    expect(steps.map((s) => s.line)).toEqual([false, false, false]);
     expect(steps.map((s) => s.standDown)).toEqual([null, null, null]);
-    // `line` marks the line point that moved the level; for a registry id it went top-level
-    expect(steps[1]).toMatchObject({ switched: true, line: true, why: "router", decision: { at: "step", level: "low", ready: true } });
+    expect(steps[1]).toMatchObject({ switched: true, line: false, why: "router", decision: { at: "step", level: "low", ready: true } });
     expect(takeRouterChanges()).toEqual([{ level: "low", kind: "read", reason: "reading files for context" }]);
   });
 

@@ -1324,7 +1324,9 @@ function closeStep(step, last = false) {
     kind: step.kind,
     switched: step.switched,
     switchWhy: step.switchWhy,
-    line: step.line,
+    // only an anthropic step follows an effort line in the conversation; a registry id's level
+    // went top-level (step.line still drives the re-sync in ran())
+    line: step.line && step.provider === "anthropic",
     routerCostUsd,
     usage: step.usage,
     costUsd: step.costUsd,

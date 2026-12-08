@@ -349,6 +349,31 @@ suite("patch 74: the request builder", () => {
     }
   }, 60000);
 
+  test("its assert catches a builder local that shadows the registry imports", async () => {
+    // injected just after the builder's main-query test, far from every other anchor
+    const inject = (line) => (t) => {
+      const out = t.replace(/^( *)let \w+ = [\w$]+\(\w+\.querySource\) === "main" && !\w+\.agentId;\n/m, (m, i) => `${m}${i}${line}\n`);
+      expect(out === t).toBe(false);
+      return out;
+    };
+    const cases = {
+      "a let registryEntry": inject("let registryEntry = () => ({ effortPerRequest: true });"),
+      "a destructured foreignProviderOf": inject("let { foreignProviderOf } = {};"),
+      "a parameter named registryEntry": inject("let meowShadow = (registryEntry) => registryEntry;"),
+      "a nested function foreignProviderOf": inject("function foreignProviderOf() { return null; }"),
+    };
+    for (const [what, mutate] of Object.entries(cases)) {
+      let err = null;
+      try {
+        await patch.assert(routerTree({ engine: mutate(engine()) }));
+      } catch (e) {
+        err = e;
+      }
+      expect(err, what).toBeInstanceOf(AnchorMissing);
+      expect(err.message, what).toMatch(/binds (?:foreignProviderOf|registryEntry) itself, which shadows the import/);
+    }
+  }, 60000);
+
   test("apply rebuilds the built tree from one without the router, and changes nothing the second time", async () => {
     const tree = routerTree({ engine: unpatchEngine(engine()), loop: unpatchLoop(loop()), session: unpatchSession(session()), spinner: unpatchSpinner(spinner()), renderer: unpatchRenderer(renderer()) });
     await expect(patch.assert(tree)).rejects.toBeInstanceOf(AnchorMissing);
@@ -396,6 +421,10 @@ suite("patch 54: a registry id's own turn effort", () => {
       "the registry test negated": (t) => t.replace(/(let meowPerMessage = \(\) => )!(foreignProviderOf\(\w+\) && )/, "$1$2"),
       "foreignProviderOf not imported": (t) => t.replaceAll('import { foreignProviderOf } from "./meow-models.js";\n', ""),
     };
+    // a builder local of the same name would shadow the import the line calls
+    const shadowed = engine().replace(/^( *)let \w+ = [\w$]+\(\w+\.querySource\) === "main" && !\w+\.agentId;\n/m, (m, i) => `${m}${i}let foreignProviderOf = () => null;\n`);
+    expect(shadowed === engine()).toBe(false);
+    await expect(forkEffort.assert(forkTree(shadowed))).rejects.toThrow(/binds foreignProviderOf itself, which shadows the import/);
     for (const [what, mutate] of Object.entries(broken)) {
       const changed = mutate(engine());
       expect(changed === engine(), what).toBe(false);

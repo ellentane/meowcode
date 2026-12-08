@@ -88,7 +88,7 @@
 // footer's labels, the spinner's suffix and the reset with stand-ins, so it checks what the code
 // does.
 import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
-import { effortSlice, runEffortSlice, standIns } from "./54-fork-effort.js";
+import { assertNotShadowed, effortSlice, runEffortSlice, standIns } from "./54-fork-effort.js";
 
 const MARK = "// meowcode: effort router";
 
@@ -147,6 +147,7 @@ ${i}    await beforeRequest();
 ${i}  } catch {}
 ${i}}
 `;
+// The perMessage gate keys the registry on `${options}.model` where patch 54 keys on the body model; the two differ only on the fallback-credit mint path, which never applies to a registry id.
 const routerBlock = (i, fg, perTurn, options, wrap, midConv) => `${i}${MARK} (meow-router-session.js): a foreground main request hands the router the level the
 ${i}// user's setting resolves to for it (its per-turn effort), whether it can carry the marker and the effort
 ${i}// line (the per-message beta, and mid-conversation system messages for the body model its messages are
@@ -1323,6 +1324,8 @@ export default {
     const at = locate(text, file);
     for (const name of [...ENGINE_NAMES, at.classify, at.isMainContext]) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the effort router uses it`);
     const { body, start } = at;
+    // the registry lookups the router block calls are the module's imports, not a builder local
+    await assertNotShadowed(body, ["foreignProviderOf", "registryEntry"], file, "the request builder (the router block's function)");
     // the wait: right before the effort code (outside patch 54's slice), on the builder's own
     // main-query test, which is declared before it
     const wait = waitBlock(at.decl, at.isMain);

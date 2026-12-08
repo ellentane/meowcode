@@ -653,7 +653,9 @@ suite("registry ids on the wire", () => {
     expect(await c.tools("low")).toBeNull();
     expect(c.request()).toMatchObject({ markers: [], topLevel: "low" });
     up.router.endTurn({});
-    expect(h.steps().map((s) => [s.provider, s.level, s.standDown, s.line])).toEqual([["fake", "high", null, false], ["fake", "low", null, true], ["fake", "low", null, false]]);
+    // the second step follows the change of level, carried top-level: a switch, with no line
+    expect(h.steps()[1]).toMatchObject({ switched: true, line: false });
+    expect(h.steps().map((s) => [s.provider, s.level, s.standDown, s.line])).toEqual([["fake", "high", null, false], ["fake", "low", null, false], ["fake", "low", null, false]]);
     expect(lines(c)).toEqual([]);
   });
 
@@ -663,7 +665,10 @@ suite("registry ids on the wire", () => {
     const h = harness(up);
     const c = conversation(up, h, { model: GPT, perMessageBeta: false, registry: true });
     c.user();
-    if (h.decisions().length) await answer(h, "low");
+    // the turn's first decision is asked (nothing has stood down on this model yet), and the
+    // request then stands down at the user's level
+    expect(h.decisions()).toHaveLength(1);
+    await answer(h, "low");
     expect(c.request()).toMatchObject({ markers: [], topLevel: "high" });
     expect(await c.tools("low")).toBeNull();
     expect(c.request()).toMatchObject({ markers: [], topLevel: "high" });

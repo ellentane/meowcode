@@ -219,8 +219,8 @@ function usage(u) {
 // a line retried after one the request didn't carry keeps the reason of the change it retries.
 // Null when the step follows no switch, or a switch that is the router stepping aside.
 // `provider` is the provider that serves `model` (null for any other value). `line` says the step
-// follows a line point that moved the level: for an anthropic model an effort line joined the
-// conversation there; for a registry id the level went top-level instead, with no line.
+// follows an effort line in the conversation, which only an anthropic step can: a registry id's
+// change of level goes top-level, so its step records `switched` with `line` false.
 export function stepRecord(f = {}) {
   f = f && typeof f === "object" ? f : {};
   return {
