@@ -692,9 +692,11 @@ export function geminiDecoder(ctx) {
       else if (isString(part.text) || isString(part.thoughtSignature)) out.push(...onText(part));
     }
 
+    // A candidate's finish reason, else a blocked prompt: no candidate finished (there are usually
+    // none) and a blockReason came.
     const reason = candidates.map((c) => c.finishReason).filter((r) => isString(r) && r).at(-1);
     if (reason) out.push(...finish(stopOf(reason)));
-    else if (!candidates.length && isObject(response.promptFeedback) && isString(response.promptFeedback.blockReason) && response.promptFeedback.blockReason) {
+    else if (isObject(response.promptFeedback) && isString(response.promptFeedback.blockReason) && response.promptFeedback.blockReason) {
       out.push(...finish({ kind: "skip", reason: `blockReason: ${response.promptFeedback.blockReason}` }));
     }
     return out;

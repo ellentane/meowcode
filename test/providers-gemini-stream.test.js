@@ -304,6 +304,14 @@ test("safety, recitation and filter stops are skipped stops, never refusals", ()
   expect(finish(decodeAll(sseOf([{ response: { promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: 9 } } }]))))
     .toEqual({ type: "finish", stop: { kind: "skip", reason: "blockReason: SAFETY" }, usage: { input_tokens: 9, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
 });
+test("a blockReason is a skipped stop whenever no candidate has a finish reason", () => {   // ruling 123 m2
+  const blocked = (candidates) => finish(decodeAll(sseOf([{ response: { candidates, promptFeedback: { blockReason: "SAFETY" } } }])));
+  expect(blocked([]).stop).toEqual({ kind: "skip", reason: "blockReason: SAFETY" });
+  expect(blocked([{ content: { parts: [] } }]).stop).toEqual({ kind: "skip", reason: "blockReason: SAFETY" });
+  expect(blocked([{ content: { parts: [{ text: "" }] } }, { index: 1 }]).stop).toEqual({ kind: "skip", reason: "blockReason: SAFETY" });
+  // A candidate's own finish reason comes first.
+  expect(blocked([{ content: { parts: [{ text: "x" }] }, finishReason: "STOP" }]).stop).toEqual({ kind: "end_turn" });
+});
 test("a skipped stop after a call still finishes its blocks", () => {
   const ev = decodeAll(sseOf([turn([{ thoughtSignature: "S", functionCall: { id: "call_1", name: "Read", args: {} } }]), turn([{ text: "" }], { finishReason: "SAFETY" })]));
   expect(blocks(ev).map((b) => b.type)).toEqual(["thinking", "tool_use"]);
