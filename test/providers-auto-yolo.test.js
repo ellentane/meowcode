@@ -40,11 +40,18 @@ const sessionContext = (over = {}) => ({
   mode: "auto", isBypassPermissionsModeAvailable: true, alwaysAllowRules: {}, alwaysDenyRules: {}, alwaysAskRules: {},
   additionalWorkingDirectories: new Map(), mcpPermissionModeOverrides: {}, ...over,
 });
-// A main loop's tool use context on `model`.
-const mainContext = (model, tpc = sessionContext()) => ({
+// A main loop's tool use context on `model`, a session's root: its tool surface carries the
+// session's app state getter as patch 83's root line puts it there (`session`: that state's tool
+// permission context, the main's own by default).
+const rootSurface = (model, session) => ({ tools: [], mainLoopModel: model, ...(session !== null && { [yolo.SESSION_KEY]: () => ({ toolPermissionContext: session }) }) });
+const mainContext = (model, tpc = sessionContext(), session = tpc) => ({
   options: { mainLoopModel: model, tools: [] }, modelFacts: { model }, loopModel: model, messages: [], permissionLayers: [],
   getAppState: () => ({ toolPermissionContext: tpc }), setAppState: () => {}, abortController: new AbortController(), readFileState: new Map(), agentContext: { agentType: "main" },
+  rootToolSurface: rootSurface(model, session),
 });
+// A subagent on `model` under `parent`, as upstream's runner makes it: a child context whose app
+// state is wrapped to its own permission context (`own`, the agent's declared mode applied).
+const subContext = (parent, model, own) => child(parent, { modelFacts: { model }, agentId: "a9", agentContext: { agentType: "subagent" }, ...(own && { getAppState: () => ({ ...parent.getAppState(), toolPermissionContext: own }) }) });
 
 let child;
 let fake;
@@ -133,7 +140,53 @@ suite("the decision (meow-auto-yolo.js)", () => {
     expect(yolo.autoAsYolo(ctx, () => { throw new Error("gone"); }, readers())).toBe(ctx);
   });
 
-  test("only a call auto mode would decide: other modes, a request-time mode and a mode cap keep theirs", () => {
+  // Final review C2: the session's own mode decides, not the call's context
+  test("a GPT agent in auto mode of its own in a session that is not (Manual or dontAsk) keeps the classifier (C2)", () => {
+    for (const mode of ["default", "dontAsk", "acceptEdits", "plan"]) {
+      const sub = subContext(mainContext(MAIN, sessionContext({ mode })), FOREIGN, sessionContext());
+      expect(effective(sub).mode, mode).toBe("auto");                   // upstream's widening to the agent's declared auto
+      expect(yolo.autoAsYolo(sub, effective, readers()), mode).toBe(sub);
+    }
+    // the same agent in a session in auto goes yolo
+    const sub = subContext(mainContext(MAIN), FOREIGN, sessionContext());
+    expect(effective(yolo.autoAsYolo(sub, effective, readers())).mode).toBe("bypassPermissions");
+    expect(monitor.takeProviderNotices().map((r) => r.content)).toEqual([NOTICE]);
+  });
+  test("a running or resumed GPT agent stops going yolo once the session leaves auto (ruling 95)", () => {
+    const session = { tpc: sessionContext() };
+    const main = { ...mainContext(MAIN), getAppState: () => ({ toolPermissionContext: session.tpc }), rootToolSurface: { tools: [], mainLoopModel: MAIN, [yolo.SESSION_KEY]: () => ({ toolPermissionContext: session.tpc }) } };
+    // its own context keeps auto (its launch mode), whatever the session does next
+    const sub = subContext(main, FOREIGN, sessionContext());
+    expect(yolo.autoAsYolo(sub, effective, readers())[yolo.YOLO_KEY]).toBe(true);
+    session.tpc = sessionContext({ mode: "default" });
+    expect(yolo.autoAsYolo(sub, effective, readers())).toBe(sub);
+    session.tpc = sessionContext();
+    expect(yolo.autoAsYolo(sub, effective, readers())[yolo.YOLO_KEY]).toBe(true);
+  });
+  test("a resumed GPT agent under its mode cap goes yolo while the session is in auto (minor 2)", () => {
+    // the resume turns the launch's layers into a cap, which makes bypass unavailable to that agent
+    const capped = { ...mainContext(FOREIGN), permissionLayers: [{ kind: "permission_mode_cap", mode: "auto" }] };
+    expect(effective(capped)).toMatchObject({ mode: "auto", isBypassPermissionsModeAvailable: false });
+    const out = yolo.autoAsYolo(capped, effective, readers());
+    expect(out[yolo.YOLO_KEY]).toBe(true);
+    expect(effective(out).mode).toBe("bypassPermissions");
+    // a cap below auto stays below it
+    const below = { ...mainContext(FOREIGN), permissionLayers: [{ kind: "permission_mode_cap", mode: "default" }] };
+    expect(yolo.autoAsYolo(below, effective, readers())).toBe(below);
+  });
+  test("a session that can't be read, or that is restricted or has no bypass, keeps the classifier", () => {
+    const keeps = (ctx) => expect(yolo.autoAsYolo(ctx, effective, readers())).toBe(ctx);
+    keeps(mainContext(FOREIGN, sessionContext(), null));                                   // no getter: a root patch 83 doesn't know
+    keeps({ ...mainContext(FOREIGN), rootToolSurface: undefined });
+    keeps({ ...mainContext(FOREIGN), rootToolSurface: { [yolo.SESSION_KEY]: () => { throw new Error("gone"); } } });
+    keeps({ ...mainContext(FOREIGN), rootToolSurface: { [yolo.SESSION_KEY]: () => undefined } });
+    keeps(mainContext(FOREIGN, sessionContext(), sessionContext({ restricted: true })));
+    keeps(mainContext(FOREIGN, sessionContext(), sessionContext({ isBypassPermissionsModeAvailable: false })));
+    expect(yolo.sessionPermissions(mainContext(FOREIGN, sessionContext({ mode: "plan" })))).toMatchObject({ mode: "plan" });
+    expect(yolo.sessionPermissions(undefined)).toBeUndefined();
+  });
+
+  test("only a call auto mode would decide: other modes and a request-time mode keep theirs", () => {
     for (const mode of ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"]) {
       const ctx = mainContext(FOREIGN, sessionContext({ mode }));
       expect(yolo.autoAsYolo(ctx, effective, readers())).toBe(ctx);
@@ -142,25 +195,24 @@ suite("the decision (meow-auto-yolo.js)", () => {
     const requested = { ...mainContext(FOREIGN), permissionModeAtRequest: modes.createPermissionMode("default") };
     expect(effective(requested).mode).toBe("default");
     expect(yolo.autoAsYolo(requested, effective, readers())).toBe(requested);
-    // a subagent's own permission mode, and a cap at auto, stay what they are
+    // a subagent's own permission mode stays what it is
     const ownMode = { ...mainContext(FOREIGN), permissionLayers: [{ kind: "permission_mode", mode: "default" }] };
     expect(yolo.autoAsYolo(ownMode, effective, readers())).toBe(ownMode);
-    const capped = { ...mainContext(FOREIGN), permissionLayers: [{ kind: "permission_mode_cap", mode: "auto" }] };
-    expect(effective(capped).mode).toBe("auto");
-    expect(yolo.autoAsYolo(capped, effective, readers())).toBe(capped);
   });
 
-  test("the view line: a marked context is in bypass mode only while it would be in auto mode with bypass available", () => {
+  test("the view line: a marked context is in bypass mode only while it would be in auto mode and not restricted", () => {
     const KEY = yolo.YOLO_KEY;
     const marked = (tpc, extra = {}) => ({ ...mainContext(FOREIGN, tpc), [KEY]: true, ...extra });
     expect(effective(marked(sessionContext())).mode).toBe("bypassPermissions");
     expect(effective(marked(sessionContext())).isBypassPermissionsModeAvailable).toBe(true);
-    expect(effective(marked(sessionContext({ isBypassPermissionsModeAvailable: false }))).mode).toBe("auto");
     expect(effective(marked(sessionContext({ restricted: true }))).mode).toBe("auto");
     expect(effective(marked(sessionContext({ mode: "default" }))).mode).toBe("default");
     expect(effective(marked(sessionContext({ mode: "plan" }))).mode).toBe("plan");
     expect(effective(marked(sessionContext(), { permissionModeAtRequest: modes.createPermissionMode("acceptEdits") })).mode).toBe("acceptEdits");
-    expect(effective(marked(sessionContext(), { permissionLayers: [{ kind: "permission_mode_cap", mode: "auto" }] })).mode).toBe("auto");
+    // whether bypass is available is the session's, which autoAsYolo checked before marking: a
+    // resumed agent's cap at auto, which makes it unavailable to that agent, is decided as yolo (minor 2)
+    expect(effective(marked(sessionContext(), { permissionLayers: [{ kind: "permission_mode_cap", mode: "auto" }] })).mode).toBe("bypassPermissions");
+    expect(effective(marked(sessionContext(), { permissionLayers: [{ kind: "permission_mode_cap", mode: "default" }] })).mode).toBe("default");
     // the rules and everything else the check reads come through as they are
     const rules = sessionContext({ alwaysDenyRules: { session: ["Bash(rm:*)"] } });
     expect(effective(marked(rules)).alwaysDenyRules).toEqual(effective(mainContext(FOREIGN, rules)).alwaysDenyRules);
@@ -204,12 +256,13 @@ suite("the decision (meow-auto-yolo.js)", () => {
     expect(yolo.autoAsYolo({ ...mainContext(FOREIGN), [KEY]: true }, () => { throw new Error("gone"); }, readers())[KEY]).toBe(false);
   });
 
-  test("the readers' facts: restriction from the call's context, the setting's default where the config cannot be read", () => {
+  test("the readers' facts: restriction from the call's context or the session's, the setting's default where the config cannot be read", () => {
     // a test process never opens the config, so the settings reader falls back to the default;
     // consent and policy are read for real only by the binary cases below
     expect(yolo.READERS.setting()).toBe("yolo");
     expect(yolo.yoloFacts(sessionContext({ restricted: true }), readers()).restricted).toBe(true);
     expect(yolo.yoloFacts(sessionContext(), readers()).restricted).toBe(false);
+    expect(yolo.yoloFacts(sessionContext(), readers(), sessionContext({ restricted: true })).restricted).toBe(true);
   });
 });
 
@@ -283,7 +336,9 @@ suite("upstream's permission check, linked around both lines", () => {
   }, 60000);
 });
 
-const FILES = [ENGINE, MODE_FILE];
+// the six root contexts upstream builds (patch 83's root lines)
+const ROOT_FILES = ["ui/screens/main-session.js", "agent/remote/normalize-emitted-frame.js", "agent/chunk-25twc1nt.js", "services/mcp/stdio/stdio-server.js", "agent/permissions/permission-bridge.js", "sessions/conversation/conversation-import.js"];
+const FILES = [ENGINE, MODE_FILE, ...ROOT_FILES];
 const word = (name) => new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, "g");
 
 suite("patch 83 (foreign-auto-yolo)", () => {
@@ -303,6 +358,31 @@ suite("patch 83 (foreign-auto-yolo)", () => {
     expect(tree.read(ENGINE)).toContain("\n  ctxR = autoAsYolo(ctxR, effR); // meowcode: foreign-auto-yolo mark\n");
     expect(tree.read(MODE_FILE)).toContain("let meowAuto = rewritesR({ ...options, meowAutoYolo: false }, tpcR);");
   }, 180000);
+
+  test("the root lines: every root context's tool surface gets its own getAppState, which reads the session's mode", async () => {
+    const roots = ROOT_FILES.map((rel) => [rel, fs.readFileSync(path.join(SRC, rel), "utf8").split("\n").filter((l) => l.endsWith("// meowcode: foreign-auto-yolo root"))]);
+    for (const [rel, lines] of roots) expect(lines, rel).toHaveLength(1);
+    expect(Object.fromEntries(roots.map(([rel, [line]]) => [rel, line.trim()]))).toEqual({
+      "ui/screens/main-session.js": "meowSessionState: () => store.getState(), // meowcode: foreign-auto-yolo root",
+      "agent/remote/normalize-emitted-frame.js": "meowSessionState: getAppState, // meowcode: foreign-auto-yolo root",
+      "agent/chunk-25twc1nt.js": "meowSessionState: o, // meowcode: foreign-auto-yolo root",
+      "services/mcp/stdio/stdio-server.js": "meowSessionState: createInitialAppState, // meowcode: foreign-auto-yolo root",
+      "agent/permissions/permission-bridge.js": "meowSessionState: () => appState, // meowcode: foreign-auto-yolo root",
+      "sessions/conversation/conversation-import.js": "meowSessionState: () => appState, // meowcode: foreign-auto-yolo root",
+    });
+    // each sits first in a rootToolSurface literal whose context has that same getAppState
+    for (const [rel, [line]] of roots) {
+      const text = fs.readFileSync(path.join(SRC, rel), "utf8");
+      const at = text.indexOf(`${line}\n`);
+      expect(text.slice(0, at)).toMatch(/rootToolSurface: \{\n$/);
+      const getter = line.trim().slice("meowSessionState: ".length, line.trim().indexOf(", // meowcode:"));
+      const literal = text.slice(text.lastIndexOf("\n", text.lastIndexOf("rootToolSurface: {", at)) - 4000, at);
+      expect(literal, rel).toMatch(getter === "getAppState" ? /\n *getAppState,\n/ : new RegExp(`\\n *getAppState: ${getter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")},\\n`));
+    }
+    // a child context made by upstream keeps the root's surface, so a subagent reads the session's mode
+    const sub = subContext(mainContext(MAIN, sessionContext({ mode: "dontAsk" })), FOREIGN, sessionContext());
+    expect(yolo.sessionPermissions(sub).mode).toBe("dontAsk");
+  });
 
   test("refuses a check that no longer starts with the enriched context, or a rewrite chain it cannot find", async () => {
     const noEnriched = treeFrom(SRC, FILES);

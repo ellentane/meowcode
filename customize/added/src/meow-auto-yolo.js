@@ -1,9 +1,13 @@
 // Auto mode runs a registry model's calls as yolo (spec section 2 decision 4, section 3 "Calls
-// outside the main loop"; patch 83-foreign-auto-yolo.js). While the session is in auto mode and a
-// registry model made the call being checked (a main loop's or a subagent's), the call is decided
-// as yolo mode decides it: upstream's bypass-permissions path with patch 47's guard
+// outside the main loop"; patch 83-foreign-auto-yolo.js). While the session itself is in auto mode
+// and a registry model made the call being checked (a main loop's or a subagent's), the call is
+// decided as yolo mode decides it: upstream's bypass-permissions path with patch 47's guard
 // (meow-yolo-gate.js), and every check upstream keeps in that mode (deny and ask rules, sandbox,
-// peer isolation, restricted mode, safety checks). Only while yolo is turned on:
+// peer isolation, restricted mode, safety checks). The session's own mode is the root app state's
+// (final review C2, ruling 95): a subagent whose own context is in auto in a session that is not
+// (upstream widens a Manual or dontAsk parent to an agent's declared `permissionMode: auto`) is
+// decided as upstream decides that auto, by the classifier, and a running or resumed agent stops
+// going yolo once the session leaves auto. Only while yolo is turned on:
 //   - organization policy does not disable bypass mode (disableBypassPermissionsMode), and
 //   - the session is not restricted, and
 //   - the owner accepted yolo's consent once: upstream's own reader of that consent (the
@@ -14,11 +18,16 @@
 //
 // Where it is decided: the permission check (computeToolPermissionDecision) passes the context it
 // checks with through autoAsYolo, which reads the call's own model strictly (actsForeign) and marks
-// the context (YOLO_KEY) when the call goes yolo. The mark does nothing by itself: upstream's
-// per-call rewrite of the tool permission context (the one that already turns an auto-mode context
-// into the mode a call was requested in) sees it and gives that check a context in bypass mode,
-// but only when the context would otherwise be in auto mode with bypass available and not
-// restricted. So every mode-dependent branch of the check agrees, and nothing else changes: the
+// the context (YOLO_KEY) when the call goes yolo: the session's own permission context (read
+// through SESSION_KEY on the tool surface the session's root context shares with every context
+// under it, patch 83) is in auto mode with bypass available and not restricted, and the call's own
+// context would be decided in auto mode. A call whose session can't be read keeps the classifier.
+// The mark does nothing by itself: upstream's per-call rewrite of the tool permission context (the
+// one that already turns an auto-mode context into the mode a call was requested in) sees it and
+// gives that check a context in bypass mode, but only when the context would otherwise be in auto
+// mode and not restricted. A resumed agent's mode cap (upstream makes bypass unavailable under it)
+// does not stop that: the session decided bypass is available (final review minor 2). So every
+// mode-dependent branch of the check agrees, and nothing else changes: the
 // session's own mode (the indicator, shift+tab, the app state) stays auto, and a call made by a
 // first-party model in the same session (a main loop, a subagent) goes on to the classifier. A
 // call whose model is unknown is not a registry model's.
@@ -34,6 +43,8 @@ import { isManagedDangerousModePermissionPromptSkipped } from "./services/api/cl
 
 // The key the permission check's context carries while its call goes yolo (patch 83 reads it).
 export const YOLO_KEY = "meowAutoYolo";
+// The key of the session's app state getter on a root context's tool surface (patch 83 writes it).
+export const SESSION_KEY = "meowSessionState";
 
 export const AUTO_YOLO_NOTICE = "Auto mode runs GPT as yolo: no classifier, the yolo guard still stops machine-wrecking commands. /config to use the classifier instead.";
 
@@ -71,13 +82,25 @@ export const READERS = {
 };
 
 // What each condition reads now, for the call whose tool permission context (as the check sees
-// it, unmarked) is `view`.
-export const yoloFacts = (view, read = READERS) => ({
+// it, unmarked) is `view`, in the session whose own one is `session`: either restricted counts.
+export const yoloFacts = (view, read = READERS, session) => ({
   policyDisabled: read.policyDisabled(),
-  restricted: view?.restricted === true,
+  restricted: view?.restricted === true || session?.restricted === true,
   consented: read.consented(),
   setting: read.setting(),
 });
+
+// The session's own tool permission context: the root app state's, through the getter its root
+// context put on the tool surface (`rootToolSurface`) every context of the session shares, never a
+// subagent's wrapped app state or its layers. Undefined when it can't be read.
+export function sessionPermissions(context) {
+  try {
+    const get = context?.rootToolSurface?.[SESSION_KEY];
+    return typeof get === "function" ? get()?.toolPermissionContext : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 let noticed = false;
 // The notice, queued once per process.
@@ -97,18 +120,20 @@ export const _resetNotice = () => {
 // received (enriched by it), `effective` upstream's reader of the tool permission context a check
 // uses (getEffectiveToolPermissionContext). Decided afresh every time, from the context without
 // any mark it may already carry: a copy marked with YOLO_KEY when its call was made by a registry
-// model, the session would decide it in auto mode, and yolo is turned on (upstream's rewrite turns
-// that into bypass mode for this check alone); else the context unmarked. An unmarked context
-// whose call no registry model made comes back as the very same object. Never throws: a failure
-// gives the context unmarked.
+// model, the session itself is in auto mode with bypass available, the call's own context would be
+// decided in auto mode, and yolo is turned on (upstream's rewrite turns that into bypass mode for
+// this check alone); else the context unmarked. An unmarked context whose call no registry model
+// made comes back as the very same object. Never throws: a failure gives the context unmarked.
 export function autoAsYolo(context, effective, read = READERS) {
   let base = context;
   try {
     if (context !== null && typeof context === "object" && context[YOLO_KEY] !== undefined) base = { ...context, [YOLO_KEY]: false };
     if (!actsForeign(base)) return base;
+    const session = sessionPermissions(base);
+    if (session?.mode !== "auto" || session.isBypassPermissionsModeAvailable !== true) return base;
     const view = effective(base);
-    if (view?.mode !== "auto" || view.isBypassPermissionsModeAvailable !== true) return base;
-    if (!yoloTurnedOn(yoloFacts(view, read))) return base;
+    if (view?.mode !== "auto") return base;
+    if (!yoloTurnedOn(yoloFacts(view, read, session))) return base;
     const marked = { ...base, [YOLO_KEY]: true };
     if (effective(marked)?.mode !== "bypassPermissions") return base;
     notice();

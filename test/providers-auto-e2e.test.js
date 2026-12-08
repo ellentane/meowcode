@@ -88,10 +88,10 @@ function setup({ consent = true, settings = {}, config = {} } = {}) {
   return home;
 }
 
-// One headless auto-mode run, then what it left: the classifier requests, the markers, the
-// notice rows and every body either fake received.
-async function autoRun(home, { model, env = {} }) {
-  const run = await runMeowcode({ args: ["-p", "go", "--model", model, "--permission-mode", "auto"], env: { ...ENV, HOME: home.home, ...env }, cwd: home.cwd, configDir: home.configDir });
+// One headless run (auto mode unless `mode` says otherwise), then what it left: the classifier
+// requests, the markers, the notice rows and every body either fake received.
+async function autoRun(home, { model, env = {}, mode = "auto", prompt = "go", args = [] }) {
+  const run = await runMeowcode({ args: ["-p", prompt, "--model", model, "--permission-mode", mode, ...args], env: { ...ENV, HOME: home.home, ...env }, cwd: home.cwd, configDir: home.configDir });
   const anthropic = fake.requests("anthropic"), openai = oa.requests("responses");
   const classifier = anthropic.filter((q) => JSON.stringify(q.body.system ?? "").includes(CLASSIFIER_PROMPT));
   return {
@@ -261,6 +261,79 @@ describe.skipIf(!BIN)("auto mode with GPT through the binary", () => {
       home.cleanup();
     }
   }, 60000);
+
+  // ---- 3b. Final review C2: yolo only while the session itself is in auto ----
+  // A user agent on GPT that declares `permissionMode: auto`: upstream widens a Manual (default) or
+  // dontAsk parent to the agent's declared auto. The session is not in auto, so its GPT call is
+  // decided as upstream decides that auto (the classifier, on foreignClassifierModel), never as
+  // yolo, and no yolo notice shows. The main's own identical call is refused, as the session's mode has it.
+  for (const mode of ["default", "dontAsk"])
+    test(`3b: a GPT agent declaring permissionMode auto in a ${mode} session is never run as yolo`, async () => {
+      const home = setup({ settings: { hooks: LAUNCH_HOOK } });
+      try {
+        fs.mkdirSync(path.join(home.cwd, ".claude/agents"), { recursive: true });
+        fs.writeFileSync(path.join(home.cwd, ".claude/agents/gpt-auto.md"), "---\nname: gpt-auto\ndescription: runs one command\nmodel: gpt\npermissionMode: auto\n---\nRun the command you are given.\n");
+        verdicts("haiku", ALLOW);
+        verdicts("sonnet", ALLOW_STAGED, 6);
+        claude("opus", claudeReply({ tool: { id: "toolu_01M", name: "Bash", input: { command: MAIN_CMD } } }));
+        claude("opus", claudeReply({ tool: { id: "toolu_01A", name: "Agent", input: { ...agentInput(undefined), subagent_type: "gpt-auto" } } }));
+        claude("opus", claudeReply({ text: "parent done" }));
+        oa.script(oaBash("call_s", SUB_CMD));
+        oa.script(oaHandback("SUB"));
+        const t = await autoRun(home, { model: "claude-opus-5-5", mode, env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0" } });
+        expect(t.run.result, t.run.stderr).toMatchObject({ is_error: false, result: "parent done" });
+        expect(t.ran("main-marker")).toBe(false);                               // the session's own mode refuses the main's call
+        expect(t.openai.length).toBeGreaterThan(0);                              // the agent ran on GPT
+        for (const q of t.openai) expect(q.body.model).toBe("gpt-6.2-sol");
+        // its call went to the classifier (on a Claude model), not to yolo
+        const judged = t.judging("sub-marker");
+        expect(judged.length).toBeGreaterThan(0);
+        for (const q of judged) expect(q.body.model).toMatch(/^claude-haiku-/);
+        expect(t.notices).toEqual([]);
+        expect(t.run.events.filter((e) => JSON.stringify(e).includes("Auto mode runs GPT as yolo"))).toEqual([]);
+        expectNoLeaks(t);
+      } finally {
+        home.cleanup();
+      }
+    }, 60000);
+
+  // ---- 3c. Final review minor 2: a resumed GPT fork goes yolo while the session is in auto ----
+  // The resume turns the fork's launch layers into a mode cap, which makes bypass unavailable to
+  // the fork alone; the session's own state decides that (it is in auto, bypass available), so the
+  // fork's call goes yolo like any GPT call in the session.
+  test("3c: a GPT fork resumed in a session still in auto runs its call as yolo", async () => {
+    const home = setup();
+    try {
+      oa.script({ events: oaStream(oaCall({ callId: "call_fk", name: "Agent", args: { subagent_type: "general-purpose", inherit_context: true, description: "fork", prompt: `say FORKY. ${SUB_PROMPT}`, run_in_background: false } }), oaCompleted()) }, { match: "go" });
+      oa.script(oaDone("FORKY_OK"), { match: "say FORKY" });
+      oa.script(oaDone("parent done"));
+      const first = await autoRun(home, { model: "gpt-6.2-sol" });
+      expect(first.run.result, first.run.stderr).toMatchObject({ is_error: false, result: "parent done" });
+      // the parent's copy of the launch output, the last one (the fork's own first request has its own)
+      const launched = first.openai.flatMap((q) => q.body.input ?? []).findLast((i) => i.type === "function_call_output" && i.call_id === "call_fk")?.output;
+      const agentId = /agentId: (\w+)/.exec(launched ?? "")?.[1];
+      expect(agentId).toBeTruthy();
+      fake.reset();
+      oa.reset();
+      verdicts("haiku", ALLOW);
+      oa.script({ events: oaStream(oaCall({ callId: "call_sm", name: "SendMessage", args: { to: agentId, summary: "run it", message: `Run exactly: ${SUB_CMD}` } }), oaCompleted()) }, { match: "again" });
+      oa.script(oaBash("call_s", SUB_CMD), { match: "Run exactly" });
+      oa.script(oaDone("FORK_RAN"), { match: "Run exactly" });
+      oa.script(oaDone("parent done"));
+      const t = await autoRun(home, { model: "gpt-6.2-sol", prompt: "again", args: ["--resume", first.run.result.session_id] });
+      expect(t.run.result, t.run.stderr).toMatchObject({ is_error: false });
+      expect(JSON.parse(callOutput(t.openai, "call_sm")).success).toBe(true);
+      // the fork's call: no classifier request judges it, and it ran
+      expect(callOutput(t.openai, "call_s")).toStartWith("(Bash completed with no output)");
+      expect(t.ran("sub-marker")).toBe(true);
+      expect(t.judging("sub-marker")).toEqual([]);
+      for (const q of t.openai) expect(q.body.model).toBe("gpt-6.2-sol");
+      expect(t.notices).toEqual([expect.objectContaining({ subtype: "informational", level: "info" })]);
+      expectNoLeaks(t);
+    } finally {
+      home.cleanup();
+    }
+  }, 90000);
 
   // ---- 4. Yolo keeps the deny rules and the guard ----
   test("4: under yolo a deny rule still denies a GPT call, and the yolo guard stops removing the home directory", async () => {
