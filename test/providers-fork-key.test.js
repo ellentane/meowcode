@@ -13,7 +13,8 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/53-subagent-context.js";
-import { removeTrees, roundTrip } from "./support/patch-tree.js";
+import { AnchorMissing } from "../tools/fork/lib/patch.js";
+import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { SRC } from "./support/upstream.js";
 import { link } from "./upstream-link.js";
 
@@ -29,8 +30,11 @@ const LINES = { [AGENT_TOOL]: 2, [FORK]: 1, [TRANSCRIPT]: 1, [RESUME]: 1, [BRANC
 // every resume flow upstream has: each hands the conversation it loaded to the function the
 // resume line is in (with RESTORE's own restoreSession)
 const RESUME_FLOWS = ["ui/screens/main-session.js", "ui/screens/resume/resume-picker.js", "agent/remote/headless-session-bootstrap.js"];
-// what patch 53 reads besides the files it edits: the plan-mode model's module
+// what patch 53 reads besides the files it edits: the plan-mode model's module, and the session
+// switches the resume step must follow (the move to another session id, the resume-or-fork decision)
 const PLAN_MODE = "services/api/cloud/cloud-provider-cache.js";
+const SWITCHES = ["vendor/lodash/is-equal.js", "sessions/tasks/resolve-session-resume.js"];
+const ASSERT_FILES = [...Object.keys(LINES), ...RESUME_FLOWS, PLAN_MODE, ...SWITCHES];
 
 const present = fs.existsSync(path.join(SRC, AGENT_TOOL)) && fs.existsSync(path.join(SRC, "meow-provider-client.js"));
 const suite = present ? describe : describe.skip;
@@ -123,16 +127,34 @@ suite("a fork of an agent keeps its parent's key", () => {
 });
 
 suite("a forked session keeps its origin's key", () => {
-  test("/branch keys the new session on the one it branched from, where it makes the new id", () => {
+  test("/branch keys the new session on the one it branched from, once the branch exists", () => {
     const { text, lines } = marked(BRANCH);
     expect(lines.length).toBe(1);
-    const [, fork, orig] = /^ *keyForkedSession\((\w+), (\w+)\); /.exec(lines[0]);
-    const [genLine, origLine] = prevLines(text, lines[0], 2);
-    expect(genLine).toMatch(new RegExp(`^ *let ${esc(fork)} = \\w+\\(\\);$`));
-    expect(origLine).toMatch(new RegExp(`^ *let ${esc(orig)} = currentSessionId\\(\\);$`));
-    // the branch's messages are written under <fork>, recording <orig> as where they came from
-    expect(text).toContain(`sessionId: ${fork},`);
-    expect(text).toMatch(new RegExp(`forkedFrom: \\{\\n *sessionId: ${esc(orig)},\\n`));
+    const [, sid, orig] = /^ *keyForkedSession\((\w+), (\w+)\); /.exec(lines[0]);
+    // right after the maker hands the new id back, so every way making the branch fails is behind it
+    const [callLine] = prevLines(text, lines[0], 1);
+    const maker = /^ *\} = await (\w+)\(/.exec(callLine)?.[1];
+    expect(maker).toBeDefined();
+    const at = text.indexOf(lines[0]);
+    const destructure = text.slice(text.lastIndexOf("let {\n", at), at);
+    expect(destructure).toMatch(new RegExp(`\\n +sessionId${sid === "sessionId" ? "" : `: ${esc(sid)}`},\\n`));
+    const fnText = (name) => {
+      const start = new RegExp(`\\n(?:async )?function ${esc(name)}\\(`).exec(text).index;
+      return text.slice(start, text.indexOf("\n}\n", start));
+    };
+    // the maker: makes the id, refuses with "nothing to branch yet", writes the branch from the current session
+    const made = fnText(maker);
+    const ids = /\n *let (\w+) = \w+\(\);\n *let (\w+) = currentSessionId\(\);\n/.exec(made);
+    expect(ids).not.toBeNull();
+    expect(made.indexOf(ids[0])).toBeLessThan(made.indexOf('"nothing to branch yet'));
+    expect(made).toContain(`sessionId: ${ids[1]},`);
+    expect(made).toMatch(new RegExp(`forkedFrom: \\{\\n *sessionId: ${esc(ids[2])},\\n`));
+    // the caller: <orig> is its own session id, recorded as the branch's origin
+    let caller = null;
+    for (const m of text.slice(0, at).matchAll(/\n(?:async )?function (\w+)\(/g)) caller = m[1];
+    const own = fnText(caller);
+    expect(own).toMatch(new RegExp(`\\n +let ${esc(orig)} = currentSessionId\\(\\);\\n`));
+    expect(own).toContain(`forkedFromSessionId: ${orig}`);
   });
 
   test("every resume derives the session's key from the conversation it loaded", () => {
@@ -239,22 +261,68 @@ suite("a forked session keeps its origin's key", () => {
     expect(cacheKeyOf({ agentType: "main", agentId: sid })).toBe(sid);
   });
 
-  test("upstream's /branch, run as built, keys the new session on the current one's key", async () => {
+  test("upstream's /branch, run as built, keys the new session on the current one's key, and only a branch it made", async () => {
     const { cacheKeyOf, keyForkedSession } = needKeys();
     const text = read(BRANCH);
     const [line] = marked(BRANCH).lines;
-    const fn = /\n(?:async )?function (\w+)\(/g;
     let name = null;
-    for (let m; (m = fn.exec(text)) && m.index < text.indexOf(line);) name = m[1];
-    const [genLine] = prevLines(text, line, 2);
-    const gen = /= (\w+)\(\);$/.exec(genLine)[1];
-    const next = /^ *let \w+ = (\w+)\(/.exec(nextLine(text, line))[1];
+    for (const m of text.slice(0, text.indexOf(line)).matchAll(/\n(?:async )?function (\w+)\(/g)) name = m[1];
+    const maker = /^ *\} = await (\w+)\(/.exec(prevLines(text, line, 1)[0])[1];
+    const next = /^ *(\w+)\(/.exec(nextLine(text, line))[1];
     const stop = new Error("stop after the key line");
-    const branch = (await link(SRC, BRANCH, { [gen]: () => "branch-1", currentSessionId: () => "orig-1", [next]: () => { throw stop; } })).get(name);
+    const run = async (made, extra = {}) => {
+      const told = [];
+      const branch = (await link(SRC, BRANCH, { [maker]: made, currentSessionId: () => "orig-1", [next]: () => { throw stop; }, ...extra })).get(name);
+      expect(await branch({ messages: [] }, (msg) => told.push(msg))).toBe(false);
+      return told;
+    };
     keyForkedSession("orig-1", "root-1"); // the session being branched is itself a fork
-    await expect(branch([], undefined, undefined, undefined, undefined)).rejects.toBe(stop);
+    expect(await run(async () => ({ sessionId: "branch-1", serializedMessages: [] }))).toEqual([`Couldn't branch the session: ${stop.message}`]);
     expect(cacheKeyOf({ agentType: "main", agentId: "branch-1" })).toBe("root-1");
+    // a branch that could not be made keys nothing
+    const keyed = [];
+    expect(await run(async () => { throw new Error("nothing to branch yet"); }, { keyForkedSession: (...ids) => keyed.push(ids) })).toEqual(["Couldn't branch the session: nothing to branch yet"]);
+    expect(keyed).toEqual([]);
   });
+
+  test("every resume flow runs the resume step after its session switch, and the build fails if one runs it before", async () => {
+    const tree = treeFrom(SRC, ASSERT_FILES);
+    await patch.assert(tree);
+    const name = /\nfunction (\w+)\(\w+, \w+\) \{\n *keyResumedSession\(/.exec(read(RESTORE))[1];
+    // move the step's call line to just before the statement holding `switchAt`
+    const reorder = (file, switchNeedle) => {
+      const text = read(file);
+      const call = new RegExp(`\\n( +)${esc(name)}\\([^\\n]*\\);\\n`).exec(text);
+      const ind = call[1];
+      const without = text.slice(0, call.index + 1) + text.slice(call.index + call[0].length);
+      // the start of the statement: the nearest line at the call's own indentation, not a closing brace
+      const startsStatement = (i) => new RegExp(`^${ind}[^\\s}]`).test(without.slice(i, i + ind.length + 1));
+      let at = without.lastIndexOf("\n", without.indexOf(switchNeedle)) + 1;
+      for (let n = 0; !startsStatement(at) && n < 40; n++) at = without.lastIndexOf("\n", at - 2) + 1;
+      expect(startsStatement(at), `${file}: the statement holding ${switchNeedle}`).toBe(true);
+      return without.slice(0, at) + call[0].slice(1) + without.slice(at);
+    };
+    const cases = [
+      ["ui/screens/resume/resume-picker.js", "resolveSessionResume("],
+      [RESTORE, "resolveSessionResume("],
+      ["ui/screens/main-session.js", "transitionCurrentSession("],
+      ["agent/remote/headless-session-bootstrap.js", "await loadPrintSessionMessages("], // the headless switch is inside its loader
+    ];
+    for (const [file, needle] of cases) {
+      const moved = treeFrom(SRC, { ...Object.fromEntries(ASSERT_FILES.map((f) => [f, read(f)])), [file]: reorder(file, needle) });
+      let err = null;
+      try { await patch.assert(moved); } catch (e) { err = e; }
+      expect(err, file).toBeInstanceOf(AnchorMissing);
+      expect(err.message, file).toMatch(/runs before the session switch/);
+      removeTrees([moved]);
+    }
+    // a switch added after the step fails too
+    const main = read("ui/screens/main-session.js");
+    const call = new RegExp(`\\n( +)${esc(name)}\\([^\\n]*\\);\\n`).exec(main);
+    const later = treeFrom(SRC, { ...Object.fromEntries(ASSERT_FILES.map((f) => [f, read(f)])), "ui/screens/main-session.js": main.replace(call[0], `${call[0]}${call[1]}transitionCurrentSession(sessionKey, "resume", null);\n`) });
+    await expect(patch.assert(later)).rejects.toThrow(/runs before the session switch/);
+    removeTrees([tree, later]);
+  }, 120000);
 });
 
 suite("the pure module and the patch", () => {
@@ -278,6 +346,6 @@ suite("the pure module and the patch", () => {
   });
 
   test("patch 53 puts the fork-key lines back exactly, and a second apply changes nothing", async () => {
-    await roundTrip(patch, { src: SRC, files: [...Object.keys(LINES), ...RESUME_FLOWS, PLAN_MODE], patchId: "context path (a fork keeps its parent's cache key)" });
+    await roundTrip(patch, { src: SRC, files: ASSERT_FILES, patchId: "context path (a fork keeps its parent's cache key)" });
   }, 120000);
 });

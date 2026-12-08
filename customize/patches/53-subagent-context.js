@@ -53,15 +53,19 @@
 //     resumed fork takes the key from its sidecar. A fork launched by an older build (no key
 //     stored) keys on the session (cacheKeyOf(undefined)): right for a fork of the main
 //     conversation, one miss for a fork of a subagent (controller ruling m16).
-//   - /branch (conversation-branch.js), one: where it makes the new session's id, the new session
-//     keys on the current one's key (keyForkedSession).
+//   - /branch (conversation-branch.js), one: once the branch exists (right after its maker hands
+//     the new id back, past "nothing to branch yet" and its other failures), the new session keys
+//     on the current one's key (keyForkedSession).
 //   - the resume step every resume flow calls with the conversation it loaded once the session's
 //     id is final (session-restore-recordings.js, the function that rearms the refusal header),
 //     one: keyResumedSession reads which session the conversation's first request was sent in, as
 //     upstream records it (requestSessionId on every message a forked transcript copied in,
 //     forkedFrom in a /branch one), so --resume --fork-session, a background fork and a later
 //     --resume of either key the main loop on the session they continue. The assert counts that
-//     step's callers (REARM_CALLS), so a resume flow added or dropped upstream is looked at.
+//     step's callers (REARM_CALLS), so a resume flow added or dropped upstream is looked at, and
+//     checks each caller calls it after its session switch (the move to another id or the
+//     resume-or-fork decision, or the await of the loader that makes one), so a call moved ahead
+//     of the switch fails the build.
 // The briefing and fresh paths keep the agent's own id; runForkedAgent's forks (compaction, side
 // questions) don't override the agent context, so they already key on their parent.
 import { fileWith, specifier, ensureImport, functionContaining, parseModule, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
@@ -160,14 +164,21 @@ const META_NEEDLE = "persistAgentMetadata(";
 const META_RE = /^( *)persistAgentMetadata\(\w+, \w+, \{\n( *)agentType: \w+\.agentType,\n/gm;
 const OVERRIDE_RE = /createChildToolUseContext\(\w+, \{\n(?: [^\n]*\n)*? +agentContext: (\w+)\?\.agentContext \?\? /;
 const RESUME_NEEDLE = 'invocationKind: "resume",';
-// /branch: `let <fork> = <uuid>(); let <orig> = currentSessionId();` where it makes the new id
+// /branch: the maker makes the new id (`let <fork> = <uuid>(); let <orig> = currentSessionId();`)
+// and writes the branch; its caller, which records the branch's origin, takes the id back
 const BRANCH_NEEDLE = "forkedFromSessionId: ";
 const BRANCH_IDS_RE = /^( +)let (\w+) = \w+\(\);\n\1let (\w+) = currentSessionId\(\);\n/gm;
+const branchCallRe = (maker) => new RegExp(`^( +)let \\{\\n((?:\\1  [^\\n]*\\n)*?)\\1\\} = await ${escapeRe(maker)}\\([^\\n]*\\);\\n`, "gm");
 // the resume step: the function that rearms the refusal header from the loaded conversation
 const REARM_NEEDLE = '"header_rearmed"';
 // its callers: restoreSession (startup --resume/--continue, background forks), the resume picker,
 // the session's own resume (/resume, /branch) and the headless one (-p and the SDK)
 export const REARM_CALLS = 4;
+// the session switches each caller must call it after: upstream's move to another session id (the
+// one function that clears the request journal's last main request for the id it is handed) and
+// its resume-or-fork decision
+const TRANSITION_NEEDLE = ".requestJournal.clearLastMainThreadRequest(";
+const RESUME_DECISION_NEEDLE = '"unadoptable_session_id"';
 
 // the line starting at `at`, indented `ind`, is a property of a `let <x> = {` literal one level out
 function inLiteral(text, at, ind) {
@@ -275,20 +286,36 @@ async function resumeKey(tree) {
   return { key: "the resume's agent context", file, text, edits: [before(text, at, line)], imports: [keyImport(file, "cacheKeyOf")] };
 }
 
-// /branch: the new session keys on the current one's key, where the branch makes its id
+// /branch: once the branch exists, the new session keys on the current one's key. The line goes
+// in the maker's caller, right after the maker returns the new id: past "nothing to branch yet"
+// and every other way making the branch fails (a diskless session, no transcript, no messages, a
+// failed write, the storage-backed maker's own checks), so a branch that was never made keys
+// nothing.
 function branchKey(tree) {
   const file = fileWith(tree, BRANCH_NEEDLE, "sessions/conversation/conversation-branch.js");
   const text = tree.read(file);
-  const hits = [...text.matchAll(BRANCH_IDS_RE)].filter((m) => {
+  // the maker: makes the new id and writes the branch's messages under it, from <orig>
+  const makers = [...text.matchAll(BRANCH_IDS_RE)].flatMap((m) => {
     const [a, b] = enclosing(text, m.index, file);
     const fnText = text.slice(a, b);
-    // the branch's messages go under <fork>, recording <orig> as where they came from
-    return fnText.includes(`sessionId: ${m[2]},`) && new RegExp(`forkedFrom: \\{\\n *sessionId: ${escapeRe(m[3])},\\n`).test(fnText);
+    const name = /^(?:async )?function\*? (\w+)\(/.exec(fnText)?.[1];
+    return name && fnText.includes(`sessionId: ${m[2]},`) && new RegExp(`forkedFrom: \\{\\n *sessionId: ${escapeRe(m[3])},\\n`).test(fnText) ? [name] : [];
   });
-  if (hits.length !== 1) throw new AnchorMissing(`${file}: ${hits.length} functions make a branch's id (\`let <fork> = <uuid>(); let <orig> = currentSessionId();\`) and write its messages under it from <orig>, not one`);
-  const [m] = hits;
-  const [, ind, fork, orig] = m;
-  return { key: "/branch's new session", file, text, edits: [after(text, m.index + m[0].length, `${ind}keyForkedSession(${fork}, ${orig}); ${KEY_MARK}`)], imports: [keyImport(file, "keyForkedSession")] };
+  if (makers.length !== 1) throw new AnchorMissing(`${file}: ${makers.length} functions make a branch's id (\`let <fork> = <uuid>(); let <orig> = currentSessionId();\`) and write its messages under it from <orig>, not one`);
+  const [maker] = makers;
+  // its caller: `let { sessionId: <sid>, ... } = await <maker>(...);` in the function that records
+  // the branch's origin as `forkedFromSessionId: <orig>`, <orig> being its own currentSessionId()
+  const calls = [...text.matchAll(branchCallRe(maker))].flatMap((m) => {
+    const sid = /^ +sessionId(?:: (\w+))?,?$/m.exec(m[2]);
+    if (!sid) return [];
+    const [a, b] = enclosing(text, m.index, file);
+    const fnText = text.slice(a, b);
+    const origs = [...fnText.matchAll(/^ +let (\w+) = currentSessionId\(\);$/gm)].filter((o) => a + o.index < m.index && fnText.includes(`forkedFromSessionId: ${o[1]}`)).map((o) => o[1]);
+    return origs.length === 1 ? [{ m, sid: sid[1] ?? "sessionId", orig: origs[0] }] : [];
+  });
+  if (calls.length !== 1) throw new AnchorMissing(`${file}: ${calls.length} calls read \`let { sessionId, ... } = await ${maker}(...);\` in a function that records the branch's origin (\`let <orig> = currentSessionId();\` and forkedFromSessionId: <orig>), not one`);
+  const [{ m, sid, orig }] = calls;
+  return { key: "/branch's new session", file, text, edits: [after(text, m.index + m[0].length, `${m[1]}keyForkedSession(${sid}, ${orig}); ${KEY_MARK}`)], imports: [keyImport(file, "keyForkedSession")] };
 }
 
 // every resume: the session keys on the one its loaded conversation's first request was sent in
@@ -305,7 +332,73 @@ async function resumedSessionKey(tree) {
   const calls = sites.reduce((n, [, k]) => n + k, 0);
   if (calls !== REARM_CALLS) throw new AnchorMissing(`${file}: the resume step ${name} is called ${calls} times (${sites.map(([f, n]) => `${f}: ${n}`).join(", ")}), not ${REARM_CALLS}: a resume flow was added or dropped; make sure every resume still derives the session's cache key (keyResumedSession), then update REARM_CALLS`);
   const at = fn.start + text.slice(fn.start).indexOf("{\n") + 2;
-  return { key: "the resumed session", file, text, edits: [after(text, at, `${ind}keyResumedSession(${messages}); ${KEY_MARK}`)], imports: [keyImport(file, "keyResumedSession")] };
+  return { key: "the resumed session", file, text, step: name, edits: [after(text, at, `${ind}keyResumedSession(${messages}); ${KEY_MARK}`)], imports: [keyImport(file, "keyResumedSession")] };
+}
+
+const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
+const NOT_CHILDREN = new Set(["loc", "extra", "leadingComments", "trailingComments", "innerComments"]);
+// every node under `node` (itself included), each with the functions around it, innermost last
+function nodesWithin(node, around = []) {
+  const out = [];
+  const stack = [[node, around]];
+  while (stack.length) {
+    const [n, fns] = stack.pop();
+    if (!n || typeof n.type !== "string") continue;
+    const inner = FUNCTIONS.has(n.type) ? [...fns, n] : fns;
+    out.push([n, inner]);
+    for (const k in n) {
+      if (NOT_CHILDREN.has(k)) continue;
+      const v = n[k];
+      if (Array.isArray(v)) for (const c of v) stack.push([c, inner]);
+      else if (v && typeof v === "object" && typeof v.type === "string") stack.push([v, inner]);
+    }
+  }
+  return out;
+}
+
+// The names of upstream's session switches: its move to another session id (the function that
+// clears the request journal's last main request for the id it is handed) and its resume-or-fork
+// decision.
+async function switchNames(tree) {
+  const moves = new Set();
+  for (const file of tree.grepFiles(TRANSITION_NEEDLE)) {
+    const text = tree.read(file);
+    for (let at = text.indexOf(TRANSITION_NEEDLE); at >= 0; at = text.indexOf(TRANSITION_NEEDLE, at + 1)) {
+      const [a] = enclosing(text, at, file);
+      const head = /^(?:async )?function (\w+)\((\w+)[,)]/.exec(text.slice(a));
+      if (head && text.startsWith(`${TRANSITION_NEEDLE}${head[2]});`, at)) moves.add(head[1]);
+    }
+  }
+  if (moves.size !== 1) throw new AnchorMissing(`${moves.size} functions move the session to the id they are handed (\`${TRANSITION_NEEDLE}<id>);\`), not one`);
+  return [...moves, (await functionContaining(tree, RESUME_DECISION_NEEDLE)).name];
+}
+
+// Every call of the resume step comes after its function's session switches, so the session's key
+// is derived for the session's final id: after each call there of a switch (under the name the
+// file imports it as), and after each await of a function of the same file that makes one (the
+// headless flow switches inside its loader). A function that calls the step with no switch before
+// it, or one that switches after it, fails the build.
+async function assertResumeOrder(tree, step) {
+  const switches = await switchNames(tree);
+  for (const file of tree.grepFiles(`${step}(`)) {
+    const text = tree.read(file);
+    const ast = await parseModule(tree, file);
+    const locals = new Set(switches);
+    for (const n of ast.program.body)
+      if (n.type === "ImportDeclaration") for (const sp of n.specifiers) if (sp.type === "ImportSpecifier" && switches.includes(sp.imported.name ?? sp.imported.value)) locals.add(sp.local.name);
+    const calls = (n, names) => n.type === "CallExpression" && n.callee.type === "Identifier" && names.has(n.callee.name);
+    const loaders = new Set(ast.program.body.map((n) => (n.type === "ExportNamedDeclaration" ? n.declaration : n))
+      .filter((d) => d?.type === "FunctionDeclaration" && nodesWithin(d.body).some(([c]) => calls(c, locals))).map((d) => d.id.name));
+    const lineOf = (i) => text.slice(0, i).split("\n").length;
+    const steps = new Set([step]);
+    for (const [n, fns] of nodesWithin(ast.program)) {
+      if (!calls(n, steps)) continue;
+      const points = nodesWithin(fns.at(-1)?.body ?? ast.program).map(([c]) => c).filter((c) => calls(c, locals) || (c.type === "AwaitExpression" && c.argument && calls(c.argument, loaders)));
+      if (!points.length) throw new AnchorMissing(`${file}:${lineOf(n.start)}: the resume step ${step} is called in a function with no session switch (${switches.join(", ")}, or the await of a loader that makes one): check its key is derived for the session's final id`);
+      const late = points.filter((c) => c.start > n.start);
+      if (late.length) throw new AnchorMissing(`${file}:${lineOf(n.start)}: the resume step ${step} runs before the session switch at line ${late.map((c) => lineOf(c.start)).join(", ")}: the session's key would be derived for the id it is leaving`);
+    }
+  }
 }
 
 async function keyShapes(tree) {
@@ -336,6 +429,7 @@ async function assertKeys(tree) {
     const found = tree.read(file).split("\n").filter((l) => l.includes(KEY_MARK)).length;
     if (found !== n) throw new AnchorMissing(`${file}: ${found} lines carry the fork-key mark, not ${n}`);
   }
+  for (const s of shapes) if (s.step) await assertResumeOrder(tree, s.step);
 }
 
 export default {
