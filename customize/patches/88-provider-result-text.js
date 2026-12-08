@@ -4,10 +4,14 @@
 // assistant entry. Upstream's readers of "the reply's text" read the last entry, so a Gemini text
 // turn's -p `result` was "" (Task 8, concern 1). Each reader below passes over an entry whose
 // content is only carriers (isProviderCarrierEntry, meow-result-text.js: thinking blocks with
-// empty `thinking` and a `meow1:` signature), as if it were not there. A native entry never
-// carries a `meow1:` signature, so a native session reads exactly what it read before.
+// empty `thinking` and a `meow1:` signature) to the entry of the same response (the same
+// `message.id`) it follows. A response that is only carriers (GPT's empty reasoning item, at
+// max_output_tokens) has no such entry, and the reader keeps upstream's answer: it never reaches
+// back into an earlier response or turn (ruling 127, I1). A native entry never carries a `meow1:`
+// signature, so a native session reads exactly what it read before.
 //   print-hold/print-keep  the print loop (-p, stream-json and SDK `result`): the result text an
-//                          assistant entry sets is put back as it was for a carrier entry
+//                          assistant entry sets is put back as it was for a carrier entry that
+//                          follows an entry of its own response in the turn's messages
 //   stop                   runStopHooks: the Stop and SubagentStop hooks' last_assistant_message
 //   completion             getCompletionText: a forked skill's and a forked slash command's result
 //   workflow-hold/-keep    a workflow agent's last assistant entry (its result text)
@@ -17,11 +21,13 @@
 //                          the one redacted
 //   chat-last              lastChatMessage: whether the turn ended on assistant text (the remote
 //                          session's memory rows)
+//   spinner                the spinner's "after reply text" gate: whether the last user or
+//                          assistant entry is reply text (ruling 127, m1)
 // Every inserted line ends `// meowcode: provider-result-text <key>`; every name in it is read
 // from the shape around it. Where upstream took the last entry by getLastAssistantMessage, the
 // tree's definition of that name is checked to be `findLast(<m> => <m>.type === "assistant")`,
 // the rule lastBesideCarriers applies by default.
-import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, specifier } from "../../tools/fork/lib/patch.js";
+import { AnchorMissing, ensureImport, escapeRe, functionContaining, specifier } from "../../tools/fork/lib/patch.js";
 
 const ID = "provider-result-text";
 const MODULE = "meow-result-text.js";
@@ -37,51 +43,61 @@ const slotRe = (key) => `(?<${key.replace(/-/g, "_")}>(?:[^\\n]*${escapeRe(mark(
 const SITES = [
   {
     key: "print", file: "services/telemetry/session-data/feedback-bundle.js", needle: "resultLen=${resultText.length}",
-    re: `@print-hold@^( +)let (${W}) = ${W}\\((${W})\\.message\\.content\\);\\n\\1let (${W}) = \\2\\?\\.type === "text" \\? \\2\\.text : "";\\n\\1if \\((${W})\\) \\{\\n\\1  ${W} = (${W})\\.has\\(\\4\\) \\? "" : (${W})\\(\\4\\);\\n\\1  (${W}) = "";\\n\\1\\} else \\{\\n\\1  \\8 = \\6\\.has\\(\\4\\) \\? "" : \\7\\(\\4\\);\\n\\1\\}\\n@print-keep@`,
-    lines: (m) => ({ "print-hold": `let meowHeldResult = ${m[8]};`, "print-keep": `if (${IS}(${m[3]})) ${m[8]} = meowHeldResult;` }),
-    imports: [IS], unbound: ["meowHeldResult"],
+    // from the entry's push onto the turn's messages, through lines of the same block, to the
+    // result text it sets
+    re: `^( +)(${W})\\.push\\((${W})\\);\\n(?:\\1[^\\n]*\\n)*?@print-hold@\\1let (${W}) = ${W}\\(\\3\\.message\\.content\\);\\n\\1let (${W}) = \\4\\?\\.type === "text" \\? \\4\\.text : "";\\n\\1if \\((${W})\\) \\{\\n\\1  ${W} = (${W})\\.has\\(\\5\\) \\? "" : (${W})\\(\\5\\);\\n\\1  (${W}) = "";\\n\\1\\} else \\{\\n\\1  \\9 = \\7\\.has\\(\\5\\) \\? "" : \\8\\(\\5\\);\\n\\1\\}\\n@print-keep@`,
+    lines: (m) => ({ "print-hold": `let meowHeldResult = ${m[9]};`, "print-keep": `if (${IS}(${m[3]}) && ${LAST}(${m[2]}, ${m[3]}) !== ${m[3]}) ${m[9]} = meowHeldResult;` }),
+    imports: [IS, LAST], unbound: { meowHeldResult: 2 },
   },
   {
     key: "stop", file: "meowcode-engine.js", needle: 'hook_event_name: "SubagentStop",',
     re: `^( +)let (${W}) = (${W}) \\? (${W})\\(\\3\\) : undefined;\\n@stop@\\1let ${W} = \\2 \\? ${W}\\(\\2\\.message\\.content, ${BT}\\)\\.trim\\(\\) \\|\\| undefined : undefined;\\n`,
-    lines: (m) => ({ stop: `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]});` }),
+    lines: (m) => ({ stop: `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}, ${m[2]});` }),
     lastAssistant: (m) => m[4], imports: [IS, LAST],
   },
   {
     key: "completion", file: "meowcode-engine.js", needle: 'fallback = "Execution completed"',
     re: `^( +)let (${W}) = (${W})\\((${W})\\);\\n@completion@\\1if \\(!\\2\\) \\{\\n\\1  return (${W});\\n\\1\\}\\n\\1return ${W}\\(\\2\\.message\\.content, ${BT}\\) \\|\\| \\5;\\n`,
-    lines: (m) => ({ completion: `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[4]});` }),
+    lines: (m) => ({ completion: `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[4]}, ${m[2]});` }),
     lastAssistant: (m) => m[3], imports: [IS, LAST],
   },
   {
     key: "workflow", file: "agent/workflows/workflow-execution-engine.js", needle: "treating it as a stall",
     re: `@workflow-hold@^( +)(${W}) = (${W});\\n@workflow-keep@\\1if \\(!\\3\\.isApiErrorMessage\\) \\{\\n\\1  ${W} = \\3\\.message\\.id;\\n`,
-    lines: (m) => ({ "workflow-hold": `let meowHeldEntry = ${m[2]};`, "workflow-keep": `if (${IS}(${m[3]})) ${m[2]} = meowHeldEntry;` }),
-    imports: [IS], unbound: ["meowHeldEntry"],
+    lines: (m) => ({ "workflow-hold": `let meowHeldEntry = ${m[2]};`, "workflow-keep": `if (${IS}(${m[3]}) && meowHeldEntry?.message.id === ${m[3]}.message.id) ${m[2]} = meowHeldEntry;` }),
+    imports: [IS], unbound: { meowHeldEntry: 3 },
   },
   {
     key: "turn-answer", file: "agent/remote/turn-stream-transcript.js", needle: "turn.complete: could not read the final message: ",
     re: `^( +)let (${W}) = ([^\\n]+)\\.findLast\\((${W} => [^\\n]+)\\);\\n@turn-answer@\\1return \\2\\?\\.type === "assistant" \\? ${W}\\(\\2\\.message\\.content, ${BT}\\)\\.trim\\(\\) : "";\\n`,
-    lines: (m) => ({ "turn-answer": `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}, ${m[4]});` }),
+    lines: (m) => ({ "turn-answer": `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}, ${m[2]}, ${m[4]});` }),
     imports: [IS, LAST],
   },
   {
     key: "agent-turn", file: "agent/remote/turn-stream-transcript.js", needle: "ended: endTurn,",
     re: `^( +)if \\(!\\((${W})\\.type === "assistant" && !\\2\\.isVirtual\\)\\) \\{\\n\\1  return;\\n\\1\\}\\n@agent-turn@\\1if \\((${W})\\?\\.message\\.id !== \\2\\.message\\.id\\) \\{\\n\\1  ${W}\\(\\3\\);\\n\\1\\}\\n\\1\\3 = \\2;\\n\\1(${W}) = \\2\\.isApiErrorMessage === true;\\n\\1(${W}) = \\4 \\? (${W}) : ${W}\\(\\2\\.message\\.content, ${BT}\\)\\.trim\\(\\);\\n`,
-    lines: (m) => ({ "agent-turn": `if (${IS}(${m[2]})) return;` }),
+    lines: (m) => ({ "agent-turn": `if (${IS}(${m[2]}) && ${m[3]}?.message.id === ${m[2]}.message.id) return;` }),
     imports: [IS],
   },
   {
     key: "held-report", file: "agent/remote/turn-stream-transcript.js", needle: 'text: "[Report in the call below]",',
     re: `^( +)let (${W}) = (${W}) && (${W})\\(\\3\\.messages\\);\\n@held-report@\\1let ${W} = \\2\\?\\.message\\.content\\.filter\\((${W}) => \\5\\.type === "text"\\) \\?\\? \\[\\];\\n`,
-    lines: (m) => ({ "held-report": `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}.messages);` }),
+    lines: (m) => ({ "held-report": `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}.messages, ${m[2]});` }),
     lastAssistant: (m) => m[4], imports: [IS, LAST],
   },
   {
     key: "chat-last", file: "agent/remote/normalize-emitted-frame.js", needle: null, moduleNeedle: '"cowork_memory_context_withdrawn_at_turn_end"',
     re: `^( +)let (${W}) = (${W})\\.findLast\\(((${W}) => \\5\\.type === "assistant" \\|\\| \\5\\.type === "user")\\);\\n@chat-last@\\1return \\2\\?\\.type === "assistant" && !\\2\\.isApiErrorMessage && \\2\\.message\\.content\\.every\\(${W} => ${W}\\.type !== "tool_use"\\) && \\2\\.message\\.content\\.some\\(`,
-    lines: (m) => ({ "chat-last": `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}, ${m[4]});` }),
+    lines: (m) => ({ "chat-last": `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}, ${m[2]}, ${m[4]});` }),
     imports: [IS, LAST],
+  },
+  {
+    // `let <last> = <messages>.findLast(<userOrAssistant>);` then the gate's own test, in the
+    // component that hands the spinner `afterReplyText`
+    key: "spinner", file: "ui/screens/main-session.js", needle: null, moduleNeedle: "afterReplyText: ",
+    re: `^( +)let (${W}) = (${W})\\.findLast\\((${W})\\);\\n@spinner@\\1${W} = [^\\n]*\\b\\2\\?\\.type === "assistant" && \\2\\.message\\.content\\.at\\(-1\\)\\?\\.type === "text" && Date\\.parse\\(\\2\\.timestamp\\) >= ${W};\\n`,
+    lines: (m) => ({ spinner: `if (${IS}(${m[2]})) ${m[2]} = ${LAST}(${m[3]}, ${m[2]}, ${m[4]});` }),
+    userOrAssistant: (m) => m[4], imports: [IS, LAST],
   },
 ];
 
@@ -114,19 +130,29 @@ function compile(pattern) {
 // the module defining `name` as upstream's getLastAssistantMessage rule
 const LAST_ASSISTANT = (name) => new RegExp(`^function ${escapeRe(name)}\\((${W})\\) \\{\\n  return \\1\\.findLast\\((${W}) => \\2\\.type === "assistant"\\);\\n\\}$`, "m");
 
+function moduleOf(tree, site, re) {
+  const files = tree.grepFiles(site.moduleNeedle).filter((f) => re.test(tree.read(f)));
+  if (files.length !== 1) throw new AnchorMissing(`${site.key}: ${files.length} files hold ${JSON.stringify(site.moduleNeedle)} and the reader's shape${files.length ? `: ${files.join(", ")}` : ""}`);
+  return files[0];
+}
+
 async function shape(tree, site) {
-  // the reader's function, by its literal; lastChatMessage holds none, so its module is found by
-  // its caller's
+  // the reader's function, by its literal; lastChatMessage and the spinner's gate hold none
+  const { source, keys, renumber } = compile(site.re);
   const fn = site.needle ? await functionContaining(tree, site.needle) : null;
-  const file = fn ? fn.file : fileWith(tree, site.moduleNeedle, site.file);
+  // without one, the module is the one file holding its caller's literal that holds the shape
+  const file = fn ? fn.file : moduleOf(tree, site, new RegExp(source, "m"));
   const where = `${file} (${site.key})`;
   const text = tree.read(file);
   const [from, to] = fn ? [fn.start, fn.end] : [0, text.length];
-  const { source, keys, renumber } = compile(site.re);
   const hits = [...text.slice(from, to).matchAll(new RegExp(source, "gmd"))];
   if (hits.length !== 1) throw new AnchorMissing(`${where}: the reader's shape occurs ${hits.length} times${site.needle ? ` in the function holding ${JSON.stringify(site.needle)}` : ""}, not once`);
   const found = hits[0];
   const m = renumber(found);
+  if (site.userOrAssistant) {
+    const name = site.userOrAssistant(m);
+    if (!new RegExp(`^function ${escapeRe(name)}\\((${W})\\) \\{\\n  return \\1\\.type === "user" \\|\\| \\1\\.type === "assistant";\\n\\}$`, "m").test(text)) throw new AnchorMissing(`${where}: ${name} is not \`<e> => <e>.type === "user" || <e>.type === "assistant"\` in this module`);
+  }
   if (site.lastAssistant) {
     const name = site.lastAssistant(m);
     const defs = tree.grepFiles(`function ${name}(`).filter((f) => LAST_ASSISTANT(name).test(tree.read(f)));
@@ -142,9 +168,10 @@ async function shape(tree, site) {
   const placed = slots.filter((s) => s.present !== "");
   if (placed.length && placed.length !== slots.length) throw new AnchorMissing(`${where}: only some of its lines are in place`);
   for (const s of placed) if (s.present !== s.line) throw new AnchorMissing(`${where}: the ${s.key} line no longer reads \`${s.line.trim()}\``);
-  for (const name of site.unbound ?? []) {
+  // a name the lines declare is used by them alone: as often as they use it, or not at all
+  for (const [name, used] of Object.entries(site.unbound ?? {})) {
     const uses = text.match(new RegExp(`(?<![\\w$])${escapeRe(name)}(?![\\w$])`, "g"))?.length ?? 0;
-    if (uses !== (placed.length ? 2 : 0)) throw new AnchorMissing(`${where}: ${name} is used ${uses} times`);
+    if (uses !== (placed.length ? used : 0)) throw new AnchorMissing(`${where}: ${name} is used ${uses} times`);
   }
   return { file, slots, done: placed.length === slots.length };
 }

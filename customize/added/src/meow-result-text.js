@@ -5,7 +5,12 @@
 // text" take the last assistant entry (the -p and stream-json `result`, the Stop and SubagentStop
 // hooks' last message, a forked skill's or command's result, a workflow agent's text, the turn and
 // agent-turn `answer`) and read nothing from it. Patch 88 has each of them pass over an entry
-// that holds only carriers, as if it were not there.
+// that holds only carriers to the entry of the same response it follows, the one that has the
+// text. A response that is only carriers (GPT's empty reasoning item, when GPT stops at
+// max_output_tokens while reasoning, meow-openai-wire.js) has no such entry: the reader keeps
+// upstream's answer and never reaches back into an earlier response or turn (ruling 127, I1).
+// A Gemini response of text then a thought is out of scope: the thought entry has thinking, so it
+// is not a carrier, and upstream reads it as it reads a native one (ruling 127, m3).
 // A native entry never carries a `meow1:` signature, so for a native session nothing changes.
 // ASCII only.
 
@@ -21,8 +26,18 @@ export function isProviderCarrierEntry(entry) {
   return entry?.type === "assistant" && Array.isArray(content) && content.length > 0 && content.every(isCarrierBlock);
 }
 
-// The last entry of `entries` that `test` takes, passing over carrier entries; `test` defaults to
-// upstream's getLastAssistantMessage rule (any assistant entry).
-export function lastBesideCarriers(entries, test = (entry) => entry.type === "assistant") {
-  return entries.findLast((entry) => test(entry) && !isProviderCarrierEntry(entry));
+// What a reader that took `found` as the last entry `test` takes reads instead: for a carrier
+// entry, the last entry before it of its own response (the same `message.id`) that `test` takes
+// and that is not a carrier; for anything else, or a carrier with no such entry, `found` itself.
+// `test` defaults to upstream's getLastAssistantMessage rule (any assistant entry).
+export function lastBesideCarriers(entries, found, test = (entry) => entry.type === "assistant") {
+  if (!isProviderCarrierEntry(found)) return found;
+  const id = found.message.id;
+  if (id === undefined) return found;
+  const at = entries.lastIndexOf(found);
+  for (let i = (at < 0 ? entries.length : at) - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.message?.id === id && test(entry) && !isProviderCarrierEntry(entry)) return entry;
+  }
+  return found;
 }
