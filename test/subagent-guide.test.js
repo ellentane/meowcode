@@ -13,7 +13,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, carriedRecords, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, providerChange, carriedRecords, heldCalls, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -645,30 +645,39 @@ suite("the launch clamp on a registry id", () => {
   });
 });
 
-// A resumed agent stays on the registry id it ran on (ruling 104, D2): its sidecar records the id
-// (modelRecord, patch 84's record line) and the resume takes it (resumedModel, its resume and
-// teammate lines), never what the alias resolves to in the new process.
+// A resumed agent stays on the registry id it ran on (ruling 104, D2) and never crosses providers
+// (ruling 105): its sidecar records the model and its provider (modelRecord, patch 84's record
+// line), and the resume takes a registry id (resumedModel) and checks the provider of the model its
+// resolution gives (providerChange), never what the alias resolves to in the new process.
 suite("a resumed agent's model", () => {
   beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
   afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
   const NOT_LISTED = (id) => `${id} is not on your ChatGPT plan's model list; /openai models shows the models you can use.`;
   const NO_LIST = "OpenAI is unavailable right now: the ChatGPT model list hasn't been fetched yet; run /openai models";
+  const CROSS = (ran, now) => `it ran on ${ran} and would now run on ${now}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
   // the sidecar as the runner writes it and the resume reads it: through JSON
   const sidecar = (model, more = {}) => JSON.parse(JSON.stringify({ agentType: "general-purpose", model: "gpt", ...more, ...modelRecord(model) }));
   // a new process whose model list is `rows` (the ledger keeps what earlier lists listed)
   const newProcess = (rows) => { seedOpenAI(configDir, { rows }); _resetRegistry(); _resetForeign(); };
+  const OUR_IDS = ["claude-opus-5-5", "claude-sonnet-5-5[1m]", "haiku", "us.anthropic.claude-haiku-5-5", "opusplan"];
 
-  test("a run on a registry id records the id and its provider; anything else records nothing", () => {
+  test("every run records its model and provider; a model of ours under the native token", () => {
+    expect(NATIVE_PROVIDER).toBe("native");
     expect(modelRecord("gpt-6.2-sol")).toEqual({ meowModel: { id: "gpt-6.2-sol", provider: "openai" } });
     expect(modelRecord("gpt-6-luna")).toEqual({ meowModel: { id: "gpt-6-luna", provider: "openai" } });
-    // an alias is never recorded (the runner runs on its target); models of ours, junk and nothing record nothing
-    for (const m of ["gpt", "GPT", "claude-opus-5-5", "sonnet", "inherit", "", undefined, null, 7, { model: "gpt-6.2-sol" }]) expect(modelRecord(m), String(m)).toEqual({});
+    for (const m of OUR_IDS) expect(modelRecord(m), m).toEqual({ meowModel: { id: m, provider: "native" } });
+    // an alias is never recorded (the runner runs on its target); no model, inherit and junk record nothing
+    for (const m of ["gpt", "GPT", "inherit", "Inherit", "", "  ", undefined, null, 7, { model: "gpt-6.2-sol" }]) expect(modelRecord(m), String(m)).toEqual({});
   });
-  test("a model of ours records nothing without building the registry", () => {
+  test("a model of ours is recorded, resumed and checked without building the registry", () => {
     const read = spyOn(fs, "readFileSync");
     try {
       _resetRegistry();
-      for (const m of ["claude-opus-5-5", "claude-sonnet-5-5[1m]", "haiku", "us.anthropic.claude-haiku-5-5"]) expect(modelRecord(m)).toEqual({});
+      for (const m of OUR_IDS) {
+        const saved = sidecar(m);
+        expect(resumedModel(saved)).toEqual({ provider: "native" });
+        expect(providerChange(saved, "claude-opus-5-5")).toBeNull();
+      }
       expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
     } finally { read.mockRestore(); }
   });
@@ -676,20 +685,20 @@ suite("a resumed agent's model", () => {
     const saved = sidecar("gpt-6.2-sol");
     newProcess([ROWS[1], ROWS[0]]);                                          // the alias now resolves to gpt-6-luna
     expect(registryEntry("gpt").id).toBe("gpt-6-luna");
-    expect(resumedModel(saved)).toEqual({ model: "gpt-6.2-sol" });
+    expect(resumedModel(saved)).toEqual({ provider: "openai", model: "gpt-6.2-sol" });
     newProcess(ROWS);
-    expect(resumedModel(saved)).toEqual({ model: "gpt-6.2-sol" });
+    expect(resumedModel(saved)).toEqual({ provider: "openai", model: "gpt-6.2-sol" });
   });
   test("a recorded id a later list drops refuses the resume with the fetch's own text", () => {
     const saved = sidecar("gpt-6.2-sol");
     newProcess([ROWS[1]]);
-    expect(resumedModel(saved)).toEqual({ refuse: NOT_LISTED("gpt-6.2-sol") });
+    expect(resumedModel(saved)).toEqual({ provider: "openai", refuse: NOT_LISTED("gpt-6.2-sol") });
     // no list at all: the no-list text, as the fetch and the launch clamp give it
     newProcess([]);
-    expect(resumedModel(saved)).toEqual({ refuse: NO_LIST });
+    expect(resumedModel(saved)).toEqual({ provider: "openai", refuse: NO_LIST });
     // listed again: it runs there again
     newProcess(ROWS);
-    expect(resumedModel(saved)).toEqual({ model: "gpt-6.2-sol" });
+    expect(resumedModel(saved)).toEqual({ provider: "openai", model: "gpt-6.2-sol" });
   });
   test("an id no source owns any more is unlisted for the provider it ran on, never re-resolved", () => {
     // a listed id that only the model cache owned: the cache and the ledger both lost
@@ -698,9 +707,25 @@ suite("a resumed agent's model", () => {
     expect(saved.meowModel).toEqual({ id: "codex-mini-latest", provider: "openai" });
     cleanProviders(); newProcess([ROWS[1]]);
     expect(registryEntry("codex-mini-latest")).toBeNull();
-    expect(resumedModel(saved)).toEqual({ refuse: NOT_LISTED("codex-mini-latest") });
+    expect(resumedModel(saved)).toEqual({ provider: "openai", refuse: NOT_LISTED("codex-mini-latest") });
     // another provider owns the id now: it is the one it ran on that answers (Google keeps no list here)
-    expect(resumedModel({ meowModel: { id: "gpt-6.2-sol", provider: "google" } })).toEqual({ refuse: "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models" });
+    expect(resumedModel({ meowModel: { id: "gpt-6.2-sol", provider: "google" } })).toEqual({ provider: "google", refuse: "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models" });
+  });
+  test("a resume never lands on another provider's model (ruling 105)", () => {
+    const ours = sidecar("claude-opus-5-5"), gpt = sidecar("gpt-6.2-sol");
+    // our model, then a parent now on GPT (inherit), or a fallback to it: refused, naming both models
+    expect(providerChange(ours, "gpt-6.2-sol")).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
+    expect(providerChange(ours, "gpt")).toBe(CROSS("claude-opus-5-5", "gpt"));
+    // a GPT run (a fork of a GPT parent), then a parent now on one of ours
+    expect(providerChange(gpt, "claude-sonnet-5-5")).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
+    // within one provider, upstream's resolution stands
+    expect(providerChange(ours, "claude-sonnet-5-5")).toBeNull();
+    expect(providerChange(ours, "haiku")).toBeNull();
+    expect(providerChange(gpt, "gpt-6-luna")).toBeNull();
+    expect(providerChange(gpt, "gpt-6.2-sol")).toBeNull();
+    // no record (a legacy sidecar, or one this build can't read), or no model: nothing to check
+    for (const meta of [undefined, {}, { model: "gpt" }, { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }]) expect(providerChange(meta, "claude-opus-5-5"), JSON.stringify(meta)).toBeNull();
+    expect(providerChange(ours, undefined)).toBeNull();
   });
   test("a sidecar without a record, or one this build can't read, resolves as before (null)", () => {
     for (const meta of [undefined, null, {}, { model: "gpt" }, { model: "gpt", meowLaunch: { model: "gpt-6.2-sol" } }, { meowModel: null }, { meowModel: "gpt-6.2-sol" },
@@ -714,6 +739,15 @@ suite("a resumed agent's model", () => {
     expect(carriedRecords(meta)).toEqual({ meowModel: { id: "gpt-6.2-sol", provider: "openai" }, meowCacheKey: "sess-1", meowLaunch: meta.meowLaunch });
     expect(carriedRecords({ agentType: "x", meowCacheKey: 7, meowModel: "gpt-6.2-sol", meowLaunch: null })).toEqual({});
     for (const meta2 of [undefined, null, "x"]) expect(carriedRecords(meta2)).toEqual({});
+  });
+  test("held warnings wait until they are given, in order; no handler stays none", () => {
+    const held = [], seen = [];
+    const handler = heldCalls(held, (...a) => seen.push(a));
+    handler("opus", "claude-sonnet-5-5"); handler("x", "y");
+    expect(seen).toEqual([]); expect(held).toHaveLength(2);
+    for (const call of held) call();
+    expect(seen).toEqual([["opus", "claude-sonnet-5-5"], ["x", "y"]]);
+    expect(heldCalls([], undefined)).toBeUndefined();
   });
 });
 

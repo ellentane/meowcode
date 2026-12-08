@@ -247,40 +247,68 @@ export function resumeParagraphs(record) {
   return paragraphsFor({ model, effort, toolNames: Array.isArray(toolNames) ? toolNames : [], today });
 }
 
-// What a run records in its sidecar about the model it runs on (`meowModel`), so that a resume
-// keeps it: the registry id and its provider. Nothing for a model of ours (whose resume resolves
-// its model as upstream's always has), an alias or anything else; a model of ours never builds
+// The provider a run's model belongs to: a registry provider ("openai", ...) for a registry id or a
+// foreign alias, else NATIVE_PROVIDER, the token for every model of ours (and for anything else
+// upstream resolves on its own). A model of ours is told by its family first, so it never builds
 // the registry.
-export function modelRecord(model) {
-  if (typeof model !== "string" || isForeignAlias(model)) return {};
-  const provider = registryEntryOf(model)?.provider;
-  return typeof provider === "string" ? { meowModel: { id: model, provider } } : {};
+export const NATIVE_PROVIDER = "native";
+export function runProvider(model) {
+  if (typeof model !== "string" || modelFamily(model) !== null) return NATIVE_PROVIDER;
+  return foreignProviderOf(model) ?? NATIVE_PROVIDER;
 }
 
-// The model a resumed agent runs on, from the record its sidecar keeps (modelRecord): the registry
-// id it ran on, never what its alias, its definition or its parent resolve to in this process,
-// which would be a silent switch of model and an uncached re-send of its whole history.
-//   - still listed: { model: <id> };
-//   - no longer listed (or no list at all): { refuse: <text> }, unlistedRefusal's text, the one the
-//     fetch and the launch clamp give, so the resume is refused before any request. An id no
-//     source owns any more (its list and the ledger both lost), or another provider owns now, is
-//     unlisted for the provider it ran on;
-//   - no record: null, and the resume resolves the model as it always has. That is a sidecar
-//     written before the record existed (an agent launched with the gpt alias then re-resolves
-//     it, as before), one of an agent that ran on a model of ours, or a record this build can't
-//     read (not an id and a provider it knows).
-export function resumedModel(meta) {
+// What a run records in its sidecar about the model it runs on (`meowModel`), so that a resume
+// keeps it, or keeps to its provider (ruling 105): { id, provider } for every run, the provider
+// NATIVE_PROVIDER for a model of ours. Nothing for an alias (a run runs on its target), for
+// `inherit` or for anything that is not a model id.
+export function modelRecord(model) {
+  if (asksNoModel(model) || isForeignAlias(model)) return {};
+  return { meowModel: { id: model, provider: runProvider(model) } };
+}
+
+// The record of a sidecar, when it is one this build can read: an id and a provider it knows
+// (NATIVE_PROVIDER or a registry provider with a plan), else null.
+function recordOf(meta) {
   const record = meta?.meowModel;
   if (!record || typeof record !== "object" || typeof record.id !== "string" || typeof record.provider !== "string" || isForeignAlias(record.id)) return null;
+  if (record.provider === NATIVE_PROVIDER) return record;
   let info = null;
   try {
     info = providerInfo(record.provider);
   } catch {}
-  if (typeof info?.plan !== "string") return null;
+  return typeof info?.plan === "string" ? { ...record, info } : null;
+}
+
+// What a resume does with the model, from the record its sidecar keeps (modelRecord):
+//   - a registry id still listed: { provider, model: <id> }, the id it ran on, never what its
+//     alias, its definition or its parent resolve to in this process, which would be a silent
+//     switch of model and an uncached re-send of its whole history;
+//   - a registry id no longer listed (or no list at all): { provider, refuse: <text> },
+//     unlistedRefusal's text, the one the fetch and the launch clamp give, so the resume is refused
+//     before any request. An id no source owns any more (its list and the ledger both lost), or
+//     another provider owns now, is unlisted for the provider it ran on;
+//   - a model of ours: { provider: NATIVE_PROVIDER }, no pin: the resume resolves the model as
+//     upstream does, and providerChange keeps it to our models;
+//   - no record: null, and the resume resolves the model as it always has. That is a sidecar
+//     written before the record existed (an agent launched with the gpt alias then re-resolves
+//     it, as before), or a record this build can't read.
+export function resumedModel(meta) {
+  const record = recordOf(meta);
+  if (record === null) return null;
+  if (record.provider === NATIVE_PROVIDER) return { provider: NATIVE_PROVIDER };
   const entry = registryEntry(record.id);
-  const ran = entry?.provider === record.provider ? entry : { id: record.id, provider: record.provider, planLabel: info.plan, listed: false };
+  const ran = entry?.provider === record.provider ? entry : { id: record.id, provider: record.provider, planLabel: record.info.plan, listed: false };
   const refusal = unlistedRefusal(ran);
-  return refusal ? { refuse: refusal.message } : { model: record.id };
+  return refusal ? { provider: record.provider, refuse: refusal.message } : { provider: record.provider, model: record.id };
+}
+
+// Why a resume must not run on `model`, the model its resolution gave (ruling 105: a resume never
+// crosses providers), or null: the sidecar's record names another provider than `model`'s. A
+// sidecar without a readable record (written before the record existed) is not checked.
+export function providerChange(meta, model) {
+  const record = recordOf(meta);
+  if (record === null || typeof model !== "string" || runProvider(model) === record.provider) return null;
+  return `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
 }
 
 // The records patches keep in an agent's sidecar, for a rewrite of the sidecar that would drop
@@ -293,6 +321,12 @@ export function carriedRecords(meta) {
     ...(typeof meta.meowCacheKey === "string" && { meowCacheKey: meta.meowCacheKey }),
     ...(meta.meowLaunch && typeof meta.meowLaunch === "object" && { meowLaunch: meta.meowLaunch }),
   };
+}
+
+// Calls of `handler` (upstream's warning that a restricted model fell back) held in `held` until
+// the resume has checked the provider, so a refused resume never shows one. Undefined stays so.
+export function heldCalls(held, handler) {
+  return typeof handler === "function" ? (...args) => { held.push(() => handler(...args)); } : handler;
 }
 
 // The paragraphs go to the subagent's system prompt (a string, or the array of sections the

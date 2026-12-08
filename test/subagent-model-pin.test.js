@@ -1,9 +1,10 @@
 import "./support/openai-env.js";
-// A resumed agent stays on the registry model it ran on (patch 84, controller ruling 104 D2): the
-// runner's sidecar records the id, the worktree cleanup's rewrite of the sidecar keeps it, and the resume of a subagent (SendMessage and the other resume
-// routes) and of an in-process teammate takes it, or refuses with the not-listed text, before any
-// request. The lines are checked where they sit in the built tree and run as built, with the
-// tree's own resumedModel.
+// A resumed agent stays on the registry model it ran on and never crosses providers (patch 84,
+// controller rulings 104 D2 and 105): the runner's sidecar records the model and its provider, the
+// worktree cleanup's rewrite keeps the records, and the resume of a subagent (SendMessage and the
+// other resume routes, forks included) and of an in-process teammate takes a registry id and checks
+// the provider of the model its resolution gives, refusing before any request. The lines are
+// checked where they sit in the built tree and run as built, with the tree's own module.
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -18,7 +19,11 @@ const TRANSCRIPT = "agent/remote/turn-stream-transcript.js";
 const RESUME = "agent/subagents/subagent-resume.js";
 const SEND = "tools/messaging/send-message.js";
 const FILES = [TRANSCRIPT, RESUME, SEND];
+// what the patch reads besides the files it edits: upstream's resolver and the plan-mode model's modules
+const READS = ["meowcode-engine.js", "services/api/cloud/cloud-provider-cache.js", "agent/permissions/permission-mode.js"];
 const NOT_LISTED = (id) => `${id} is not on your ChatGPT plan's model list; /openai models shows the models you can use.`;
+const CROSS = (ran, now) => `it ran on ${ran} and would now run on ${now}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
+const HOLD = "heldCalls(meowHeld, ";
 
 const present = fs.existsSync(path.join(SRC, RESUME)) && fs.existsSync(path.join(SRC, "meow-subagent-guide.js"));
 const suite = present ? describe : describe.skip;
@@ -29,7 +34,9 @@ const lineOf = (rel, key) => {
   expect(lines, `${rel}: the ${key} line`).toHaveLength(1);
   return lines[0];
 };
+const code = (line) => line.slice(0, line.lastIndexOf(" // meowcode: "));
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const after = (text, line) => text.slice(text.indexOf(line) + line.length + 1);
 // the tree's module, absent from a tree built before this task
 const guide = present ? await import(path.join(SRC, "meow-subagent-guide.js")) : {};
 const { _resetRegistry } = present ? await import(path.join(SRC, "meow-models.js")) : {};
@@ -37,7 +44,7 @@ const newProcess = (rows) => { seedOpenAI(configDir, { rows }); _resetRegistry()
 
 afterAll(() => removeTrees());
 
-suite("a resumed agent stays on its registry model", () => {
+suite("a resumed agent stays on its registry model and its provider", () => {
   beforeEach(() => newProcess(ROWS));
   afterEach(() => { cleanProviders(); _resetRegistry(); });
   // a sidecar as the run at the launch wrote it, read back through JSON
@@ -52,7 +59,7 @@ suite("a resumed agent stays on its registry model", () => {
     const call = text.lastIndexOf("persistAgentMetadata(", text.indexOf(line));
     const end = text.indexOf(".storageV5).catch(", call);
     expect(text.slice(call, end)).toContain(`${line}\n`);
-    expect(text.slice(text.indexOf(line) + line.length + 1).split("\n")[0]).toMatch(/^ *requestShape,$/);
+    expect(after(text, line).split("\n")[0]).toMatch(/^ *requestShape,$/);
     // nothing spread after it can name the model differently: the launch record and upstream's extra metadata carry no meowModel
     expect(text.slice(text.indexOf(line), end)).toMatch(/^ *\.\.\.extraMetadata,\n *\.\.\.meowSidecar /m);
     expect(text).toMatch(/^import \{ modelRecord \} from "[./]*meow-subagent-guide\.js";$/m);
@@ -79,31 +86,49 @@ suite("a resumed agent stays on its registry model", () => {
     expect(written).toEqual({ agentType: "general-purpose", model: "gpt", description: "ask", parentAgentId: "p1", meowModel: { id: "gpt-6.2-sol", provider: "openai" }, meowCacheKey: "sess-1", meowLaunch: old.meowLaunch, worktreeCleanlyRemoved: true });
     // and its resume stays on the id, not on the alias's new target
     newProcess([ROWS[1], ROWS[0]]);
-    expect(guide.resumedModel(written)).toEqual({ model: "gpt-6.2-sol" });
+    expect(guide.resumedModel(written)).toEqual({ provider: "openai", model: "gpt-6.2-sol" });
   });
 
-  // the resume line run as built: the sidecar's model the resume would hand the runner, given the recorded one
+  // the resume, hold and guard lines run as built: what the resume hands the runner, or how it refuses
   const resumeRun = () => {
     const text = read(RESUME);
     const line = lineOf(RESUME, "resume");
-    const [, isFork, meta, log, opts, release, model] = /^ *let meowPin = (\w+) \|\| (\w+)\?\.isObserver \? null : resumedModel\(\2\); if \(meowPin\?\.refuse !== undefined\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowPin\.refuse\); \} if \(meowPin\) \{ (\w+) = meowPin\.model; \} /.exec(line);
+    const guardLine = lineOf(RESUME, "guard");
+    const m = /^ *let meowPin = (\w+)\?\.isObserver \? null : resumedModel\(\1\); if \(!(\w+) && meowPin\?\.refuse !== undefined\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowPin\.refuse\); \} if \(!\2 && meowPin\?\.model !== undefined\) \{ (\w+) = meowPin\.model; \} let meowHeld = \[\]; /.exec(line);
+    expect(m).not.toBeNull();
+    const [, meta, isFork, log, opts, release, model] = m;
     // right after the two lines that take the model from the sidecar, read with the same names
     const before = text.slice(0, text.indexOf(line)).split("\n").slice(-3, -1);
     expect(before[1]).toBe(`${/^ */.exec(line)[0]}let ${model} = ${meta}?.isObserver ? undefined : ${isFork} ? "inherit" : ${/let (\w+) = /.exec(before[0])[1]};`);
     expect(before[0]).toMatch(new RegExp(`^ *let \\w+ = typeof ${esc(meta)}\\?\\.model === "string" && `));
+    // the resolution comes next: startAgentRun for that model, its warning held; the guard right after it
+    const between = text.slice(text.indexOf(line) + line.length, text.indexOf(guardLine));
+    const run = /\n( *)let (\w+) = await startAgentRun\(\{\n((?:\1 +[^\n]*\n)*?)\1\}\);\n$/.exec(between);
+    expect(run).not.toBeNull();
+    const [, , facts, args] = run;
+    expect(args).toMatch(new RegExp(`^ +model: ${esc(model)},$`, "m"));
+    expect(args.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^ +onModelRestricted: ${esc(HOLD)}.*\\)$`));
+    expect(between.split("startAgentRun(").length).toBe(2);                      // no other resolution in between
+    const g = /^ *let meowCross = (\w+)\?\.isObserver \? null : providerChange\(\1, (\w+)\.model\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
+    expect(g && [g[1], g[2], g[3], g[4], g[5]]).toEqual([meta, facts, log, opts, release]);
     class ResumeAgentStateError extends Error {}
-    return (sidecarMeta, { fork = false, start } = {}) => {
+    // `resolve(model)` stands for upstream's resolution: the model it gives, and a restricted-model warning it may give
+    return (sidecarMeta, { fork = false, start, resolve = (x) => ({ model: x }) } = {}) => {
       const calls = [];
-      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "ResumeAgentStateError", "start", `let ${model} = start; ${line}\nreturn ${model};`);
+      const body = `let ${model} = start; ${code(line)}
+let ${facts} = (() => { let r = resolve(${model}); let warn = ${HOLD}() => calls.push(["warning", r.warning])); if (r.warning) warn(); return { model: r.model }; })();
+${code(guardLine)}
+return ${model};`;
+      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "providerChange", "heldCalls", "ResumeAgentStateError", "start", "resolve", "calls", body);
       try {
-        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, ResumeAgentStateError, start), calls };
+        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, guide.providerChange, guide.heldCalls, ResumeAgentStateError, start, resolve, calls), calls };
       } catch (e) {
         return { refused: e instanceof ResumeAgentStateError ? e.message : e, calls };
       }
     };
   };
 
-  test("a resume hands the runner the recorded id, whatever the alias resolves to now", () => {
+  test("a resume hands the runner the recorded registry id, whatever the alias resolves to now", () => {
     const run = resumeRun();
     const saved = sidecar("gpt-6.2-sol");
     newProcess([ROWS[1], ROWS[0]]);
@@ -117,34 +142,60 @@ suite("a resumed agent stays on its registry model", () => {
     newProcess([ROWS[1]]);
     expect(run(saved, { start: "gpt" })).toEqual({ refused: NOT_LISTED("gpt-6.2-sol"), calls: [["log", true, "subagent_launch", "subagent_resume_model_not_listed"], ["release"]] });
   });
-  test("a fork, an observer and a sidecar with no record resume as upstream does", () => {
+  test("a resolution that lands on another provider refuses the resume, forks included, and holds back its warning (ruling 105)", () => {
+    const run = resumeRun();
+    const refused = (ran, now) => ({ refused: CROSS(ran, now), calls: [["log", true, "subagent_launch", "subagent_resume_provider_changed"], ["release"]] });
+    // a subagent that inherited one of our models, its parent now on GPT
+    expect(run(sidecar("claude-sonnet-5-5", { model: undefined }), { start: undefined, resolve: () => ({ model: "gpt-6.2-sol" }) })).toEqual(refused("claude-sonnet-5-5", "gpt-6.2-sol"));
+    // a fork of a GPT parent, the parent now on one of ours
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual(refused("gpt-6.2-sol", "claude-opus-5-5"));
+    // a model of ours not allowed now, which upstream's resolution replaced with the parent's GPT model: no warning shown
+    expect(run(sidecar("claude-opus-5-5", { model: "opus" }), { start: "opus", resolve: () => ({ model: "gpt-6.2-sol", warning: "opus -> gpt-6.2-sol" }) })).toEqual(refused("claude-opus-5-5", "gpt-6.2-sol"));
+  });
+  test("within one provider the resolution stands, and a held warning is given once the provider is checked", () => {
+    const run = resumeRun();
+    expect(run(sidecar("claude-opus-5-5", { model: "opus" }), { start: "opus", resolve: () => ({ model: "claude-sonnet-5-5", warning: "opus -> sonnet" }) }))
+      .toEqual({ model: "opus", calls: [["warning", "opus -> sonnet"]] });
+    // a fork of a GPT parent now on another GPT model: the same provider
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "inherit", calls: [] });
+    // a fork keeps "inherit" even when its recorded id is no longer listed: only the provider is checked
+    newProcess([ROWS[1]]);
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "inherit", calls: [] });
+  });
+  test("an observer and a sidecar with no record resume as upstream does", () => {
     const run = resumeRun();
     const saved = sidecar("gpt-6.2-sol");
     newProcess([ROWS[1]]);
-    expect(run(saved, { fork: true, start: "inherit" })).toEqual({ model: "inherit", calls: [] });
-    expect(run({ ...saved, isObserver: true }, { start: undefined })).toEqual({ model: undefined, calls: [] });
-    // from before the record existed: the alias re-resolves, as it did
-    expect(run({ agentType: "general-purpose", model: "gpt" }, { start: "gpt" })).toEqual({ model: "gpt", calls: [] });
-    // an agent that ran on a model of ours
-    expect(run(sidecar("claude-opus-5-5", { model: "opus" }), { start: "opus" })).toEqual({ model: "opus", calls: [] });
+    expect(run({ ...saved, isObserver: true }, { start: undefined, resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: undefined, calls: [] });
+    // from before the record existed: the alias re-resolves and the provider is not checked, as before
+    expect(run({ agentType: "general-purpose", model: "gpt" }, { start: "gpt", resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: "gpt", calls: [] });
   });
 
-  // the teammate line run as built: the sidecar the resume goes on with
+  // the teammate lines run as built: the sidecar the resume goes on with, or its refusal
   const teammateRun = () => {
     const text = read(SEND);
     const line = lineOf(SEND, "teammate");
-    const [, meta] = /^ {2}let meowPin = resumedModel\((\w+)\); if \(meowPin\?\.refuse !== undefined\) \{ logFeatureFailure\("swarm_in_process_resume", "model_not_listed"\); throw new TelemetrySafeError\(meowPin\.refuse, "teammate resume refused: its model is no longer listed"\); \} if \(meowPin\) \{ \1 = \{ \.\.\.\1, model: meowPin\.model \}; \} /.exec(line);
+    const guardLine = lineOf(SEND, "teammate-guard");
+    const [, meta] = /^ {2}let meowPin = resumedModel\((\w+)\); if \(meowPin\?\.refuse !== undefined\) \{ logFeatureFailure\("swarm_in_process_resume", "model_not_listed"\); throw new TelemetrySafeError\(meowPin\.refuse, "teammate resume refused: its model is no longer listed"\); \} if \(meowPin\?\.model !== undefined\) \{ \1 = \{ \.\.\.\1, model: meowPin\.model \}; \} /.exec(line);
     // the first statement of the teammate's resume, which takes `meta` and then reads its model
     const head = text.slice(0, text.indexOf(line));
     expect(head).toMatch(new RegExp(`\\nasync function resumeInProcessTeammate\\(\\{\\n(?: +\\w+,\\n)*? +${esc(meta)},\\n(?: +\\w+,?\\n)*\\}\\) \\{\\n$`));
-    const after = text.slice(text.indexOf(line), text.indexOf("[resumeInProcessTeammate] spawn failed"));
-    expect(after).toContain(`let requestedModel = typeof ${meta}.model === "string" ? ${meta}.model : undefined;`);
+    // the guard: right before the model the resume hands on, resolved as the teammate's runner will
+    expect(after(text, guardLine).split("\n")[0]).toBe(`  let requestedModel = typeof ${meta}.model === "string" ? ${meta}.model : undefined;`);
+    const g = /^ *let meowCross = providerChange\((\w+), resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, \1\.model, undefined, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: getEffectiveToolPermissionContext\(\3\)\.mode, setting: \3\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \3\.rootToolSurface\.mainLoopModel \}\) \}\)\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", "provider_changed"\); throw new TelemetrySafeError\(meowCross, "teammate resume refused: its provider changed"\); \} /.exec(guardLine);
+    expect(g?.[1]).toBe(meta);
+    const [, , def, tuc] = g;
+    const start = text.slice(text.indexOf(guardLine), text.indexOf("[resumeInProcessTeammate] spawn failed") + 20000);
+    expect(start).toMatch(new RegExp(`startInProcessTeammate\\(\\{\\n(?: +[^\\n]*\\n)*? +${def === "agentDefinition" ? "agentDefinition" : `agentDefinition: ${esc(def)}`},\\n +model: ${esc(meta)}\\.model,\\n`));
     class TelemetrySafeError extends Error { constructor(m, t) { super(m); this.telemetryMessage = t; } }
-    return (sidecarMeta) => {
+    // `resolve(frontmatter, parent, tool)` stands for upstream's resolveSubagentModel
+    return (sidecarMeta, { leader = "claude-opus-5-5", definitionModel, resolve = (f, p, t) => t ?? f ?? p } = {}) => {
       const calls = [];
-      const fn = new Function(meta, "resumedModel", "logFeatureFailure", "TelemetrySafeError", `${line}\nreturn ${meta};`);
+      const ctx = { rootToolSurface: { mainLoopModel: leader, getPlanModeSetting: () => undefined } };
+      const fn = new Function(meta, def, tuc, "resumedModel", "providerChange", "resolveSubagentModel", "getPlanModeModel", "getEffectiveToolPermissionContext", "logFeatureFailure", "TelemetrySafeError",
+        `${code(line)}\n${code(guardLine)}\nreturn ${meta};`);
       try {
-        return { meta: fn(sidecarMeta, guide.resumedModel, (...a) => calls.push(a), TelemetrySafeError), calls };
+        return { meta: fn(sidecarMeta, { model: definitionModel }, ctx, guide.resumedModel, guide.providerChange, resolve, ({ mainLoopModel }) => mainLoopModel, () => ({ mode: "default" }), (...a) => calls.push(a), TelemetrySafeError), calls };
       } catch (e) {
         return { refused: e instanceof TelemetrySafeError ? [e.message, e.telemetryMessage] : e, calls };
       }
@@ -162,17 +213,46 @@ suite("a resumed agent stays on its registry model", () => {
     const old = { taskKind: "in_process_teammate", name: "helper", model: "gpt-6.2-sol" };
     expect(run(old)).toEqual({ meta: old, calls: [] });
   });
+  test("a teammate whose model would land on another provider is refused (ruling 105)", () => {
+    const run = teammateRun();
+    const refused = (ran, now) => ({ refused: [CROSS(ran, now), "teammate resume refused: its provider changed"], calls: [["swarm_in_process_resume", "provider_changed"]] });
+    // it inherited its leader's model of ours; the leader is now on GPT
+    const ours = sidecar("claude-sonnet-5-5", { taskKind: "in_process_teammate", name: "helper", model: undefined });
+    expect(run(ours, { leader: "gpt-6.2-sol" })).toEqual(refused("claude-sonnet-5-5", "gpt-6.2-sol"));
+    // the same leader still on one of ours: upstream's resolution stands
+    expect(run(ours, { leader: "claude-opus-5-5" })).toEqual({ meta: ours, calls: [] });
+    // a named model of ours, the definition's or the sidecar's, is resolved as named
+    expect(run({ ...ours, model: "sonnet" }, { leader: "gpt-6.2-sol" })).toEqual({ meta: { ...ours, model: "sonnet" }, calls: [] });
+    // the resolver's answer is what is checked: a fallback to the GPT leader is refused
+    expect(run({ ...ours, model: "opus" }, { leader: "gpt-6.2-sol", resolve: (f, p) => p })).toEqual(refused("claude-sonnet-5-5", "gpt-6.2-sol"));
+  });
 
-  test("each file has exactly its line, and the module is imported from the guide", () => {
-    for (const [rel, keys] of [[TRANSCRIPT, ["record", "worktree"]], [RESUME, ["resume"]], [SEND, ["teammate"]]]) {
+  test("each file has exactly its lines, and the module is imported from the guide", () => {
+    for (const [rel, keys] of [[TRANSCRIPT, ["record", "worktree"]], [RESUME, ["resume", "guard"]], [SEND, ["teammate", "teammate-guard"]]]) {
       expect(read(rel).split("\n").filter((l) => l.includes(`// meowcode: ${ID} `)), rel).toHaveLength(keys.length);
       for (const key of keys) expect(marked(rel, key), `${rel} ${key}`).toHaveLength(1);
     }
-    for (const rel of [RESUME, SEND]) expect(read(rel), rel).toMatch(/^import \{ resumedModel \} from "[./]*meow-subagent-guide\.js";$/m);
-    expect(read(TRANSCRIPT)).toMatch(/^import \{ carriedRecords \} from "[./]*meow-subagent-guide\.js";$/m);
+    expect(read(RESUME).split(HOLD).length).toBe(2);
+    for (const [rel, names] of [[RESUME, ["resumedModel", "heldCalls", "providerChange"]], [SEND, ["resumedModel", "providerChange"]], [TRANSCRIPT, ["modelRecord", "carriedRecords"]]]) {
+      for (const name of names) expect(read(rel), `${rel} ${name}`).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
+    }
+    expect(read(SEND)).toMatch(/^import \{ resolveSubagentModel \} from "[./]*meowcode-engine\.js";$/m);
+    expect(read(SEND)).toMatch(/^import \{ getPlanModeModel \} from "[./]*services\/api\/cloud\/cloud-provider-cache\.js";$/m);
   });
 
+  // the hold wraps upstream's own line, which removing marked lines can't undo: it is unwrapped,
+  // then the marked lines and the imports only they used go
+  const OWN_IMPORTS = ["modelRecord", "carriedRecords", "resumedModel", "heldCalls", "providerChange", "resolveSubagentModel", "getPlanModeModel"];
+  const unpatch = (text) => {
+    let out = text.split("\n").map((l) => (l.includes(`onModelRestricted: ${HOLD}`) ? l.replace(HOLD, "").replace(/\)$/, "") : l)).filter((l) => !l.includes(`// meowcode: ${ID} `)).join("\n");
+    for (const name of OWN_IMPORTS) {
+      const imp = new RegExp(`^import \\{ ${name} \\} from "[^"]+";\\n`, "m");
+      const uses = (t) => t.match(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "g"))?.length ?? 0;
+      if (imp.test(out) && uses(out) === 1 && uses(text) > 1) out = out.replace(imp, "");
+    }
+    return out;
+  };
   test("patch 84 puts its lines back exactly, and a second apply changes nothing", async () => {
-    await roundTrip(patch, { src: SRC, files: FILES, patchId: ID });
-  }, 120000);
+    await roundTrip(patch, { src: SRC, files: [...FILES, ...READS], patchId: ID, unpatch: (text, rel) => (FILES.includes(rel) ? unpatch(text) : text) });
+  }, 180000);
 });

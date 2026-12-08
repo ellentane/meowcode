@@ -493,6 +493,74 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).meowModel).toEqual({ id: SOL.id, provider: "openai" });
   }, 90000);
 
+  // Ruling 105: a resume never crosses providers. The agent's record names the provider it ran on;
+  // a resume whose resolution (inherit, a fork's parent) lands on another provider's model is
+  // refused before any request, naming both models.
+  const CROSS = (ran, now) => `it ran on ${ran} and would now run on ${now}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
+
+  // An inheriting subagent: upstream records the model it resolved at the launch as the sidecar's
+  // `model` (persistAgentMetadata's "rl" spread), and its resume resolves that model, so a parent
+  // resumed on GPT does not take it over by itself: it stays on the model of ours it ran on, with
+  // no request to OpenAI for it. But once that model is no longer allowed (availableModels),
+  // upstream's resolution falls back to the parent's model, now GPT: patch 84's guard refuses the
+  // resume before any request, naming both models.
+  async function inheritedThenGptParent(settings) {
+    fake.script("anthropic", claudeReply({ tool: { id: "toolu_01I", name: "Agent", input: { subagent_type: "general-purpose", description: "ask", prompt: brief("INH_OK"), run_in_background: false } } }), { model: "opus", match: PARENT_PROMPT });
+    fake.script("anthropic", claudeReply({ text: "INH_OK" }), { model: "opus", match: "INH_OK" });
+    fake.script("anthropic", claudeReply({ text: "parent done" }), { model: "opus" });
+    const r1 = await runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r1.result?.result, r1.stderr).toBe("parent done");
+    const agentId = agentIdIn(toolResultIn(fake.requests("anthropic"), "toolu_01I").text);
+    expect(fake.requests("anthropic").filter((q) => !isParent(q)).map((q) => q.body.model)).toEqual(["claude-opus-5-5"]);  // it inherited opus
+    const meta = JSON.parse(fs.readFileSync(sidecarFile(home, agentId), "utf8"));
+    expect([meta.model, meta.meowModel]).toEqual(["claude-opus-5-5", { id: "claude-opus-5-5", provider: "native" }]);
+    if (settings) userSettings(home, settings);
+    fake.reset();
+    oa.reset();
+    oa.script({ events: oaStream(oaCall({ callId: "call_sm", name: "SendMessage", args: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } }), oaCompleted()) });
+    fake.script("anthropic", claudeReply({ text: "AGAIN_OK" }), { model: "opus" });
+    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", SOL.id], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r2.result?.is_error, r2.stderr).toBe(false);
+    const requests = oa.requests("responses");
+    expect(requests.every(isParent)).toBe(true);                                 // OpenAI saw only the parent
+    return { agentId, sub: fake.requests("anthropic"), sent: JSON.parse(callOutputIn(requests, "call_sm")) };
+  }
+
+  test.skipIf(!BIN)("ruling 105: a subagent that inherited a model of ours stays on it when its resumed parent is on GPT", async () => {
+    const { sub, sent } = await inheritedThenGptParent();
+    expect(sub.map((q) => q.body.model)).toEqual(["claude-opus-5-5"]);          // the model it ran on, not the parent's GPT model
+    expect(JSON.stringify(sub[0].body.messages.at(-1))).toContain("Answer AGAIN_OK now.");
+    expect(sent.success).toBe(true);
+  }, 90000);
+
+  test.skipIf(!BIN)("ruling 105: a subagent whose model of ours would fall back to its resumed GPT parent's is refused", async () => {
+    const { agentId, sub, sent } = await inheritedThenGptParent({ availableModels: [SOL.id] });
+    expect(sub).toEqual([]);                                                     // neither the model it ran on nor any other
+    expect(sent).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: ${CROSS("claude-opus-5-5", SOL.id)}` });
+  }, 90000);
+
+  test.skipIf(!BIN)("ruling 105: a fork of a GPT parent is refused when its resumed parent is on a model of ours", async () => {
+    oa.script({ events: oaStream(oaCall({ callId: "call_fk", name: "Agent", args: { subagent_type: "general-purpose", inherit_context: true, description: "fork", prompt: `say FORK9. ${brief("FORK9_OK")}`, run_in_background: false } }), oaCompleted()) }, { match: PARENT_PROMPT });
+    oa.script({ events: oaStream(oaText("FORK9_OK"), oaCompleted()) }, { match: "say FORK9" });
+    oa.script({ events: oaStream(oaText("parent done"), oaCompleted()) });
+    const r1 = await runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", SOL.id], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r1.result?.result, r1.stderr).toBe("parent done");
+    const output = callOutputIn(oa.requests("responses"), "call_fk");
+    expect(output).toContain("context: fork");
+    const agentId = agentIdIn(output);
+    expect(JSON.parse(fs.readFileSync(sidecarFile(home, agentId), "utf8")).meowModel).toEqual({ id: SOL.id, provider: "openai" });
+    fake.reset();
+    oa.reset();
+    fake.script("anthropic", claudeReply({ tool: { id: "toolu_01F2", name: "SendMessage", input: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } } }), { model: "opus" });
+    fake.script("anthropic", claudeReply({ text: "parent done" }), { model: "opus" });
+    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r2.result?.is_error, r2.stderr).toBe(false);
+    expect(oa.requests("responses")).toEqual([]);                                // not its GPT model, not the parent's
+    const parent = fake.requests("anthropic");
+    expect(parent.map((q) => [q.body.model, isParent(q)])).toEqual(parent.map(() => ["claude-opus-5-5", true]));
+    expect(JSON.parse(toolResultIn(parent, "toolu_01F2").text)).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: ${CROSS(SOL.id, "claude-opus-5-5")}` });
+  }, 90000);
+
   // ---- Teammates, in the TUI ----
 
   describe.skipIf(!PY)("teammates in an interactive session", () => {
@@ -580,5 +648,40 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
       expect(oa.requests("responses").map((q) => [q.body.model, q.body.reasoning.effort])).toEqual([[SOL.id, "high"]]);
       expect(fake.requests("anthropic").every(isParent)).toBe(true);
     }, 60000);
+
+    // Ruling 105, a teammate: it inherited its leader's model of ours, which upstream records as its
+    // sidecar's model, so a leader resumed on GPT alone does not move it. But once that model is no
+    // longer allowed (availableModels), upstream's resolution falls back to the leader's model, now
+    // GPT: the resume is refused before any request rather than moved to another provider. HOME is
+    // the temp root, so nothing reads the owner's home.
+    test.skipIf(!BIN)("ruling 105: a teammate whose model of ours would fall back to its resumed GPT leader's is refused", async () => {
+      const HOME_ENV = { HOME: home.root };
+      customAgent(home, "mate");
+      fake.script("anthropic", claudeReply({ text: "TEAM_OK" }), { model: "sonnet", match: "TEAM_OK" });
+      await leader({ subagent_type: "mate" }, { env: HOME_ENV, until: ["SPAWNED", "Teammate @helper finished"] });
+      expect(toolResultIn(leaderRequests(), "toolu_01TM").text).toContain("model: claude-sonnet-5-5 · effort: inherited · context: fresh");
+      expect(fake.requests("anthropic").filter((q) => !isParent(q)).map((q) => q.body.model)).toContain("claude-sonnet-5-5");
+      // the teammate's sidecar records the model of ours it ran on
+      const projects = path.join(home.configDir, "projects");
+      const files = fs.readdirSync(projects, { recursive: true }).map(String);
+      const metas = files.filter((f) => /agent-.+\.meta\.json$/.test(path.basename(f))).map((f) => ({ id: path.basename(f).slice(6, -10), ...JSON.parse(fs.readFileSync(path.join(projects, f), "utf8")) })).filter((m) => m.taskKind === "in_process_teammate");
+      expect(metas.map((m) => m.meowModel)).toEqual([{ id: "claude-sonnet-5-5", provider: "native" }]);
+      expect(metas[0].model).toBe("claude-sonnet-5-5");                              // upstream's record of the model it inherited
+      const teammateId = metas[0].id;
+      const [session] = files.filter((f) => /^[0-9a-f-]{36}\.jsonl$/.test(path.basename(f))).map((f) => path.basename(f, ".jsonl"));
+      expect(session).toBeTruthy();
+      fake.reset();
+      oa.reset();
+      userSettings(home, { availableModels: [SOL.id] });
+      oa.script({ events: oaStream(oaCall({ callId: "call_tm", name: "SendMessage", args: { to: teammateId, summary: "one more answer", message: "Answer AGAIN_OK now." } }), oaCompleted()) }, { match: "again" });
+      oa.script({ events: oaStream(oaText("RESUMED_DONE"), oaCompleted()) });
+      const r = await runTui({ args: ["--resume", session, "--model", SOL.id, "--permission-mode", "default", "again"], env: { ...ENV, ...TEAM_ENV, ...HOME_ENV }, ...home, until: ["RESUMED_DONE"] });
+      expect(r.shown, `${r.screen}\n${r.stderr}`).toBe(true);
+      expect(fake.requests("anthropic")).toEqual([]);                              // the teammate never ran, on either provider
+      const requests = oa.requests("responses");
+      expect(requests.every(isParent)).toBe(true);
+      expect(requests.map((q) => q.body.model)).toEqual(requests.map(() => SOL.id));
+      expect(JSON.parse(callOutputIn(requests, "call_tm"))).toEqual({ success: false, message: `Failed to resume teammate "${teammateId}": ${CROSS("claude-sonnet-5-5", SOL.id)}` });
+    }, 90000);
   });
 });
