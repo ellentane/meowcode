@@ -185,6 +185,19 @@ test("the link record: 0600, atomic, junk ignored, removed; wire() gives its pro
   fs.writeFileSync(linkFile(), "{junk"); expect(readLink()).toBeNull();
   removeLink(); expect(readLink()).toBeNull(); expect(createGeminiAuth(deps([])).wire()).toEqual({});
 });
+test("a link record without a project gives no wire fields, and token() refuses it before any program runs", async () => {   // ruling 125 M-3
+  for (const project of ["", undefined, 7, null]) {
+    cleanProviders(); writeLink({ ...LINK, project });
+    const d = deps([]);
+    const auth = createGeminiAuth(d);
+    expect(auth.wire()).toEqual({});
+    const err = await auth.token().catch((e) => e);
+    expect([err instanceof GeminiAuthProblem, err.kind, err.failure]).toEqual([true, "no_project", { kind: "terminal", code: "no_project", message: AUTH_MESSAGES.no_project() }]);
+    expect(d.calls).toEqual([]);                                                      // neither secret-tool nor agy ran
+    expect(auth.signedIn()).toBe(true);                                               // linked, but not usable
+  }
+  expect(AUTH_MESSAGES.no_project()).toBe("Google returned no Code Assist project for this account. Open agy once so it sets one up, then run /gemini login.");
+});
 test("the link record's directory and file, and a version this code does not know", () => {
   cleanProviders(); writeLink(LINK);
   expect(fs.statSync(path.dirname(linkFile())).mode & 0o777).toBe(0o700);

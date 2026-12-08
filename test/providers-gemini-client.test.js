@@ -8,6 +8,7 @@ import "./support/gemini-env.js";
 // Code Assist body has no messages for `match` to read). Nothing here runs secret-tool or agy, reads
 // the owner's keyring or config, or reaches Google.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
 import path from "node:path";
 import { MSG_URL, geminiReply, post, sseEvents, startFakeProvider, user } from "./support/fake-provider.js";
 import { GOOGLE_ROWS, configDir, seedGoogle } from "./support/gemini-env.js";
@@ -137,6 +138,17 @@ describe.skipIf(!SRC)("google in the composition root", () => {
         expect((await res.json()).error).toEqual({ type: "api_error", message: SIGNED_OUT, meow_provider: { provider: "google", kind: "auth", code: null } });
       }
     }
+    expect(fake.requests("google")).toEqual([]);
+  });
+
+  test("a link record with no project is refused at once: nothing is sent, no program runs", async () => {   // ruling 125 M-3
+    seedGoogle(configDir); models._resetRegistry(); auth._resetGeminiAuth();
+    const file = path.join(configDir, "providers", "google.json");
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), project: "" }));
+    client.registerGoogle({ refreshList: async () => { throw new Error("no list refresh without a project"); } });
+    const res = await send(googleFetch());
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual({ type: "api_error", message: auth.AUTH_MESSAGES.no_project(), meow_provider: { provider: "google", kind: "terminal", code: "no_project" } });
     expect(fake.requests("google")).toEqual([]);
   });
 

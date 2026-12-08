@@ -44,6 +44,9 @@ export const AUTH_MESSAGES = Object.freeze({
   login_unreadable: () => "agy's keyring entry is not in a form Meowcode knows; agy may have changed it.",
   refresh_failed: (detail) => `\`agy models\` failed (${detail}), so the Google token was not refreshed. Run \`agy\` to check its sign-in.`,
   refresh_stuck: (detail) => `agy ran but did not refresh the Google token (it expired at ${detail}). Run \`agy\` once to check its sign-in.`,
+  // A link record with no project (hand-edited, or written by an older login): every Code Assist
+  // request needs one, so none is sent (controller ruling 125). /gemini login's text for the same case.
+  no_project: () => "Google returned no Code Assist project for this account. Open agy once so it sets one up, then run /gemini login.",
 });
 
 export class GeminiAuthProblem extends ProviderAuthError {
@@ -254,6 +257,9 @@ export function writeLink(record) {
   fsyncDir(dir);
 }
 
+// Whether a link record names a project every Code Assist request can carry.
+const hasProject = (link) => typeof link?.project === "string" && link.project !== "";
+
 export function removeLink() {
   fs.rmSync(linkFile(), { force: true });
 }
@@ -320,7 +326,9 @@ export function createGeminiAuth(deps = defaultGeminiDeps()) {
 
   return {
     async token() {
-      if (!readLink()) return null;
+      const link = readLink();
+      if (!link) return null;
+      if (!hasProject(link)) throw new GeminiAuthProblem("no_project");
       return (await login()).accessToken;
     },
     // After a 401: one `agy models` whatever expiry is held, then the keyring. `observed` (the
@@ -330,7 +338,7 @@ export function createGeminiAuth(deps = defaultGeminiDeps()) {
     },
     wire() {
       const link = readLink();
-      return link ? { project: link.project } : {};
+      return link && hasProject(link) ? { project: link.project } : {};
     },
     login,
     signedIn: () => readLink() !== null,

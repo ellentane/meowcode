@@ -397,6 +397,12 @@ export function buildGeminiRequest(request, ctx) {
       }),
     }];
   }
+  // A request that will be sent (it has a token) needs the link's project; count_tokens, which
+  // sends nothing and has no token, is measured without one (controller ruling 125).
+  const project = isObject(c.wire) && isString(c.wire.project) && c.wire.project !== "" ? c.wire.project : undefined;
+  if (isString(c.token) && c.token !== "" && project === undefined) {
+    throw new Error("meow-gemini-wire: the Google link has no Code Assist project, so no request can be sent; run /gemini login");
+  }
   const { model, thinkingLevel } = wireModel(entry, c.effort);
   const generationConfig = {};
   const stops = Array.isArray(r.stop_sequences) ? r.stop_sequences.filter(isString) : [];
@@ -409,7 +415,7 @@ export function buildGeminiRequest(request, ctx) {
   return {
     url: geminiBaseUrl() + GENERATE_PATH,
     headers: geminiHeaders(c.token ?? ""),
-    body: JSON.stringify({ project: c.wire?.project, model, request: out }),
+    body: JSON.stringify({ project, model, request: out }),
   };
 }
 

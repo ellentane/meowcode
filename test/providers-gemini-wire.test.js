@@ -332,6 +332,15 @@ test("a model with no registry entry is an error, never an undefined wire id", (
     expect(message).not.toMatch(/model:/); // upstream reads "model:" as a model-access refusal (spec 11)
   }
 });
+test("a request with a token and no project is refused; count_tokens (no token) still builds", () => {   // ruling 125 M-3
+  for (const wire of [undefined, {}, { project: "" }, { project: 7 }]) {
+    let message = "";
+    try { buildGeminiRequest({ messages: [user("x")] }, { ...CTX, wire, report: freshReport() }); } catch (err) { message = err.message; }
+    expect(message).toBe("meow-gemini-wire: the Google link has no Code Assist project, so no request can be sent; run /gemini login");
+  }
+  const counted = buildGeminiRequest({ messages: [user("x")] }, { ...CTX, token: null, wire: {}, report: freshReport() });
+  expect(Object.keys(JSON.parse(counted.body))).toEqual(["model", "request"]);
+});
 test("one small tool turn, byte for byte", () => {   // ruling 122: pins every inner key order
   const out = build({ system: [textBlock("Be terse.")],
     tools: [{ name: "Read", description: "Read a file.", input_schema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } }],
