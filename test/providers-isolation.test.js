@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { baseEnv } from "./support/run-meowcode.js";
 
 const TEST_DIR = new URL(".", import.meta.url).pathname;
 const SRC_DIR = path.join(TEST_DIR, "..", "customize", "added", "src");
@@ -28,6 +29,22 @@ test("this run's config dir is a temp dir", () => {
 test("cleanProviders refuses a config dir outside the temp dir", async () => {
   const saved = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = path.join(os.homedir(), ".claude-not-a-temp-dir");
   try { expect(() => cleanProviders()).toThrow(/not .*temp/); } finally { process.env.CLAUDE_CONFIG_DIR = saved; }
+});
+
+// The keyring guard (controller ruling I4): every test process carries the test mark, which keeps
+// the Google auth's default programs off the real secret-tool and agy, and a binary run gets a
+// session bus address that leads nowhere, so nothing it starts reaches the keyring over D-Bus.
+test("this run carries the test mark", () => {
+  expect(process.env.MEOWCODE_TEST).toBe("1");
+});
+test("a binary run reaches no session bus unless the caller passes one", () => {
+  const saved = process.env.DBUS_SESSION_BUS_ADDRESS; process.env.DBUS_SESSION_BUS_ADDRESS = "unix:path=/run/user/1000/bus";
+  try {
+    expect(baseEnv(process.env.CLAUDE_CONFIG_DIR).DBUS_SESSION_BUS_ADDRESS).toBe("unix:path=/nonexistent");
+    expect(Object.keys(baseEnv(process.env.CLAUDE_CONFIG_DIR)).filter((k) => k.startsWith("MEOWCODE_TEST"))).toEqual([]);
+  } finally {
+    if (saved === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS; else process.env.DBUS_SESSION_BUS_ADDRESS = saved;
+  }
 });
 
 // A hardcoded ~/.claude in an added module is the real config directory whatever the test sets

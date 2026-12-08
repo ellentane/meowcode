@@ -7,10 +7,18 @@
 // `bun test` fires no exit hook a preload could use (see provider-env.js), so a watcher waits for
 // this process to end and then removes the directory it made (removeWhenGone, which also works in a
 // `bun test --parallel` worker).
+//
+// It also marks the process as a test (MEOWCODE_TEST=1, controller ruling I4). The Google auth's
+// default programs read the mark: with it, an unset MEOWCODE_SECRET_TOOL or MEOWCODE_AGY resolves
+// to a path that cannot exist, so no test reaches the owner's real keyring or agy login. Child
+// processes a test starts with its environment inherit the mark; runMeowcode's binary runs drop
+// every MEOWCODE_ variable and get a session bus that leads nowhere instead.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { removeWhenGone, underTemp } from "./temp-dir.js";
+
+process.env.MEOWCODE_TEST = "1";
 
 if (!process.env.CLAUDE_CONFIG_DIR || !underTemp(process.env.CLAUDE_CONFIG_DIR)) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-test-config-"));
