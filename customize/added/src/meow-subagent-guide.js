@@ -287,15 +287,18 @@ function recordOf(meta) {
 //     unlistedRefusal's text, the one the fetch and the launch clamp give, so the resume is refused
 //     before any request. An id no source owns any more (its list and the ledger both lost), or
 //     another provider owns now, is unlisted for the provider it ran on;
-//   - a model of ours: { provider: NATIVE_PROVIDER }, no pin: the resume resolves the model as
-//     upstream does, and providerChange keeps it to our models;
+//   - a model of ours: { provider: NATIVE_PROVIDER, id }, no pin: the resume resolves the model as
+//     upstream does, and providerChange keeps it to our models. Only where upstream has nothing to
+//     resolve it from (a sidecar with no `model`: the worktree cleanup's rewrite, or upstream's
+//     record of a resolved model switched off) does the resume take `id`, the model it ran on,
+//     rather than the parent's (ruling 108);
 //   - no record: null, and the resume resolves the model as it always has. That is a sidecar
 //     written before the record existed (an agent launched with the gpt alias then re-resolves
 //     it, as before), or a record this build can't read.
 export function resumedModel(meta) {
   const record = recordOf(meta);
   if (record === null) return null;
-  if (record.provider === NATIVE_PROVIDER) return { provider: NATIVE_PROVIDER };
+  if (record.provider === NATIVE_PROVIDER) return { provider: NATIVE_PROVIDER, id: record.id };
   const entry = registryEntry(record.id);
   const ran = entry?.provider === record.provider ? entry : { id: record.id, provider: record.provider, planLabel: record.info.plan, listed: false };
   const refusal = unlistedRefusal(ran);

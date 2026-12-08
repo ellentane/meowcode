@@ -24,7 +24,10 @@
 //             (resumedModel), which wins over the alias, the definition and the parent; one no
 //             longer listed refuses the resume with unlistedRefusal's text, before any request, the
 //             way upstream's own resume refusals are made there (the refusal logged, the lock
-//             released, ResumeAgentStateError). A model of ours keeps upstream's resolution. A
+//             released, ResumeAgentStateError). A model of ours keeps upstream's resolution,
+//             except that a sidecar with no `model` to resolve (the worktree cleanup's rewrite, or
+//             upstream's record of a resolved model switched off) resumes on the recorded id
+//             rather than on the parent's model (ruling 108). A
 //             sidecar with the launch record but no model record (an earlier build wrote it) is
 //             logged and resumes as before;
 //   hold      the resume's model resolution (startAgentRun) gets its restricted-model warning
@@ -39,7 +42,8 @@
 //   teammate  an in-process teammate's resume (resumeInProcessTeammate) takes its model from the
 //             same sidecar's `model`, which patch 52 already writes as the resolved id for a model
 //             the teammate named (ruling 90), but not for one it inherited from its leader: a
-//             recorded registry id wins there too, and an unlisted one refuses the resume. This
+//             recorded registry id wins there too, and an unlisted one refuses the resume; a model of
+//             ours with no `model` in the sidecar resumes on the recorded id, as above. This
 //             line runs before upstream's own diskless check, so in a diskless session an unlisted
 //             model is what the refusal names;
 //   teammate-guard  the teammate resolves its model on each turn of its runner (startAgentRun with
@@ -168,7 +172,7 @@ function resumeShape(tree) {
   if (!new RegExp(`^ +meta: ${escapeRe(meta)},$`, "m").test(fnText) || !new RegExp(`^ +isResumedFork: ${escapeRe(isFork)},$`, "m").test(fnText)) throw new AnchorMissing(`${where} no longer hands back \`meta: ${meta}\` and \`isResumedFork: ${isFork}\``);
   if (!new RegExp(`^ +requestedModel: ${escapeRe(model)},$`, "m").test(fnText)) throw new AnchorMissing(`${where} no longer hands back \`requestedModel: ${model}\``);
   const resumeAt = mm.index + mm[0].length;
-  const resumeLine = `${ind}let meowPin = ${meta}?.isObserver ? null : resumedModel(${meta}); if (meowPin === null && !${meta}?.isObserver && legacyRecord(${meta})) { logDebug("[meow-resume] the agent's sidecar has a launch record but no model record (an earlier build wrote it): its model resolves as before"); } if (!${isFork} && meowPin?.refuse !== undefined) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"); ${release}(); throw new ResumeAgentStateError(meowPin.refuse); } if (!${isFork} && meowPin?.model !== undefined) { ${model} = meowPin.model; } let meowHeld = []; ${mark("resume")}`;
+  const resumeLine = `${ind}let meowPin = ${meta}?.isObserver ? null : resumedModel(${meta}); if (meowPin === null && !${meta}?.isObserver && legacyRecord(${meta})) { logDebug("[meow-resume] the agent's sidecar has a launch record but no model record (an earlier build wrote it): its model resolves as before"); } if (!${isFork} && meowPin?.refuse !== undefined) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"); ${release}(); throw new ResumeAgentStateError(meowPin.refuse); } if (!${isFork} && meowPin?.model !== undefined) { ${model} = meowPin.model; } if (!${isFork} && meowPin?.provider === "native" && typeof ${meta}?.model !== "string") { ${model} = meowPin.id; } let meowHeld = []; ${mark("resume")}`;
   const resume = insert(text, resumeAt, resumeLine);
   // the resolution right after: the first startAgentRun past the model, for that model, its warning last
   const tail = text.slice(resumeAt);
@@ -204,7 +208,7 @@ async function teammateShape(tree) {
   const tuc = params && paramLocal(params[1], "toolUseContext");
   if (!meta || !tuc) throw new AnchorMissing(`${where} no longer takes \`{ ..., meta, ..., toolUseContext }\``);
   const body = fnText.slice(params[0].length);
-  const line = `  let meowPin = resumedModel(${meta}); if (meowPin?.refuse !== undefined) { logFeatureFailure("swarm_in_process_resume", "model_not_listed"); throw new TelemetrySafeError(meowPin.refuse, "teammate resume refused: its model is no longer listed"); } if (meowPin?.model !== undefined) { ${meta} = { ...${meta}, model: meowPin.model }; } ${mark("teammate")}`;
+  const line = `  let meowPin = resumedModel(${meta}); if (meowPin?.refuse !== undefined) { logFeatureFailure("swarm_in_process_resume", "model_not_listed"); throw new TelemetrySafeError(meowPin.refuse, "teammate resume refused: its model is no longer listed"); } if (meowPin?.model !== undefined) { ${meta} = { ...${meta}, model: meowPin.model }; } if (meowPin?.provider === "native" && typeof ${meta}.model !== "string") { ${meta} = { ...${meta}, model: meowPin.id }; } ${mark("teammate")}`;
   const done = body.startsWith(`${line}\n`);
   // it spawns and starts the teammate on the sidecar's model, and nothing else assigns the sidecar
   const reads = body.match(new RegExp(`(?<![\\w$.])${escapeRe(meta)}\\.model\\b`, "g"))?.length ?? 0;

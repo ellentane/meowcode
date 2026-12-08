@@ -504,7 +504,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
   // no request to OpenAI for it. But once that model is no longer allowed (availableModels),
   // upstream's resolution falls back to the parent's model, now GPT: patch 84's guard refuses the
   // resume before any request, naming both models.
-  async function inheritedThenGptParent(settings) {
+  async function inheritedThenGptParent(settings, edit = null) {
     fake.script("anthropic", claudeReply({ tool: { id: "toolu_01I", name: "Agent", input: { subagent_type: "general-purpose", description: "ask", prompt: brief("INH_OK"), run_in_background: false } } }), { model: "opus", match: PARENT_PROMPT });
     fake.script("anthropic", claudeReply({ text: "INH_OK" }), { model: "opus", match: "INH_OK" });
     fake.script("anthropic", claudeReply({ text: "parent done" }), { model: "opus" });
@@ -515,6 +515,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const meta = JSON.parse(fs.readFileSync(sidecarFile(home, agentId), "utf8"));
     expect([meta.model, meta.meowModel]).toEqual(["claude-opus-5-5", { id: "claude-opus-5-5", provider: "native" }]);
     if (settings) userSettings(home, settings);
+    if (edit) fs.writeFileSync(sidecarFile(home, agentId), JSON.stringify(edit(meta)));
     fake.reset();
     oa.reset();
     oa.script({ events: oaStream(oaCall({ callId: "call_sm", name: "SendMessage", args: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } }), oaCompleted()) });
@@ -529,6 +530,16 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
   test.skipIf(!BIN)("ruling 105: a subagent that inherited a model of ours stays on it when its resumed parent is on GPT", async () => {
     const { sub, sent } = await inheritedThenGptParent();
     expect(sub.map((q) => q.body.model)).toEqual(["claude-opus-5-5"]);          // the model it ran on, not the parent's GPT model
+    expect(JSON.stringify(sub[0].body.messages.at(-1))).toContain("Answer AGAIN_OK now.");
+    expect(sent.success).toBe(true);
+  }, 90000);
+
+  // Ruling 108 (m1): a sidecar that lost upstream's record of the resolved model (the worktree
+  // cleanup's rewrite, or the record switched off) would make the resume inherit the GPT parent's
+  // model; it resumes on the recorded model of ours instead, not refused and not moved.
+  test.skipIf(!BIN)("ruling 108: a subagent of ours whose sidecar has no model stays on it when its resumed parent is on GPT", async () => {
+    const { sub, sent } = await inheritedThenGptParent(null, ({ model, ...rest }) => rest);
+    expect(sub.map((q) => q.body.model)).toEqual(["claude-opus-5-5"]);
     expect(JSON.stringify(sub[0].body.messages.at(-1))).toContain("Answer AGAIN_OK now.");
     expect(sent.success).toBe(true);
   }, 90000);

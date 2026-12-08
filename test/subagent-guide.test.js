@@ -675,7 +675,7 @@ suite("a resumed agent's model", () => {
       _resetRegistry();
       for (const m of OUR_IDS) {
         const saved = sidecar(m);
-        expect(resumedModel(saved)).toEqual({ provider: "native" });
+        expect(resumedModel(saved)).toEqual({ provider: "native", id: m });
         expect(providerChange(saved, "claude-opus-5-5")).toBeNull();
       }
       expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);

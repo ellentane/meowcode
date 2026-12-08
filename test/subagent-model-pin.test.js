@@ -94,7 +94,7 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     const text = read(RESUME);
     const line = lineOf(RESUME, "resume");
     const guardLine = lineOf(RESUME, "guard");
-    const m = /^ *let meowPin = (\w+)\?\.isObserver \? null : resumedModel\(\1\); if \(meowPin === null && !\1\?\.isObserver && legacyRecord\(\1\)\) \{ logDebug\("[^"]*"\); \} if \(!(\w+) && meowPin\?\.refuse !== undefined\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowPin\.refuse\); \} if \(!\2 && meowPin\?\.model !== undefined\) \{ (\w+) = meowPin\.model; \} let meowHeld = \[\]; /.exec(line);
+    const m = /^ *let meowPin = (\w+)\?\.isObserver \? null : resumedModel\(\1\); if \(meowPin === null && !\1\?\.isObserver && legacyRecord\(\1\)\) \{ logDebug\("[^"]*"\); \} if \(!(\w+) && meowPin\?\.refuse !== undefined\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowPin\.refuse\); \} if \(!\2 && meowPin\?\.model !== undefined\) \{ (\w+) = meowPin\.model; \} if \(!\2 && meowPin\?\.provider === "native" && typeof \1\?\.model !== "string"\) \{ \6 = meowPin\.id; \} let meowHeld = \[\]; /.exec(line);
     expect(m).not.toBeNull();
     const [, meta, isFork, log, opts, release, model] = m;
     // right after the two lines that take the model from the sidecar, read with the same names
@@ -175,6 +175,17 @@ return ${model};`;
     // the id as written differently is the same id
     expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "GPT-6.2-Sol" }) })).toEqual({ model: "inherit", calls: [] });
   });
+  test("a model of ours with no model in its sidecar resumes on the recorded id, not on its GPT parent's (ruling 108)", () => {
+    const run = resumeRun();
+    // the worktree cleanup's rewrite, or upstream's record switched off, leaves no `model`: upstream would inherit the parent's GPT model
+    const parentIsGpt = (asked) => ({ model: asked ?? "gpt-6.2-sol" });
+    expect(run(sidecar("claude-opus-5-5", { model: undefined }), { start: undefined, resolve: parentIsGpt })).toEqual({ model: "claude-opus-5-5", calls: [] });
+    // with a model in the sidecar, upstream's own resolution of it stands
+    expect(run(sidecar("claude-opus-5-5", { model: "claude-opus-5-5" }), { start: "claude-opus-5-5", resolve: parentIsGpt })).toEqual({ model: "claude-opus-5-5", calls: [] });
+    expect(run(sidecar("claude-opus-5-5", { model: "opus" }), { start: "opus", resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: "opus", calls: [] });
+    // a fork still asks for its parent's model ("inherit"), and is refused when that is GPT
+    expect(run(sidecar("claude-opus-5-5", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6.2-sol" }) }).refused).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
+  });
   test("an observer and a sidecar with no record resume as upstream does; a legacy one is logged", () => {
     const run = resumeRun();
     const saved = sidecar("gpt-6.2-sol");
@@ -195,7 +206,7 @@ return ${model};`;
     const text = read(SEND);
     const line = lineOf(SEND, "teammate");
     const guardLine = lineOf(SEND, "teammate-guard");
-    const [, meta] = /^ {2}let meowPin = resumedModel\((\w+)\); if \(meowPin\?\.refuse !== undefined\) \{ logFeatureFailure\("swarm_in_process_resume", "model_not_listed"\); throw new TelemetrySafeError\(meowPin\.refuse, "teammate resume refused: its model is no longer listed"\); \} if \(meowPin\?\.model !== undefined\) \{ \1 = \{ \.\.\.\1, model: meowPin\.model \}; \} /.exec(line);
+    const [, meta] = /^ {2}let meowPin = resumedModel\((\w+)\); if \(meowPin\?\.refuse !== undefined\) \{ logFeatureFailure\("swarm_in_process_resume", "model_not_listed"\); throw new TelemetrySafeError\(meowPin\.refuse, "teammate resume refused: its model is no longer listed"\); \} if \(meowPin\?\.model !== undefined\) \{ \1 = \{ \.\.\.\1, model: meowPin\.model \}; \} if \(meowPin\?\.provider === "native" && typeof \1\.model !== "string"\) \{ \1 = \{ \.\.\.\1, model: meowPin\.id \}; \} /.exec(line);
     // the first statement of the teammate's resume, which takes `meta` and then reads its model
     const head = text.slice(0, text.indexOf(line));
     expect(head).toMatch(new RegExp(`\\nasync function resumeInProcessTeammate\\(\\{\\n(?: +\\w+,\\n)*? +${esc(meta)},\\n(?: +\\w+,?\\n)*\\}\\) \\{\\n$`));
@@ -228,6 +239,9 @@ return ${model};`;
     expect(run(saved)).toEqual({ meta: { ...saved, model: "gpt-6.2-sol" }, calls: [] });
     newProcess([ROWS[1]]);
     expect(run(saved)).toEqual({ refused: [NOT_LISTED("gpt-6.2-sol"), "teammate resume refused: its model is no longer listed"], calls: [["swarm_in_process_resume", "model_not_listed"]] });
+    // a model of ours with no model in the sidecar: the recorded id, so it does not follow a GPT leader (ruling 108)
+    const ours = sidecar("claude-sonnet-5-5", { taskKind: "in_process_teammate", name: "helper", model: undefined });
+    expect(run(ours, { leader: "gpt-6.2-sol" })).toEqual({ meta: { ...ours, model: "claude-sonnet-5-5" }, calls: [] });
     // no record: the sidecar as it was
     const old = { taskKind: "in_process_teammate", name: "helper", model: "gpt-6.2-sol" };
     expect(run(old)).toEqual({ meta: old, calls: [] });
@@ -235,9 +249,11 @@ return ${model};`;
   test("a teammate whose model would land on another provider is refused (ruling 105)", () => {
     const run = teammateRun();
     const refused = (ran, now) => ({ refused: [CROSS(ran, now), "teammate resume refused: its provider changed"], calls: [["swarm_in_process_resume", "provider_changed"]] });
-    // it inherited its leader's model of ours; the leader is now on GPT
-    const ours = sidecar("claude-sonnet-5-5", { taskKind: "in_process_teammate", name: "helper", model: undefined });
-    expect(run(ours, { leader: "gpt-6.2-sol" })).toEqual(refused("claude-sonnet-5-5", "gpt-6.2-sol"));
+    // it inherited its leader's model of ours, which upstream recorded as its model; the leader is now on GPT
+    const ours = sidecar("claude-sonnet-5-5", { taskKind: "in_process_teammate", name: "helper", model: "claude-sonnet-5-5" });
+    expect(run(ours, { leader: "gpt-6.2-sol" })).toEqual({ meta: ours, calls: [] });
+    // a resolution that inherits anyway (here: the sidecar's model taken as inherit) lands on the GPT leader: refused
+    expect(run({ ...ours, model: "inherit" }, { leader: "gpt-6.2-sol", resolve: (f, p, t) => (t === "inherit" ? p : t) })).toEqual(refused("claude-sonnet-5-5", "gpt-6.2-sol"));
     // the same leader still on one of ours: upstream's resolution stands
     expect(run(ours, { leader: "claude-opus-5-5" })).toEqual({ meta: ours, calls: [] });
     // a named model of ours, the definition's or the sidecar's, is resolved as named
