@@ -107,7 +107,7 @@ test("gpt: gptDefault when listed, else the first listed; frozen", () => {
   setForeignSettingsReader(() => ({ gptDefault: "gpt-6.2-sol" })); expect(aliasTarget("gpt")).toBe("gpt-6-luna");
   _resetRegistry(); setForeignSettingsReader(() => ({ gptDefault: "gpt-nope" })); expect(aliasTarget("gpt")).toBe("gpt-6.2-sol");
   expect(registryEntry("GPT").id).toBe("gpt-6.2-sol"); expect(isForeignAlias("gpt")).toBe(true); expect(isForeignAlias("opus")).toBe(false);
-  expect(FOREIGN_ALIASES).toMatchObject({ gpt: "openai" }); expect(aliasTarget("opus")).toBeNull();
+  expect(FOREIGN_ALIASES).toEqual({ gpt: "openai", gemini: "google" }); expect(aliasTarget("opus")).toBeNull();
   for (const v of [null, undefined, 3, {}, "gpt-6-luna"]) expect(isForeignAlias(v)).toBe(false);
 });
 test("a settings reader that throws leaves the target unfrozen", () => {
