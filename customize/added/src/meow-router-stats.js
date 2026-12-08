@@ -54,14 +54,14 @@ const count = (xs, f) => xs.reduce((n, x) => n + (f(x) ? 1 : 0), 0);
 const timeOf = (r) => Date.parse(r?.time);
 const add = (map, key, n = 1) => { map[key] = (map[key] ?? 0) + n; };
 
-// A step's provider; a record from before 1c has none and reads as Anthropic. Only Anthropic bills
-// by the token: every other provider is plan-billed, so its steps are left out of every dollar figure.
+// A step's provider; a record from before 1c has none and reads as the native provider
+// ("anthropic"). Only the native provider bills by the token: every other provider is plan-billed, so its steps are left out of every dollar figure.
 const providerOf = (s) => str(s?.provider) ?? "anthropic";
 const planBilledStep = (s) => providerOf(s) !== "anthropic";
 
 // The prompt a step sent, as 1b's cache monitor counts it. OpenAI's input_tokens already holds what
-// the wire maps to cacheWrite, so only cacheRead is added; Anthropic's input_tokens leaves cache
-// writes out, so both are added.
+// the wire maps to cacheWrite, so only cacheRead is added; the native provider's input_tokens
+// leaves cache writes out, so both are added.
 function promptTokens(usage, provider) {
   const n = (v) => (finite(v) ? v : 0);
   return n(usage?.input) + n(usage?.cacheRead) + (provider === "openai" ? 0 : n(usage?.cacheWrite));
