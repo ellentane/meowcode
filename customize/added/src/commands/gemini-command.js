@@ -236,9 +236,9 @@ export async function geminiCommandText(words, deps = {}) {
 // What a subcommand shows while it works, or null when it answers at once.
 export function waitingPanel(words) {
   const sub = words[0] ?? "status";
-  if (sub === "login" && words.length === 1) return { line: "Linking agy's Google login...", failure: "Couldn't link agy's login" };
-  if ((sub === "status" && words.length === 1) || words.length === 0) return { line: "Reading Google's quota...", failure: "Couldn't read the Gemini status" };
-  if (sub === "models" && words.length === 2 && words[1] === "--refresh") return { line: "Listing Gemini models...", failure: "Couldn't list the Gemini models" };
+  if (sub === "login" && words.length === 1) return { line: "Linking agy's Google login\u2026", failure: "Couldn't link agy's login" };
+  if ((sub === "status" && words.length === 1) || words.length === 0) return { line: "Reading Google's quota\u2026", failure: "Couldn't read the Gemini status" };
+  if (sub === "models" && words.length === 2 && words[1] === "--refresh") return { line: "Listing Gemini models\u2026", failure: "Couldn't list the Gemini models" };
   return null;
 }
 

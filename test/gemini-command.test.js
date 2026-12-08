@@ -266,7 +266,7 @@ describe.skipIf(!present)("/gemini on the built tree", () => {
     };
     test("login, status and models --refresh return the one-line waiting panel and do nothing before it is shown", async () => {
       seedGoogle(configDir);
-      for (const [args, line] of [["login", "Linking agy's Google login..."], ["status", "Reading Google's quota..."], ["", "Reading Google's quota..."], ["models --refresh", "Listing Gemini models..."]]) {
+      for (const [args, line] of [["login", "Linking agy's Google login\u2026"], ["status", "Reading Google's quota\u2026"], ["", "Reading Google's quota\u2026"], ["models --refresh", "Listing Gemini models\u2026"]]) {
         const { el, told } = await run(args);
         expect(el.props).toMatchObject({ line, work: expect.any(Function), failure: expect.any(String), onDone: expect.any(Function) });
         expect(told).toEqual([]);
