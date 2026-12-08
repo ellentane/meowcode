@@ -855,7 +855,7 @@ export function createProviderFetch(ctx, deps = {}) {
         state.token = got.token;
         const sanitized = sanitizeInbound(body);
         request = sanitized.request;
-        tctx = translateContext(entry, body, state.token, sanitized.report);
+        tctx = translateContext(registration, entry, body, state.token, sanitized.report);
         state.replay = tctx.replay;
         logReport(log, provider, sanitized.report);
         first = await openNext();
@@ -912,8 +912,10 @@ export function createProviderFetch(ctx, deps = {}) {
     return out.response;
   }
 
-  // What the translator gets for one request (the TranslateContext).
-  function translateContext(entry, body, token, report) {
+  // What the translator gets for one request (the TranslateContext). `wire` is the auth's wire
+  // fields (Google's project, from the link record), read the same way for a request and for
+  // count_tokens, which asks for no token.
+  function translateContext(registration, entry, body, token, report) {
     return {
       model: entry.id,
       entry,
@@ -921,6 +923,7 @@ export function createProviderFetch(ctx, deps = {}) {
       cacheKey,
       shape: body.stream ? "stream" : "fold",
       token,
+      wire: wireOf(registration),
       replay: (cacheKey !== null && replayModes.get(cacheKey)) || NO_REPLAY,
       followUp: false,
       report,
@@ -964,6 +967,17 @@ export function createProviderFetch(ctx, deps = {}) {
     return { kind: "terminal", code: refusal.code, message: refusal.message };
   }
 
+  // The auth's wire fields: an object, {} for an auth with no wire(), and {} when wire() throws or
+  // gives anything else (the translator then leaves those fields out).
+  function wireOf(registration) {
+    try {
+      const wire = typeof registration.auth.wire === "function" ? registration.auth.wire() : null;
+      return isObject(wire) ? wire : {};
+    } catch {
+      return {};
+    }
+  }
+
   // Whether the provider is signed in, read without asking for a token: an auth with no
   // signedIn() (the fake's) counts as signed in, and one that throws as signed out.
   function signedInNow(registration) {
@@ -984,7 +998,7 @@ export function createProviderFetch(ctx, deps = {}) {
     if (!entry) return refuse(ids.requestId, { kind: "terminal", message: `${ctx.model} is not a ${info.name} model` });
     const { request, report } = sanitizeInbound(body);
     logReport(log, provider, report);
-    const tctx = translateContext(entry, body, null, report);
+    const tctx = translateContext(registration, entry, body, null, report);
     let built;
     try {
       built = guard("translator_error", "translator failed to build the request", () => checkBuilt(registration.translator.buildRequest(request, tctx)));

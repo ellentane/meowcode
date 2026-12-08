@@ -7,6 +7,7 @@ import {
   _resetProviderState, createProviderFetch, foldDeadlineMs, registerProvider, useUpstreamApiTimeout,
 } from "../customize/added/src/meow-provider-fetch.js";
 import { fakeAuth, fakeTranslator } from "../customize/added/src/meow-fake-wire.js";
+import { GeminiAuthProblem } from "../customize/added/src/meow-gemini-auth.js";
 import {
   MSG_URL, fail, finish, open, post, sseEvents, startFakeProvider, text, thinking, tool, usage, user,
 } from "./support/fake-provider.js";
@@ -499,4 +500,39 @@ test("a replay rejection mid-stream makes the conversation's next request replay
   expect(fake.requests("fake").length).toBe(1);
   await sseEvents(await send({ stream: true })); // upstream's re-send
   expect(fake.requests("fake")[1].body.replay).toEqual({ dropReasoning: true, skipSignatures: true });
+});
+
+// Plan 2 Task 8: Google's link failures reach this fetch as 1b's auth rejections, and the auth's
+// wire fields reach the translator.
+test("a link failure is answered at once, with no provider request and no retry", async () => {   // Review Focus 2
+  const problem = new GeminiAuthProblem("keyring_locked");
+  await withFake({ auth: { token: async () => { throw problem; } } }, async () => {
+    const res = await send({ stream: true });
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual({ type: "api_error", message: "The keyring is locked. Unlock it (your desktop session's login keyring), then try again.", meow_provider: { provider: "fake", kind: "terminal", code: "keyring_locked" } });
+    expect(fake.requests("fake").length).toBe(0); expect(sleeps).toEqual([]);
+  });
+});
+test("a refresh that fails after a 401 is answered as its failure", async () => {
+  fake.script("fake", { status: 401, json: { error: { kind: "auth", message: "expired" } } });
+  await withFake({ auth: { refresh: async () => { throw new GeminiAuthProblem("refresh_failed", "exit 2"); } } }, async () => {
+    const res = await send({ stream: true });
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toEqual(terminal("refresh_failed", "`agy models` failed (exit 2), so the Google token was not refreshed. Run `agy` to check its sign-in."));
+    expect(fake.requests("fake").length).toBe(1); expect(sleeps).toEqual([]);
+  });
+});
+test("auth.wire() reaches the translator as ctx.wire, for messages and count_tokens", async () => {
+  const seen = [];
+  const translator = { buildRequest: (request, ctx) => { seen.push(ctx.wire); return fakeTranslator.buildRequest(request, ctx); } };
+  const countTokens = () => f(MSG_URL.replace("/messages", "/messages/count_tokens"), post({ model: "fake-sol", messages: [user("hi")] }));
+  await withFake({ translator, auth: { wire: () => ({ project: "p" }) } }, async () => {
+    await sseEvents(await send({ stream: true }));
+    expect((await countTokens()).status).toBe(200);
+  });
+  await withFake({ translator }, async () => {                                           // an auth with no wire()
+    await sseEvents(await send({ stream: true }));
+    expect((await countTokens()).status).toBe(200);
+  });
+  expect(seen).toEqual([{ project: "p" }, { project: "p" }, {}, {}]);
 });
