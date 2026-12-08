@@ -372,7 +372,9 @@ export function buildGeminiRequest(request, ctx) {
   const contents = toContents(messages, { entry, replay: c.replay, report: c.report, nameOf });
 
   // The system text goes first in the first user turn (owner decision, spec 7); the billing line
-  // never goes, even if one got past the seam.
+  // never goes, even if one got past the seam. With no system text, a history that starts on an
+  // assistant message still starts on a model turn: upstream never sends one, and no user turn is
+  // made up for it.
   const system = blocksOf(r.system).filter((b) => b.type === "text" && !textOf(b).startsWith(BILLING_PREFIX)).map(textOf).join("\n\n");
   if (system) {
     const part = { text: SYSTEM_OPEN + system + SYSTEM_CLOSE };
