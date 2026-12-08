@@ -16,16 +16,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { reloadForeignList, signedInAtStart } from "./meow-models.js";
 import { fetchModelList, writeModelCache } from "./meow-openai-models.js";
 import { loopbackOverride } from "./meow-openai-wire.js";
+import { ProviderAuthError, providersDir } from "./meow-provider-errors.js";
+
+// Both live in a leaf module (the provider modules import each other in a cycle) and are handed
+// out here too, as before.
+export { ProviderAuthError, providersDir };
 
 export const STORE_VERSION = 2;
 const FILE_NAME = "openai.json";
 
-export const providersDir = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "providers");
 export const tokenFile = () => path.join(providersDir(), FILE_NAME);
 
 // proper-lockfile's options for every lock taken on the token file (spec section 10): stale after
@@ -687,14 +690,6 @@ export const TERMINAL_REFRESH_CODES = Object.freeze(["invalid_grant", "refresh_t
 export const REFRESH_POST_DEADLINE_MS = 60000;
 const REVOKE_WAIT_MS = 15000;
 
-// What token() and refresh() reject with; `failure` is the ProviderFailure the fetch acts on.
-export class ProviderAuthError extends Error {
-  constructor(failure) {
-    super(failure.message);
-    this.name = "ProviderAuthError";
-    this.failure = failure;
-  }
-}
 const couldntRefresh = (kind, reason) => new ProviderAuthError({ kind, message: `couldn't refresh the ChatGPT sign-in (${reason})` });
 
 const secondsOf = (now) => Math.floor(now() / 1000);

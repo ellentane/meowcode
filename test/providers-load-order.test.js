@@ -1,0 +1,36 @@
+import "./support/provider-env.js";
+// The provider modules import each other in a cycle (meow-openai-auth.js imports meow-models.js,
+// which imports the auth modules back), so a class one of them extends at load time must come from
+// a leaf with no imports: otherwise whichever module loads first decides whether `extends` meets an
+// uninitialised binding. Each module here is imported first in a fresh process and must load.
+// Run against a built tree with MEOWCODE_SRC=<tree>; without one, against customize/added/src.
+import { expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { ProviderAuthError as FromOpenAI, providersDir as dirFromOpenAI } from "../customize/added/src/meow-openai-auth.js";
+import { ProviderAuthError, providersDir } from "../customize/added/src/meow-provider-errors.js";
+
+const ADDED = path.join(new URL(".", import.meta.url).pathname, "..", "customize", "added", "src");
+const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : ADDED;
+
+// Task 4 adds meow-gemini-models.js here.
+const FIRST = ["meow-openai-auth.js", "meow-models.js"];
+
+test("the leaf module imports only node built-ins, and meow-openai-auth.js hands out the same class", () => {
+  const text = fs.readFileSync(path.join(ADDED, "meow-provider-errors.js"), "utf8");
+  expect([...text.matchAll(/^import [^\n]* from "([^"]+)";$/gm)].map((m) => m[1]).filter((s) => !s.startsWith("node:"))).toEqual([]);
+  expect(text).not.toMatch(/\bimport\(|\brequire\(/);
+  expect(FromOpenAI).toBe(ProviderAuthError);
+  expect(dirFromOpenAI).toBe(providersDir);
+  const e = new ProviderAuthError({ kind: "terminal", code: "x", message: "m" });
+  expect([e instanceof Error, e.name, e.message, e.failure]).toEqual([true, "ProviderAuthError", "m", { kind: "terminal", code: "x", message: "m" }]);
+});
+
+for (const mod of FIRST) {
+  test(`${mod} loads when it is the first module imported`, async () => {
+    const file = path.join(SRC, mod);
+    const proc = Bun.spawn(["bun", "-e", `await import(${JSON.stringify(file)}); console.log("loaded");`], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect({ code, out: out.trim(), err: code === 0 ? "" : err }).toEqual({ code: 0, out: "loaded", err: "" });
+  });
+}
