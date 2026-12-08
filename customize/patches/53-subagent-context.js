@@ -26,13 +26,14 @@
 // every launchAgent local the inserted code uses is captured from an anchor there, and the
 // module-level names (imports, classes) are checked to be bound at module level.
 //
-// A fork keeps its parent's cache key (Plan 1c Task 6; spec 6 (a) and 12, controller rulings 15
-// and 40). A GPT request's prompt_cache_key is made from cacheKeyOf(agentContext)
-// (meow-cache-key-id.js: meowCacheKey, else the agent's own id, else the session id), hashed
-// once by the provider client. Every fork that continues its parent's prompt prefix must send
-// the parent's key, or the parent's whole history goes uncached. Lines ending
-// `// meowcode: context path (a fork keeps its parent's cache key)`, count-exact per file; a file
-// whose line calls a function of meow-cache-key-id.js imports that one binding:
+// A fork keeps its parent's cache key (Plan 1c Task 6; spec 6 (a) and 12, controller rulings 15,
+// 40 and 73). A GPT request's prompt_cache_key is made from cacheKeyOf(agentContext)
+// (meow-cache-key-id.js: meowCacheKey, else the agent's own id, else the session id, then the
+// key of the session it continues), hashed once by the provider client. Every fork that
+// continues its parent's prompt prefix must send the parent's key, or the parent's whole history
+// goes uncached. Lines ending `// meowcode: context path (a fork keeps its parent's cache key)`,
+// count-exact per file; a file whose line calls a function of meow-cache-key-id.js imports that
+// one binding:
 //   - launchAgent (agent-tool.js), two: before each agent context's
 //     `...(<fork> && <isMainSub>(<tuc>.agentContext) && { forkOfMainConversation: true })`, the
 //     line `...(<fork> && { meowCacheKey: cacheKeyOf(<tuc>.agentContext) })`. <fork> is the flag
@@ -52,6 +53,15 @@
 //     resumed fork takes the key from its sidecar. A fork launched by an older build (no key
 //     stored) keys on the session (cacheKeyOf(undefined)): right for a fork of the main
 //     conversation, one miss for a fork of a subagent (controller ruling m16).
+//   - /branch (conversation-branch.js), one: where it makes the new session's id, the new session
+//     keys on the current one's key (keyForkedSession).
+//   - the resume step every resume flow calls with the conversation it loaded once the session's
+//     id is final (session-restore-recordings.js, the function that rearms the refusal header),
+//     one: keyResumedSession reads which session the conversation's first request was sent in, as
+//     upstream records it (requestSessionId on every message a forked transcript copied in,
+//     forkedFrom in a /branch one), so --resume --fork-session, a background fork and a later
+//     --resume of either key the main loop on the session they continue. The assert counts that
+//     step's callers (REARM_CALLS), so a resume flow added or dropped upstream is looked at.
 // The briefing and fresh paths keep the agent's own id; runForkedAgent's forks (compaction, side
 // questions) don't override the agent context, so they already key on their parent.
 import { fileWith, specifier, ensureImport, functionContaining, parseModule, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
@@ -150,6 +160,14 @@ const META_NEEDLE = "persistAgentMetadata(";
 const META_RE = /^( *)persistAgentMetadata\(\w+, \w+, \{\n( *)agentType: \w+\.agentType,\n/gm;
 const OVERRIDE_RE = /createChildToolUseContext\(\w+, \{\n(?: [^\n]*\n)*? +agentContext: (\w+)\?\.agentContext \?\? /;
 const RESUME_NEEDLE = 'invocationKind: "resume",';
+// /branch: `let <fork> = <uuid>(); let <orig> = currentSessionId();` where it makes the new id
+const BRANCH_NEEDLE = "forkedFromSessionId: ";
+const BRANCH_IDS_RE = /^( +)let (\w+) = \w+\(\);\n\1let (\w+) = currentSessionId\(\);\n/gm;
+// the resume step: the function that rearms the refusal header from the loaded conversation
+const REARM_NEEDLE = '"header_rearmed"';
+// its callers: restoreSession (startup --resume/--continue, background forks), the resume picker,
+// the session's own resume (/resume, /branch) and the headless one (-p and the SDK)
+export const REARM_CALLS = 4;
 
 // the line starting at `at`, indented `ind`, is a property of a `let <x> = {` literal one level out
 function inLiteral(text, at, ind) {
@@ -257,8 +275,41 @@ async function resumeKey(tree) {
   return { key: "the resume's agent context", file, text, edits: [before(text, at, line)], imports: [keyImport(file, "cacheKeyOf")] };
 }
 
+// /branch: the new session keys on the current one's key, where the branch makes its id
+function branchKey(tree) {
+  const file = fileWith(tree, BRANCH_NEEDLE, "sessions/conversation/conversation-branch.js");
+  const text = tree.read(file);
+  const hits = [...text.matchAll(BRANCH_IDS_RE)].filter((m) => {
+    const [a, b] = enclosing(text, m.index, file);
+    const fnText = text.slice(a, b);
+    // the branch's messages go under <fork>, recording <orig> as where they came from
+    return fnText.includes(`sessionId: ${m[2]},`) && new RegExp(`forkedFrom: \\{\\n *sessionId: ${escapeRe(m[3])},\\n`).test(fnText);
+  });
+  if (hits.length !== 1) throw new AnchorMissing(`${file}: ${hits.length} functions make a branch's id (\`let <fork> = <uuid>(); let <orig> = currentSessionId();\`) and write its messages under it from <orig>, not one`);
+  const [m] = hits;
+  const [, ind, fork, orig] = m;
+  return { key: "/branch's new session", file, text, edits: [after(text, m.index + m[0].length, `${ind}keyForkedSession(${fork}, ${orig}); ${KEY_MARK}`)], imports: [keyImport(file, "keyForkedSession")] };
+}
+
+// every resume: the session keys on the one its loaded conversation's first request was sent in
+async function resumedSessionKey(tree) {
+  const fn = await functionContaining(tree, REARM_NEEDLE);
+  const { file, name } = fn;
+  const text = tree.read(file);
+  const head = new RegExp(`^(?:async )?function ${escapeRe(name)}\\((\\w+), (\\w+)\\) \\{\\n(?:( +)keyResumedSession\\(\\1\\); ${escapeRe(KEY_MARK)}\\n)?( +)if \\(\\2\\) \\{\\n\\4  return;\\n\\4\\}\\n`).exec(text.slice(fn.start, fn.end));
+  if (!head) throw new AnchorMissing(`${file}: ${name} (holding ${REARM_NEEDLE}) no longer reads \`function ${name}(<messages>, <isFork>) { if (<isFork>) { return; } ...\``);
+  const [, messages, , , ind] = head;
+  // its callers, every resume flow upstream has; aliased calls count as missing ones
+  const call = new RegExp(`(?<![\\w$.])${escapeRe(name)}\\(`, "g");
+  const sites = tree.grepFiles(`${name}(`).map((f) => [f, (tree.read(f).match(call) ?? []).length - (tree.read(f).match(new RegExp(`\\bfunction ${escapeRe(name)}\\(`, "g")) ?? []).length]).filter(([, n]) => n > 0);
+  const calls = sites.reduce((n, [, k]) => n + k, 0);
+  if (calls !== REARM_CALLS) throw new AnchorMissing(`${file}: the resume step ${name} is called ${calls} times (${sites.map(([f, n]) => `${f}: ${n}`).join(", ")}), not ${REARM_CALLS}: a resume flow was added or dropped; make sure every resume still derives the session's cache key (keyResumedSession), then update REARM_CALLS`);
+  const at = fn.start + text.slice(fn.start).indexOf("{\n") + 2;
+  return { key: "the resumed session", file, text, edits: [after(text, at, `${ind}keyResumedSession(${messages}); ${KEY_MARK}`)], imports: [keyImport(file, "keyResumedSession")] };
+}
+
 async function keyShapes(tree) {
-  return [agentToolKey(tree), await forkedSubagentKey(tree), metadataKey(tree), await resumeKey(tree)];
+  return [agentToolKey(tree), await forkedSubagentKey(tree), metadataKey(tree), await resumeKey(tree), branchKey(tree), await resumedSessionKey(tree)];
 }
 
 async function applyKeys(tree) {

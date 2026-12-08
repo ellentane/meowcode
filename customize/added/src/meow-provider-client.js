@@ -13,7 +13,7 @@
 // and, once upstream has decided the session is interactive (patch 82 calls
 // startUpDecided), lists the account's models when the cached list is stale and the stored
 // token is still good.
-import { cacheKeyOf } from "./meow-cache-key-id.js";
+import { cacheKeyOf, streamKeyOf } from "./meow-cache-key-id.js";
 import { cacheMonitor } from "./meow-cache-monitor.js";
 import { registryEntry, reloadForeignList, setForeignLog, setForeignSettingsReader } from "./meow-models.js";
 import { REFRESH_AHEAD_S, activeRecord, createOpenAIAuth, isSignedIn, readStore, upgradeStoreFile } from "./meow-openai-auth.js";
@@ -76,8 +76,9 @@ const nonEmpty = (value) => typeof value === "string" && value !== "";
 
 // The ctx createProviderFetch gets. cacheKey is a salted hash of cacheKeyOf's id
 // (meow-provider-cache-key.js), never the id the first-party API also receives, and it is the
-// only key that leaves the process. streamKey, the agent's own id, stays in the process: it keeps
-// a fork that shares its parent's cacheKey apart for the cache monitor. The client's timeout goes
+// only key that leaves the process. streamKey, the agent's own id (the session's own for the
+// main loop), stays in the process: it keeps a fork that shares its parent's cacheKey, and a
+// forked session that shares its origin's, apart for the cache monitor. The client's timeout goes
 // to the fetch too: a fold reply gives up before it (and before upstream's own cut).
 export function foreignFetchContext(provider, { model, querySource, agentContext }) {
   return {
@@ -85,7 +86,7 @@ export function foreignFetchContext(provider, { model, querySource, agentContext
     model: registryEntry(model).id,
     querySource,
     cacheKey: providerCacheKey(cacheKeyOf(agentContext), log),
-    streamKey: nonEmpty(agentContext?.agentId) ? agentContext.agentId : cacheKeyOf(agentContext),
+    streamKey: streamKeyOf(agentContext),
     timeoutMs: timeoutMs(),
   };
 }
