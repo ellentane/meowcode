@@ -3,9 +3,10 @@
 // The command reads the log (meow-router-log.js) and passes the records in; nothing here reads a
 // file or a setting, so the mode and the router model are the latest ones the records show.
 //
-// The summary has six sections, each null when it has no data:
+// The summary has seven sections, each null when it has no data:
 //   overview    counts, router cost, latency, ready-in-time, stand-downs, failures, pauses,
 //               audits done and pending, and the go-live criteria (spec §6) on shadow data;
+//   models      per model: steps, cache hit rate, output and cost per step (null when plan-billed);
 //   levels      requests by the level they ran at against the user's level, by kind, and what
 //               shadow decisions would have set; switches per turn;
 //   effect      per model and level, output, cost and time per step; the estimated output saved
@@ -52,6 +53,19 @@ const mean = (xs) => (xs.length ? sum(xs) / xs.length : null);
 const count = (xs, f) => xs.reduce((n, x) => n + (f(x) ? 1 : 0), 0);
 const timeOf = (r) => Date.parse(r?.time);
 const add = (map, key, n = 1) => { map[key] = (map[key] ?? 0) + n; };
+
+// A step's provider; a record from before 1c has none and reads as Anthropic. Only Anthropic bills
+// by the token: every other provider is plan-billed, so its steps carry no dollar figure.
+const providerOf = (s) => str(s?.provider) ?? "anthropic";
+const planBilledStep = (s) => providerOf(s) !== "anthropic";
+
+// The prompt a step sent, as 1b's cache monitor counts it. OpenAI's input_tokens already holds what
+// the wire maps to cacheWrite, so only cacheRead is added; Anthropic's input_tokens leaves cache
+// writes out, so both are added.
+function promptTokens(usage, provider) {
+  const n = (v) => (finite(v) ? v : 0);
+  return n(usage?.input) + n(usage?.cacheRead) + (provider === "openai" ? 0 : n(usage?.cacheWrite));
+}
 
 // down, same or up for a level against the user's level, null when either isn't a level
 function direction(level, baseline) {
@@ -124,6 +138,7 @@ function split(records) {
   return out;
 }
 
+// Steps that ran on a plan (any provider but Anthropic) are left out of every dollar figure.
 // ---- sections ------------------------------------------------------------------------------------
 
 function goLive(steps, audits, joinAudit) {
@@ -201,6 +216,46 @@ function overview({ step: steps, turn: turns, signal: signals, audit: audits, se
   };
 }
 
+// Per model: steps, cache hit rate, mean output and mean step cost. The hit rate is
+// sum(cached) / sum(prompt) over each session's steps after its first (one definition with 1b's
+// monitor, whose first request of a session is a cold start); a session's first step is its
+// earliest record by time, as `step` is a per-turn index. The mean cost is null when plan-billed.
+function modelsSection(steps) {
+  if (!steps.length) return null;
+  const first = new Set();
+  const seen = new Map();
+  steps.forEach((s, i) => {
+    const key = str(s.session) ?? "";
+    const prev = seen.get(key);
+    const t = timeOf(s);
+    if (!prev || t < prev.t) seen.set(key, { t, i });
+  });
+  for (const { i } of seen.values()) first.add(i);
+  const rows = new Map();
+  steps.forEach((s, i) => {
+    const model = str(s.model) ?? "unknown";
+    const provider = providerOf(s);
+    const key = `${model}\u0000${provider}`;
+    const r = rows.get(key) ?? { model, provider, steps: 0, cached: 0, prompt: 0, out: [], cost: [] };
+    r.steps += 1;
+    if (finite(s.usage?.output)) r.out.push(s.usage.output);
+    if (finite(s.costUsd)) r.cost.push(s.costUsd);
+    if (!first.has(i)) {
+      r.cached += finite(s.usage?.cacheRead) ? s.usage.cacheRead : 0;
+      r.prompt += promptTokens(s.usage, provider);
+    }
+    rows.set(key, r);
+  });
+  return [...rows.values()]
+    .sort((a, b) => b.steps - a.steps || a.model.localeCompare(b.model))
+    .map((r) => ({
+      model: r.model, provider: r.provider, steps: r.steps,
+      cacheHit: r.prompt > 0 ? r.cached / r.prompt : null,
+      outputTokens: mean(r.out),
+      costUsd: r.provider === "anthropic" ? mean(r.cost) : null,
+    }));
+}
+
 function levels(steps, turns, stepsOfTurn) {
   if (!steps.length) return null;
   const table = (rows) => {
@@ -248,8 +303,9 @@ function effect(steps, signals, audits, priceSteps) {
   for (const s of steps) {
     if (rank(s.level) < 0) continue;
     const model = str(s.model) ?? "unknown";
-    const key = `${model}\u0000${s.level}`;
-    const r = rows.get(key) ?? { model, level: s.level, n: 0, out: [], outCost: [], cost: [], ms: [] };
+    const planBilled = planBilledStep(s);
+    const key = `${model}\u0000${s.level}\u0000${planBilled}`;
+    const r = rows.get(key) ?? { model, level: s.level, planBilled, n: 0, out: [], outCost: [], cost: [], ms: [] };
     r.n += 1;
     if (finite(s.usage?.output)) r.out.push(s.usage.output);
     if (finite(s.outputCostUsd)) r.outCost.push(s.outputCostUsd);
@@ -261,13 +317,13 @@ function effect(steps, signals, audits, priceSteps) {
   for (const r of rows.values()) add(modelSteps, r.model, r.n);
   const byModelLevel = [...rows.values()]
     .sort((a, b) => modelSteps[b.model] - modelSteps[a.model] || a.model.localeCompare(b.model) || rank(a.level) - rank(b.level))
-    .map((r) => ({ model: r.model, level: r.level, steps: r.n, outputTokens: mean(r.out), outputCostUsd: mean(r.outCost), costUsd: mean(r.cost), ms: mean(r.ms) }));
+    .map((r) => ({ model: r.model, level: r.level, planBilled: r.planBilled, steps: r.n, outputTokens: mean(r.out), outputCostUsd: mean(r.outCost), costUsd: mean(r.cost), ms: mean(r.ms) }));
 
   const cell = (map, key, v) => { const c = map.get(key) ?? []; c.push(v); map.set(key, c); };
   const all = new Map();
   const shadow = new Map();
   for (const s of priceSteps) {
-    if (!finite(s.outputCostUsd) || rank(s.level) < 0) continue;
+    if (!finite(s.outputCostUsd) || rank(s.level) < 0 || planBilledStep(s)) continue;
     const base = `${str(s.model) ?? "unknown"}\u0000${kindOf(s)}\u0000${s.level}`;
     if (s.level === s.baseline) cell(all, base, s.outputCostUsd);
     if (s.mode === "shadow" && s.level === s.baseline && rank(s.wouldHave) >= 0) cell(shadow, `${base}\u0000${s.wouldHave}`, s.outputCostUsd);
@@ -276,7 +332,7 @@ function effect(steps, signals, audits, priceSteps) {
   const down = { steps: 0, savedUsd: 0, basis: { shadow: 0, all: 0, none: 0 } };
   const up = { steps: 0, extraUsd: 0, basis: { shadow: 0, all: 0, none: 0 } };
   for (const s of steps) {
-    if (s.why !== "router" || !finite(s.outputCostUsd)) continue;
+    if (s.why !== "router" || !finite(s.outputCostUsd) || planBilledStep(s)) continue;
     const dir = direction(s.level, s.baseline);
     if (dir !== "down" && dir !== "up") continue;
     const at = `${str(s.model) ?? "unknown"}\u0000${kindOf(s)}\u0000${s.baseline}`;
@@ -382,6 +438,10 @@ function comparison(turns, stepsOfTurn, signals, self) {
     };
   };
   const ofTurn = (t) => stepsOfTurn.get(t.turn) ?? [];
+  // a turn whose steps all ran on a plan has no dollars to compare: counted, then left out
+  const planBilled = turns.filter((t) => { const l = ofTurn(t); return l.length > 0 && l.every(planBilledStep); });
+  const left = new Set(planBilled);
+  turns = turns.filter((t) => !left.has(t));
   const current = {
     steps: (t) => (finite(t.steps) ? t.steps : ofTurn(t).length || null),
     cost: (t) => t.mainCostUsd,
@@ -410,6 +470,10 @@ function comparison(turns, stepsOfTurn, signals, self) {
     g.from = timed.length ? timed[0].time : null;
     g.to = timed.length ? timed[timed.length - 1].time : null;
     groups.push(g);
+  }
+  if (planBilled.length) {
+    const gpt = planBilled.every((t) => ofTurn(t).every((s) => providerOf(s) === "openai"));
+    return { groups, planBilledTurns: planBilled.length, planBilledLabel: gpt ? "GPT" : "plan-billed" };
   }
   return groups.length >= 2 ? { groups } : null;
 }
@@ -454,6 +518,7 @@ export function summarizeRouter(records, { since = 0, now = Date.now() } = {}) {
   return {
     range: { since, now },
     overview: overview(byType, joinAudit),
+    models: modelsSection(byType.step),
     levels: levels(byType.step, byType.turn, stepsOfTurn),
     effect: effect(byType.step, byType.signal, byType.audit, every.step),
     quality: quality(byType, recent, joinAudit),
@@ -526,6 +591,14 @@ function renderOverview(o) {
   return out;
 }
 
+function renderModels(models) {
+  const out = ["Models"];
+  const W = [Math.max(18, ...models.map((m) => m.model.length + 2)), 7, 11, 10, 12];
+  out.push(`  ${cols(["model", "steps", "cache hit", "out tok", "$/step"], W)}`);
+  for (const m of models) out.push(`  ${cols([m.model, m.steps, pct(m.cacheHit), tokens(m.outputTokens), m.provider === "anthropic" ? money(m.costUsd) : "plan"], W)}`);
+  return out;
+}
+
 function renderLevels(l) {
   const out = ["Levels"];
   const W = [12, 8, 8, 8, 8];
@@ -554,7 +627,10 @@ function renderEffect(e) {
   const mw = Math.max(18, ...e.byModelLevel.map((r) => r.model.length + 2));
   const W = [mw, 7, 8, 10, 12, 10, 9];
   out.push(`  ${cols(["model", "level", "steps", "out tok", "out $/step", "$/step", "time"], W)}`);
-  for (const r of e.byModelLevel) out.push(`  ${cols([r.model, r.level, r.steps, tokens(r.outputTokens), money(r.outputCostUsd), money(r.costUsd), secs(r.ms)], W)}`);
+  for (const r of e.byModelLevel) {
+    const [outCost, cost] = r.planBilled ? ["plan", "plan"] : [money(r.outputCostUsd), money(r.costUsd)];
+    out.push(`  ${cols([r.model, r.level, r.steps, tokens(r.outputTokens), outCost, cost, secs(r.ms)], W)}`);
+  }
   out.push(`  downshifts: ${plural(e.down.steps, "step")}, ~${money(e.down.savedUsd)} saved · raises: ${plural(e.up.steps, "step")}, ~${money(e.up.extraUsd)} spent`);
   const net = e.netUsd >= 0 ? `~${money(e.netUsd)} saved` : `~${money(-e.netUsd)} spent`;
   out.push(`  router ${money(e.routerCostUsd)} · audits ${money(e.auditCostUsd)} · net ${net}`);
@@ -611,6 +687,9 @@ function renderQuality(q, width) {
 function renderComparison(c) {
   const out = ["Comparison"];
   const W = [14, 7, 7, 10, 10, 9, 9, 7, 7, 12];
+  const left = c.planBilledTurns > 0 ? `  ${c.planBilledTurns} ${c.planBilledLabel ?? "plan-billed"} turns left out: plan-billed, no dollar comparison` : null;
+  // fewer than two groups: only the plan-billed line is worth printing
+  if (c.groups.length < 2) { if (left) out.push(left); return out; }
   out.push(`  ${cols(["per turn", "turns", "steps", "main $", "router $", "out tok", "time", "down", "up", "corrected"], W)}`);
   for (const g of c.groups) {
     const corrected = g.corrected ? `${pct(g.corrected.rate)} of ${g.corrected.turns}` : "–";
@@ -619,6 +698,7 @@ function renderComparison(c) {
   const self = c.groups.find((g) => g.name === "self-routing");
   if (self && self.from) out.push(`  self-routing is the Route tool's whole period, ${self.from.slice(0, 10)} to ${self.to.slice(0, 10)}, whatever the range`);
   out.push(`  ${SELF_SELECTED.comparison}`);
+  if (left) out.push(left);
   return out;
 }
 
@@ -640,6 +720,7 @@ export function renderRouterStats(summary, { width = 100 } = {}) {
   const span = range.since > 0 ? `the last ${plural(days, "day")}` : "all time";
   const sections = [
     summary?.overview && renderOverview(summary.overview),
+    summary?.models && renderModels(summary.models),
     summary?.levels && renderLevels(summary.levels),
     summary?.effect && renderEffect(summary.effect),
     summary?.quality && renderQuality(summary.quality, width),

@@ -604,3 +604,54 @@ describe("/route audit", () => {
     expect(await routeAudit({ configure: () => {}, run: async () => { throw new Error("x"); } })).toBe("No step audited: none is pending, or the auditor didn't answer.");
   });
 });
+
+// Plan 1c Task 8: the stats split by model, the cache hit rate, and plan-billed steps left out of the dollars.
+describe("stats by model (providers)", () => {
+  const gstep = (over = {}) => ({ type: "step", time: "2026-12-01T10:00:00.000Z", session: "s1", turn: "t1", step: 0, model: "gpt-6.2-sol", provider: "openai", mode: "on",
+    level: "medium", baseline: "medium", why: "stood-down", standDown: "no-per-message", usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, costUsd: 0, outputCostUsd: 0, ms: 1000, ...over });
+  const NOW2 = Date.parse("2026-12-02");
+
+  test("models: cache hit after each session's first step; plan-billed has no dollars", () => {
+    const recs = [gstep({ usage: { input: 9000, output: 10, cacheRead: 0, cacheWrite: 0 } }), gstep({ step: 1, time: "2026-12-01T10:01:00.000Z", usage: { input: 300, output: 12, cacheRead: 9700, cacheWrite: 0 } }),
+      gstep({ session: "s2", step: 0, usage: { input: 5000, output: 8, cacheRead: 0, cacheWrite: 0 } }),
+      gstep({ model: "claude-opus-5-5", provider: "anthropic", session: "s3", costUsd: 0.04, usage: { input: 100, output: 10, cacheRead: 900, cacheWrite: 0 } })];
+    expect(summarizeRouter(recs, { now: NOW2 }).models).toEqual([
+      { model: "gpt-6.2-sol", provider: "openai", steps: 3, cacheHit: 9700 / 10000, outputTokens: 10, costUsd: null },
+      { model: "claude-opus-5-5", provider: "anthropic", steps: 1, cacheHit: null, outputTokens: 10, costUsd: 0.04 }]);
+  });
+  test("effect and comparison leave plan-billed steps and turns out of the dollars", () => {
+    const recs = [gstep({ why: "router", level: "low", outputCostUsd: 0 }), { type: "turn", time: "2026-12-01T10:01:00.000Z", session: "s1", turn: "t1", mode: "on", start: "2026-12-01T10:00:00.000Z", end: "2026-12-01T10:01:00.000Z" }];
+    const s = summarizeRouter(recs, { now: NOW2 });
+    expect(s.effect.byModelLevel[0].planBilled).toBe(true); expect(s.effect.down.steps).toBe(0);
+    expect(s.comparison.planBilledTurns).toBe(1);                            // one group only, but plan-billed turns: not null
+    expect(renderRouterStats(s)).toContain("  1 GPT turns left out: plan-billed, no dollar comparison");
+  });
+  test("a plan-billed turn that did not run on OpenAI reads as plan-billed, never GPT", () => {
+    const recs = [gstep({ provider: "google", model: "gemini-x" }), { type: "turn", time: "2026-12-01T10:01:00.000Z", session: "s1", turn: "t1", mode: "on" }];
+    const text = renderRouterStats(summarizeRouter(recs, { now: NOW2 }));
+    expect(text).toContain("  1 plan-billed turns left out: plan-billed, no dollar comparison");
+    expect(text).not.toMatch(/google|anthropic|openai/i);
+  });
+  test("a session's first step is its earliest by time, whatever its step index", () => {
+    const recs = [gstep({ time: "2026-12-01T10:05:00.000Z", step: 0, turn: "t2", usage: { input: 300, output: 1, cacheRead: 9700, cacheWrite: 0 } }),
+      gstep({ time: "2026-12-01T10:00:00.000Z", step: 3, turn: "t1", usage: { input: 9000, output: 1, cacheRead: 0, cacheWrite: 0 } })];
+    expect(summarizeRouter(recs, { now: NOW2 }).models[0].cacheHit).toBe(9700 / 10000);
+  });
+  test("cache writes count once for OpenAI rows and as prompt for Claude rows", () => {
+    const recs = [gstep({ session: "a" }), gstep({ session: "a", time: "2026-12-01T10:01:00.000Z", usage: { input: 200, output: 1, cacheRead: 9000, cacheWrite: 800 } }),
+      gstep({ model: "claude-opus-5-5", provider: "anthropic", session: "b" }), gstep({ model: "claude-opus-5-5", provider: "anthropic", session: "b", time: "2026-12-01T10:01:00.000Z", usage: { input: 200, output: 1, cacheRead: 9000, cacheWrite: 800 } })];
+    const byModel = Object.fromEntries(summarizeRouter(recs, { now: NOW2 }).models.map((m) => [m.model, m.cacheHit]));
+    expect(byModel).toEqual({ "gpt-6.2-sol": 9000 / 9200, "claude-opus-5-5": 9000 / 10000 });
+  });
+  test("records from before 1c read as Claude", () => {
+    const { provider, ...old } = gstep({ model: "claude-opus-5-5", costUsd: 0.01 });
+    expect(summarizeRouter([old, gstep()], { now: NOW2 }).models.map((m) => m.provider).sort()).toEqual(["anthropic", "openai"]);
+  });
+  test("the Models section renders", () => {
+    const text = renderRouterStats(summarizeRouter([gstep(), gstep({ step: 1, time: "2026-12-01T10:01:00.000Z", usage: { input: 30, output: 900, cacheRead: 970, cacheWrite: 0 } })], { now: NOW2 }));
+    expect(text).toMatch(/\nModels\n  model +steps +cache hit +out tok +\$\/step\n  gpt-6\.2-sol +2 +97% +455 +plan\n/);
+  });
+  test("a Claude-only comparison with fewer than two groups stays null", () => {
+    expect(summarizeRouter([step(), turn()], { since: SINCE, now: NOW }).comparison).toBeNull();
+  });
+});
