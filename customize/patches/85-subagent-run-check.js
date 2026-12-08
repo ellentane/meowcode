@@ -23,8 +23,10 @@
 //          The check is handed what the run was asked to resolve (`asked`: the model the run was
 //          asked for, then the definition's model, the resolution's own third and first
 //          arguments), so a run that names a registry model with no committed docs facts (a
-//          forked skill's or command's `model`) is refused as the Agent launch is, and one that
-//          inherits its model is not (re-review risk 2; ruling 12).
+//          forked skill's or command's `model`, a Workflow script's) is refused as the Agent
+//          launch is, and one that inherits its model is not (re-review risk 2; ruling 12). A
+//          teammate's turn is handed no `asked`: its model is the one its spawn already resolved
+//          and clamped (the leader's model when it inherits), so its turns are inherited runs.
 // Patches 52 and 59 keep their clamps: a launch this check refuses never reaches them, so no run
 // is refused twice.
 // An observer the check refuses (re-review n1, ruling 111) is shown and stops there, in two more
@@ -129,13 +131,13 @@ async function runShape(tree) {
   // right after the resolution, the run's facts are fetched for that model: `return <facts>(<model>, ...)`
   const next = body[at + 1];
   if (next?.type !== "ReturnStatement" || next.argument?.type !== "CallExpression" || !id(next.argument.arguments[0], gen)) throw new AnchorMissing(`${where}: the resolution is not followed by \`return <facts>(${gen}, ...)\``);
-  // the run a resume passes, which the check leaves to patch 84's guard
-  if (!text.slice(node.start, node.end).includes(`${run} === "resume"`)) throw new AnchorMissing(`${where} no longer tells a resume by \`${run} === "resume"\``);
+  // the run a resume passes, which the check leaves to patch 84's guard, and a teammate's turn
+  for (const kind of ["resume", "teammate_turn"]) if (!text.slice(node.start, node.end).includes(`${run} === "${kind}"`)) throw new AnchorMissing(`${where} no longer tells a ${kind} by \`${run} === "${kind}"\``);
   const resumeFile = fileWith(tree, RESUME_NEEDLE, "agent/subagents/subagent-resume.js");
   if (!RESUME_RUN_RE.test(tree.read(resumeFile))) throw new AnchorMissing(`${resumeFile}: the resume's preparation no longer starts its run with \`run: <opts>.isResume ? "resume" : "rebuild",\``);
   const { start, end, ind } = ownLines(text, resolution, where, "the resolution");
   const hold = `${ind}let meowSwitches = []; let meowWarn = ${warn}; ${warn} = (...meowArgs) => { meowSwitches.push(meowArgs); }; ${mark("hold")}`;
-  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: [${requested}, ${defText}] }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
+  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${requested}, ${defText}] }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
   return {
     file, text, where, name: fn.name,
     edits: [

@@ -98,7 +98,7 @@ suite("every agent run is checked where it starts", () => {
     const hold = lineOf("hold"), check = lineOf("check");
     const [, warn] = /^ {2}let meowSwitches = \[\]; let meowWarn = (\w+); \1 = \(\.\.\.meowArgs\) => \{ meowSwitches\.push\(meowArgs\); \}; /.exec(hold) ?? [];
     expect(warn).toBe("onModelRestricted");
-    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \[(\w+), (\w+\(\w+, [\w.]+\))\] \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
+    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\w+), (\w+\(\w+, [\w.]+\))\] \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
     expect(m).not.toBeNull();
     const [, run, gen, requested, definition] = m;
     expect([requested, definition]).toEqual(["requestedModel", "getExploreAgentModel(agentDefinition, modelContext.model)"]);
@@ -190,6 +190,10 @@ suite("every agent run is checked where it starts", () => {
     // a model with its facts runs when named
     const named = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol" }) });
     expect(await named({ model: "gpt-6.2-sol" })).toEqual({ facts: { model: "gpt-6.2-sol" }, calls: [["facts", "gpt-6.2-sol"]] });
+    // a teammate's turn runs on the model its spawn resolved and clamped (the leader's when it
+    // inherits): an inherited run, never refused for its facts (fix round 1)
+    expect(await start({ run: "teammate_turn", model: "gpt-7-new", onModelRestricted: undefined })).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
+    expect(await start({ run: "teammate_turn", model: "gpt-7-new", definitionModel: "gpt-7-new", onModelRestricted: undefined })).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
     // a resume is not checked here (patch 84's guard keeps it inherited: the agent already ran on it)
     expect(await start({ run: "resume", model: "gpt-7-new" })).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
   });

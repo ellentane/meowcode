@@ -126,8 +126,9 @@ function refusalOf(entry, { requested, inherited, allowed }) {
 // tool's), then its definition's model. The first one given decides, as it does for upstream's
 // resolution: a model named there is an explicit choice, refused on a model with no committed docs
 // facts as the Agent launch is (re-review risk 2, ruling 111); `inherit`, or none given, inherits,
-// and ruling 12 lets that run on a model with no facts. So does a caller that gives no `asked` (a
-// resume, patch 84: the agent already ran on it). The texts are the launch clamp's.
+// and ruling 12 lets that run on a model with no facts. So does a caller that gives no `asked`: a
+// resume (patch 84: the agent already ran on it) and a teammate's turn (patch 85: its spawn already
+// resolved and clamped the model, the leader's when it inherits). The texts are the launch clamp's.
 export function runRefusal(model, { switches = [], allowed, asked } = {}) {
   for (const pair of Array.isArray(switches) ? switches : []) {
     const [from, given] = Array.isArray(pair) ? pair : [];
