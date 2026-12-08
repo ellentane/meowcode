@@ -420,12 +420,38 @@ describe.skipIf(!BIN)("part 1: a fork keys on its parent's GPT prompt cache", ()
     expect(fork.body.input.slice(0, origin.body.input.length)).toEqual(origin.body.input); // the history itself is kept
   }, 60000);
 
-  // Finding: the background session offers TaskCreate, TaskGet, TaskList and TaskUpdate, which
-  // the session it copied did not, so its first request changes the tool list ahead of the whole
-  // history and misses the prefix cache, though it keys on the right session.
-  (PYTE ? test.failing : test.skip)("/fork into a background session continues the copied session's prefix", async () => {
+  // D3 (final review I3, ruling 110 (b)): upstream's background session offers TaskCreate, TaskGet,
+  // TaskList and TaskUpdate whatever its model, which the GPT session it copied did not, so its
+  // first request changed the tool list ahead of the whole history and missed the prefix cache.
+  // On a registry model it keeps the copied session's tool set (patch 86).
+  const TASK_TOOLS = ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate"];
+  const oaToolNames = (q) => (q.body.tools ?? []).flatMap((t) => (t.type === "namespace" ? t.tools : [t])).map((t) => t.name);
+  test.skipIf(!PYTE)("/fork into a background session continues the copied session's prefix", async () => {
     const { origin, fork } = await backgroundFork();
     expect(appendOnlyBreaks([origin, fork], openaiView), whyBreak(origin, fork)).toEqual([]);
+    for (const name of TASK_TOOLS) expect(oaToolNames(fork)).not.toContain(name);
+    expect(oaToolNames(fork)).toEqual(oaToolNames(origin));
+  }, 60000);
+
+  // A model of ours keeps upstream's background session exactly: its /fork still gets the task tools.
+  test.skipIf(!PYTE)("/fork into a background session on a model of ours still gets the task tools", async () => {
+    const lastUser = (q) => JSON.stringify(q.body.messages?.findLast((m) => m.role === "user")?.content ?? "");
+    fake.script("anthropic", claudeReply({ text: "ORIGIN_FIRST" }), { match: "first" });
+    fake.script("anthropic", claudeReply({ text: "BG_FORK_OK" }), { match: "say BGFORK" });
+    await interactive(home, { args: ["--model", "claude-opus-5-5"], env: ENV }, async (tui) => {
+      await tui.type("first");
+      await tui.waitFor((s) => s.includes("ORIGIN_FIRST"), "first reply");
+      await tui.type("/fork say BGFORK");
+      await tui.waitFor(() => fake.requests("anthropic").some((q) => lastUser(q).includes("say BGFORK")), "the background fork's request", 20000);
+    });
+    const fork = fake.requests("anthropic").find((q) => lastUser(q).includes("say BGFORK"));
+    expect(fork.body.model).toBe("claude-opus-5-5");
+    // on our models upstream defers them: the background session announces them for ToolSearch
+    const texts = fork.body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [{ type: "text", text: String(m.content) }])).filter((b) => b.type === "text").map((b) => b.text);
+    const announced = texts.find((t) => t.startsWith("The following deferred tools are now available via ToolSearch."));
+    expect(announced, JSON.stringify(texts.map((t) => t.slice(0, 80)))).toBeDefined();
+    for (const name of TASK_TOOLS) expect(announced.split("\n")).toContain(name);
+    expect(oa.requests("responses")).toEqual([]);
   }, 60000);
 
   test.skipIf(!BIN)("a resumed GPT fork keeps the key it ran on, in process and from its sidecar", async () => {
