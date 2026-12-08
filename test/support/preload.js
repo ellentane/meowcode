@@ -11,8 +11,9 @@
 // It also marks the process as a test (MEOWCODE_TEST=1, controller ruling I4). The Google auth's
 // default programs read the mark: with it, an unset MEOWCODE_SECRET_TOOL or MEOWCODE_AGY resolves
 // to a path that cannot exist, so no test reaches the owner's real keyring or agy login. Child
-// processes a test starts with its environment inherit the mark; runMeowcode's binary runs drop
-// every MEOWCODE_ variable and get a session bus that leads nowhere instead.
+// processes a test starts with its environment inherit the mark. runMeowcode's binary runs drop
+// every MEOWCODE_ variable, then get the mark back (with only what the caller passes besides) and
+// a session bus that leads nowhere.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
