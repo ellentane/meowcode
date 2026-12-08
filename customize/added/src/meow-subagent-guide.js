@@ -312,15 +312,16 @@ export function resumedModel(meta) {
 // and 108: an agent that ran on a registry id resumes on that id only, whatever gave it another one
 // (a fork's parent now on a newer model of the same provider, or CLAUDE_CODE_SUBAGENT_MODEL_FORCE,
 // under which upstream drops the pinned model), since that would be a silent switch and an uncached
-// re-send of its history; `fork` only words the refusal. An agent that ran on one of our models
+// re-send of its history; `fork` only words the refusal. An observer (`observer`) is checked for the
+// provider only: within one provider it resumes as upstream has it. An agent that ran on one of our models
 // keeps upstream's resolution within our models. A sidecar without a readable record (written
 // before the record existed) is not checked.
 const sameId = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-export function resumeChange(meta, model, fork = false) {
+export function resumeChange(meta, model, fork = false, observer = false) {
   const record = recordOf(meta);
   if (record === null || typeof model !== "string") return null;
   if (runProvider(model) !== record.provider) return { kind: "provider", message: `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead` };
-  if (record.provider !== NATIVE_PROVIDER && !sameId(model, record.id)) {
+  if (observer !== true && record.provider !== NATIVE_PROVIDER && !sameId(model, record.id)) {
     const message = fork === true
       ? `it ran on ${record.id} and would now run on ${model}, its parent's model now; a resumed fork never switches model, so start a new agent instead`
       : `it ran on ${record.id} and would now run on ${model}; a resumed agent never switches model, so start a new agent instead`;

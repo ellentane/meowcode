@@ -39,7 +39,10 @@
 //             an agent that ran on a registry id is also refused on any other id (ruling 107: a
 //             fork's parent on a newer GPT model; ruling 108: any agent, as under
 //             CLAUDE_CODE_SUBAGENT_MODEL_FORCE, which drops the pinned model; a silent switch, and
-//             uncached), logged as subagent_resume_model_changed; otherwise the held warnings are given;
+//             uncached), logged as subagent_resume_model_changed; otherwise the held warnings are
+//             given. An observer is checked too, for the provider only (never pinned, and within one
+//             provider it resumes as upstream has it), and refused the way upstream refuses an
+//             observer delivery there (ResumeAgentStateError);
 //   teammate  an in-process teammate's resume (resumeInProcessTeammate) takes its model from the
 //             same sidecar's `model`, which patch 52 already writes as the resolved id for a model
 //             the teammate named (ruling 90), but not for one it inherited from its leader: a
@@ -193,7 +196,7 @@ function resumeShape(tree) {
   const holdAt = resumeAt + run.index + run[0].length - `${rind}});\n`.length - lastLine.length;
   const hold = { at: holdAt, replace: lastLine.length, line: `${hind}onModelRestricted: ${HOLD}${handler})`, done: held };
   const guardAt = resumeAt + run.index + run[0].length;
-  const guard = insert(text, guardAt, `${rind}let meowCross = ${meta}?.isObserver ? null : resumeChange(${meta}, ${facts}.model, ${isFork}); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", meowCross.kind === "model" ? "subagent_resume_model_changed" : "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross.message); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
+  const guard = insert(text, guardAt, `${rind}let meowCross = resumeChange(${meta}, ${facts}.model, ${isFork}, ${meta}?.isObserver === true); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", meowCross.kind === "model" ? "subagent_resume_model_changed" : "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross.message); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
   return {
     key: "resume", file, edits: [resume, hold, guard],
     imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "resumeChange")], names: ["ResumeAgentStateError", "logDebug"],

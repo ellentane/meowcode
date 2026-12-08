@@ -109,7 +109,7 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     expect(args).toMatch(new RegExp(`^ +model: ${esc(model)},$`, "m"));
     expect(args.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^ +onModelRestricted: ${esc(HOLD)}.*\\)$`));
     expect(between.split("startAgentRun(").length).toBe(2);                      // no other resolution in between
-    const g = /^ *let meowCross = (\w+)\?\.isObserver \? null : resumeChange\(\1, (\w+)\.model, (\w+)\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", meowCross\.kind === "model" \? "subagent_resume_model_changed" : "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\.message\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
+    const g = /^ *let meowCross = resumeChange\((\w+), (\w+)\.model, (\w+), \1\?\.isObserver === true\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", meowCross\.kind === "model" \? "subagent_resume_model_changed" : "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\.message\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
     expect(g && [g[1], g[2], g[3], g[4], g[5], g[6]]).toEqual([meta, facts, isFork, log, opts, release]);
     class ResumeAgentStateError extends Error {}
     // `resolve(model)` stands for upstream's resolution: the model it gives, and a restricted-model warning it may give
@@ -185,6 +185,14 @@ return ${model};`;
     // the id as written differently is the same id
     expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "GPT-6.2-Sol" }) })).toEqual({ model: "inherit", calls: [] });
   });
+  test("an observer whose resume would land on another provider is refused like an observer delivery (ruling 108)", () => {
+    const run = resumeRun();
+    const refused = (ran, now) => ({ refused: CROSS(ran, now), calls: [["log", true, "subagent_launch", "subagent_resume_provider_changed"], ["release"]] });
+    expect(run({ ...sidecar("gpt-6.2-sol"), isObserver: true }, { start: undefined, resolve: () => ({ model: "claude-opus-5-5", warning: "w" }) })).toEqual(refused("gpt-6.2-sol", "claude-opus-5-5"));
+    expect(run({ ...sidecar("claude-opus-5-5"), isObserver: true }, { start: undefined, resolve: () => ({ model: "gpt-6.2-sol" }) })).toEqual(refused("claude-opus-5-5", "gpt-6.2-sol"));
+    // within our models, as upstream has it, its held warning given
+    expect(run({ ...sidecar("claude-opus-5-5"), isObserver: true }, { start: undefined, resolve: () => ({ model: "claude-sonnet-5-5", warning: "w" }) })).toEqual({ model: undefined, calls: [["warning", "w"]] });
+  });
   test("a model of ours with no model in its sidecar resumes on the recorded id, not on its GPT parent's (ruling 108)", () => {
     const run = resumeRun();
     // the worktree cleanup's rewrite, or upstream's record switched off, leaves no `model`: upstream would inherit the parent's GPT model
@@ -200,7 +208,8 @@ return ${model};`;
     const run = resumeRun();
     const saved = sidecar("gpt-6.2-sol");
     newProcess([ROWS[1]]);
-    expect(run({ ...saved, isObserver: true }, { start: undefined, resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: undefined, calls: [] });
+    // an observer is never pinned: it resumes on upstream's model within its provider, another GPT id included
+    expect(run({ ...saved, isObserver: true }, { start: undefined, resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: undefined, calls: [] });
     // from before the record existed: the alias re-resolves and the provider is not checked, as before
     expect(run({ agentType: "general-purpose", model: "gpt" }, { start: "gpt", resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: "gpt", calls: [] });
     // one that has the launch record but no model record (the installed build's): resumed as before, and logged

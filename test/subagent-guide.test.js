@@ -733,7 +733,11 @@ suite("a resumed agent's model", () => {
     expect(resumeChange(gpt, "claude-sonnet-5-5", true)?.message).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
     expect(resumeChange(ours, "claude-sonnet-5-5", true)).toBeNull();
     expect(resumeChange(ours, "gpt-6.2-sol", true)?.message).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
-    expect(resumeChange(gpt, "gpt-6-luna", "yes")).toEqual(resumeChange(gpt, "gpt-6-luna"));     // only a fork flag of true words it as a fork
+    expect(resumeChange(gpt, "gpt-6-luna", "yes")).toEqual(resumeChange(gpt, "gpt-6-luna"));
+    // an observer: the provider only (ruling 108)
+    expect(resumeChange(gpt, "gpt-6-luna", false, true)).toBeNull();
+    expect(resumeChange(gpt, "claude-opus-5-5", false, true)).toEqual({ kind: "provider", message: CROSS("gpt-6.2-sol", "claude-opus-5-5") });
+    expect(resumeChange(ours, "gpt-6.2-sol", false, true)?.kind).toBe("provider");     // only a fork flag of true words it as a fork
     // no record (a legacy sidecar, or one this build can't read), or no model: nothing to check
     for (const meta of [undefined, {}, { model: "gpt" }, { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }]) expect(resumeChange(meta, "claude-opus-5-5"), JSON.stringify(meta)).toBeNull();
     expect(resumeChange(ours, undefined)).toBeNull();
