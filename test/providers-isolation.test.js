@@ -37,11 +37,12 @@ test("cleanProviders refuses a config dir outside the temp dir", async () => {
 test("this run carries the test mark", () => {
   expect(process.env.MEOWCODE_TEST).toBe("1");
 });
-test("a binary run reaches no session bus unless the caller passes one", () => {
+test("a binary run carries the test mark and reaches no session bus unless the caller passes one", () => {
   const saved = process.env.DBUS_SESSION_BUS_ADDRESS; process.env.DBUS_SESSION_BUS_ADDRESS = "unix:path=/run/user/1000/bus";
   try {
     expect(baseEnv(process.env.CLAUDE_CONFIG_DIR).DBUS_SESSION_BUS_ADDRESS).toBe("unix:path=/nonexistent");
-    expect(Object.keys(baseEnv(process.env.CLAUDE_CONFIG_DIR)).filter((k) => k.startsWith("MEOWCODE_TEST"))).toEqual([]);
+    // the test mark rides along as a second layer: the binary's Google auth then resolves no real program
+    expect(Object.entries(baseEnv(process.env.CLAUDE_CONFIG_DIR)).filter(([k]) => k.startsWith("MEOWCODE_"))).toEqual([["MEOWCODE_CAT", "off"], ["MEOWCODE_TEST", "1"]]);
   } finally {
     if (saved === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS; else process.env.DBUS_SESSION_BUS_ADDRESS = saved;
   }

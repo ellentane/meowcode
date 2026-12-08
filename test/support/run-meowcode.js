@@ -5,7 +5,9 @@
 // what the caller passes. Its HOME is the case's temp root (freshHome's `root`) unless the caller
 // passes one, so nothing it expands from ~ (a background session's launcher, a cache, a shell's
 // ~) reaches the real home. Its session bus address leads nowhere unless the caller passes one, so
-// no keyring helper it starts (secret-tool) reaches the owner's keyring over D-Bus.
+// no keyring helper it starts (secret-tool) reaches the owner's keyring over D-Bus, and it carries
+// the test mark (MEOWCODE_TEST=1, after every other MEOWCODE_ variable is dropped), so its Google
+// auth resolves no real secret-tool or agy either.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,7 +36,7 @@ const DROPPED = [
 export function baseEnv(configDir) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) if (!DROPPED.some((re) => re.test(key))) env[key] = value;
-  return { ...env, CLAUDE_CONFIG_DIR: configDir, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", MEOWCODE_CAT: "off", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  return { ...env, CLAUDE_CONFIG_DIR: configDir, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", MEOWCODE_CAT: "off", MEOWCODE_TEST: "1", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
 }
 
 // The HOME a run gets: the caller's `root`, else the parent of a temp config dir (freshHome lays
