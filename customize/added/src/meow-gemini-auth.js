@@ -210,7 +210,8 @@ export function removeLink() {
 // expiry, then runs one `agy models` for every waiting caller and reads the keyring again. When agy
 // did not move the expiry, the old login is used until it expires, without running agy again for
 // it; at or past that expiry one more refresh runs, and an expiry still not moved is refresh_stuck.
-// forget() drops what is held (for /gemini login and logout), so a token never outlives its link.
+// forget() drops what is held (for /gemini login and logout), so a token never outlives its link;
+// an `agy models` in flight runs on and is shared.
 export function createGeminiAuth(deps = defaultGeminiDeps()) {
   const say = (line) => { try { deps.log?.(line); } catch {} };
   let memo = null;       // { accessToken, expiresAt, email }
@@ -282,7 +283,9 @@ export function createGeminiAuth(deps = defaultGeminiDeps()) {
     forget() {
       generation += 1;
       memo = null; held = null;
-      loginFlight = null; refreshFlight = null; agyFlight = null;
+      // An `agy models` already running is kept: it refreshes agy's own login, whichever account
+      // that is, and a login right after forget() joins it rather than starting a second one.
+      loginFlight = null; refreshFlight = null;
     },
   };
 }

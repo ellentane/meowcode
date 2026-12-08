@@ -224,6 +224,16 @@ test("forget() drops the memoized login, and a refresh in flight does not bring 
   expect(await pending).toBe("gg-2");                                           // the caller that asked still gets its answer
   expect(await b.token()).toBe("gg-3");                                         // but it is not memoized for later ones
 });
+test("forget() leaves an agy models in flight alone: a login right after it joins that run", async () => {
+  writeLink(LINK);
+  // the fake answers agy after its delay, so the second keyring read is answered before agy's result
+  const d = deps([ok(item("gg-1", 240e3)), ok(item("gg-1", 240e3)), ok(""), ok(item("gg-2", 3600e3)), ok(item("gg-2", 3600e3))], { slowAgyMs: 50 });
+  const a = createGeminiAuth(d);
+  const first = a.token(); await Bun.sleep(10); a.forget();
+  const second = a.token();
+  expect(await Promise.all([first, second])).toEqual(["gg-2", "gg-2"]);
+  expect(d.calls.filter(c => c[0] === "agy").length).toBe(1);
+});
 test("the default instance is built on first use, forgets, and is dropped by _resetGeminiAuth", async () => {
   expect(typeof geminiAuth.token).toBe("function");
   for (const m of ["token", "refresh", "wire", "login", "signedIn", "forget"]) expect(typeof geminiAuth[m]).toBe("function");
