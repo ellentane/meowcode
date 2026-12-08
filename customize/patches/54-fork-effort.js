@@ -21,8 +21,14 @@
 //     cache write.
 //   - a registry id (meow-models.js foreignProviderOf) never takes the marker, whatever the betas
 //     and upstream's capability answer: its translator reads only the top-level effort, so its own
-//     turn effort, a fork's included, always goes top-level (spec §3, the patch 54 row). Only patch
-//     74 reads the registry's effortPerRequest;
+//     turn effort, a fork's included, always goes top-level (spec §3, the patch 54 row). Patch 74
+//     reads the registry's effortPerRequest for the router;
+//   - launch: a fork on a registry id whose effort is part of the cached prefix (effortPerRequest
+//     false, meow-subagent-guide.js forkKeepsEffort: OpenAI) runs at its parent's effort, whatever
+//     the input or the user's effort cap (subagentMaxEffort) would give, since its own effort would
+//     re-send the parent's whole history uncached (final review I2). Its launch line notes it
+//     (FORK_KEEPS_EFFORT) in place of the clamp's notes; a registry id that takes effort per
+//     request keeps the fork's own effort;
 //   - when the server rejects the per-message statements, the request strips every marker and
 //     retries. Nothing is added there: the retry's top-level effort was taken from the last
 //     marker before the markers went (upstream's own copy, below), so it already carries the
@@ -46,7 +52,10 @@ const MODEL_RE = /let meowModelClamp = clampSubagentChoice\(\{ model: (\w+) \}/;
 const REMOTE_RE = /^ *let \{\n *effectiveIsolation,\n *(\w+),\n *shouldRunAsync\n *\} = resolveLaunchMode\(/m;
 const CONTEXT_RE = /^ *let \w+ = getEffectiveToolPermissionContext\((\w+)\);\n/m;
 const ID_RE = /^( *)let (\w+) = generateAnonId\(\);\n( *)let \w+ = (\w+)\.agentId;\n/m;
-const TOOL_NAMES = ["stepEffortLevel", "getModelEffortLevel", "resolveSessionEffort", "setOwnTurnEffort"];
+const TOOL_NAMES = ["stepEffortLevel", "getModelEffortLevel", "resolveSessionEffort", "setOwnTurnEffort", "forkKeepsEffort", "FORK_KEEPS_EFFORT"];
+// a fork on a registry id that keys its effort with the history keeps its parent's (meow-subagent-guide.js)
+const keepsLine = (fork, resolved) => `if (${fork} && meowParentEffort !== undefined && meowEffort !== meowParentEffort && forkKeepsEffort(${resolved})) { meowEffort = meowParentEffort; meowEffortClamp = { ...meowEffortClamp, effort: meowParentEffort, notes: [FORK_KEEPS_EFFORT] }; } ${MARK}`;
+const KEEPS_RE = /^ *if \((\w+) && meowParentEffort !== undefined && meowEffort !== meowParentEffort && forkKeepsEffort\((\w+)\)\) \{ meowEffort = meowParentEffort; meowEffortClamp = \{ \.\.\.meowEffortClamp, effort: meowParentEffort, notes: \[FORK_KEEPS_EFFORT\] \}; \} \/\/ meowcode: a fork's own effort\n *let meowOwnEffort = \1 && /m;
 
 // engine: all matched inside the request builder (the function holding the per-turn effort)
 // (the betas list is the one the per-turn timestamp is gated on, a line or two below; upstream may
@@ -97,6 +106,7 @@ function perTurnTakes(tree) {
 const toolFile = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
 const toolImport = (file) => `import { setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
+const guideImports = (file) => ["forkKeepsEffort", "FORK_KEEPS_EFFORT"].map((name) => `import { ${name} } from "${specifier(file, "meow-subagent-guide.js")}";`);
 const engineImport = (file) => `import { ownTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`;
 const registryImport = (file) => `import { foreignProviderOf } from "${specifier(file, "meow-models.js")}";`;
 // the request's test that it can carry the per-message marker: never for a registry id
@@ -133,12 +143,14 @@ ${i}    meowEffortIn = getModelEffortLevel(${resolved}, resolveSessionEffort(${t
 ${i}  }
 ${i}}
 ${m}`)
-      .replace(WRITE_RE, (m, i) => `${m.replace("if (meowEffort !== meowEffortIn) {", `if (meowEffort !== meowEffortIn && !${fork}) {`)}${i}let meowOwnEffort = ${fork} && meowEffort !== undefined && meowEffort !== meowParentEffort ? meowEffort : undefined; ${MARK}
+      .replace(WRITE_RE, (m, i) => `${m.replace("if (meowEffort !== meowEffortIn) {", `if (meowEffort !== meowEffortIn && !${fork}) {`)}${i}${keepsLine(fork, resolved)}
+${i}let meowOwnEffort = ${fork} && meowEffort !== undefined && meowEffort !== meowParentEffort ? meowEffort : undefined; ${MARK}
 `)
       .replace(ID_RE, (m, i, agentId) => `${m}${i}setOwnTurnEffort(${agentId}, meowOwnEffort); ${MARK}\n`);
     tree.write(file, text.slice(0, a) + body + text.slice(b));
   }
   ensureImport(tree, file, toolImport(file));
+  for (const statement of guideImports(file)) ensureImport(tree, file, statement);
 }
 
 function patchEngine(tree) {
@@ -339,9 +351,14 @@ export default {
   async assert(tree) {
     const file = toolFile(tree);
     const text = tree.read(file);
-    for (const s of [toolImport(file), "let meowParentEffort = meowEffortIn;", "setOwnTurnEffort("]) {
+    for (const s of [toolImport(file), ...guideImports(file), "let meowParentEffort = meowEffortIn;", "setOwnTurnEffort("]) {
       if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     }
+    // a fork that keys its effort with the history keeps its parent's: right before its own effort is
+    // taken, for the fork flag that takes it and the model patch 52's clamp resolved
+    const keeps = KEEPS_RE.exec(text);
+    const resolved = MODEL_RE.exec(text)?.[1];
+    if (!keeps || keeps[2] !== resolved || (text.match(/forkKeepsEffort\(/g) ?? []).length !== 1) throw new AnchorMissing(`${file}: a fork on a registry id that keys its effort with the history does not keep its parent's (\`${keepsLine("<fork>", resolved ?? "<model>")}\` right before its own effort)`);
     if (!/if \(meowEffort !== meowEffortIn && !\w+\) \{/.test(text)) throw new AnchorMissing(`${file}: a fork's effort is still written onto its agent definition`);
     if (text.indexOf("let meowOwnEffort =") < 0 || text.indexOf("let meowOwnEffort =") > text.indexOf("setOwnTurnEffort(")) throw new AnchorMissing(`${file}: the fork's own effort is recorded before it is known`);
     for (const name of TOOL_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the fork effort uses it`);

@@ -724,19 +724,59 @@ describe.skipIf(!BIN)("part 2: the effort router with registry ids", () => {
     ]);
   }, 60000);
 
-  test.skipIf(!BIN)("a GPT fork's own effort goes top-level", async () => {
-    oa.script(tagged("parent", call("call_fk", "Agent", { subagent_type: "general-purpose", inherit_context: true, effort: "high", description: "fork", prompt: brief("EFFORT"), run_in_background: false })), { match: "delegate" });
+  // Final review I2: GPT's reasoning effort is part of the cached prefix (effortPerRequest false), so
+  // a fork at another effort than its parent's re-sends the parent's whole history uncached. A GPT
+  // fork keeps its parent's effort, whatever it asked for or the owner's cap would give, and its
+  // launch line says so; the fake provider, whose effort goes per request, keeps the fork's own (m5).
+  const KEEPS = "a fork keeps its parent's effort to reuse the cache";
+  // the output the parent was sent for its call (a fork's own first request has its own copy of the call)
+  const callOutput = (callId) => tagOf(oa, "parent").flatMap((q) => q.body.input ?? []).findLast((i) => i.type === "function_call_output" && i.call_id === callId)?.output ?? null;
+  async function gptFork({ args, input = {}, config = null }) {
+    if (config) setGlobalConfig(home, config);
+    oa.script(tagged("parent", call("call_fk", "Agent", { subagent_type: "general-purpose", inherit_context: true, description: "fork", prompt: brief("EFFORT"), run_in_background: false, ...input })), { match: "delegate" });
     oa.script(tagged("fork", text("EFFORT_OK")), { match: "say EFFORT" });
     oa.script(tagged("parent", text("parent done")));
-    const r = await runMeowcode({ args: ["-p", "delegate", "--model", "gpt-6.2-sol", "--effort", "low"], env: ENV, ...home });
+    const r = await runMeowcode({ args: ["-p", "delegate", "--model", "gpt-6.2-sol", ...args], env: ENV, ...home });
     expect(r.result?.result, r.stderr).toBe("parent done");
     const [agent] = upstreamIds(home).agents;
     expect(sidecar(home, agent)).toMatchObject({ isFork: true });
-    expect(tagOf(oa, "parent").map((q) => q.body.reasoning?.effort)).toEqual(["low", "low"]);
-    const [fork] = tagOf(oa, "fork");
-    expect(fork.body.reasoning?.effort, summary(oa)).toBe("high");
-    expect(JSON.stringify(fork.body.input)).not.toContain(EFFORT_LINE);
-    expect(fork.headers["session-id"]).toBe(providerKey(home, r.result.session_id));
+    const parent = tagOf(oa, "parent"), fork = tagOf(oa, "fork");
+    expect([parent.length, fork.length], summary(oa)).toEqual([2, 1]);
+    expect(fork[0].headers["session-id"]).toBe(providerKey(home, r.result.session_id));
+    expect(JSON.stringify(fork[0].body.input)).not.toContain(EFFORT_LINE);
+    return { parent, fork, launched: callOutput("call_fk") };
+  }
+
+  test.skipIf(!BIN)("I2: a GPT fork asked for another effort keeps its parent's, and its launch line says so", async () => {
+    const { parent, fork, launched } = await gptFork({ args: ["--effort", "low"], input: { effort: "high" } });
+    expect(parent.map((q) => q.body.reasoning?.effort)).toEqual(["low", "low"]);
+    expect(fork[0].body.reasoning?.effort, summary(oa)).toBe("low");
+    expect(appendOnlyBreaks([parent[0], fork[0]], openaiView), whyBreak(parent[0], fork[0])).toEqual([]);
+    expect(launched).toContain(`effort: low (${KEEPS}) · context: fork`);
+  }, 60000);
+
+  test.skipIf(!BIN)("I2: a GPT fork under a subagentMaxEffort cap below the session's effort keeps its parent's", async () => {
+    const { parent, fork, launched } = await gptFork({ args: ["--effort", "high"], config: { subagentMaxEffort: "low" } });
+    expect(parent.map((q) => q.body.reasoning?.effort)).toEqual(["high", "high"]);
+    expect(fork[0].body.reasoning?.effort, summary(oa)).toBe("high");
+    expect(appendOnlyBreaks([parent[0], fork[0]], openaiView), whyBreak(parent[0], fork[0])).toEqual([]);
+    expect(launched).toContain(`effort: high (${KEEPS}) · context: fork`);
+  }, 60000);
+
+  test.skipIf(!BIN)("I2: a GPT fork at its parent's effort says nothing more; a fresh GPT agent keeps the cap", async () => {
+    const { fork, launched } = await gptFork({ args: ["--effort", "high"] });
+    expect(fork[0].body.reasoning?.effort).toBe("high");
+    expect(launched).toContain("effort: high · context: fork");
+    expect(launched).not.toContain(KEEPS);
+    oa.reset();
+    setGlobalConfig(home, { subagentMaxEffort: "low" });
+    oa.script(tagged("parent", call("call_fr", "Agent", { subagent_type: "general-purpose", model: "gpt", description: "fresh", prompt: brief("FRESH"), run_in_background: false })), { match: "delegate" });
+    oa.script(tagged("fresh", text("FRESH_OK")), { match: "say FRESH" });
+    oa.script(tagged("parent", text("parent done")));
+    const r = await runMeowcode({ args: ["-p", "delegate", "--model", "gpt-6.2-sol", "--effort", "high"], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(tagOf(oa, "fresh").map((q) => q.body.reasoning?.effort)).toEqual(["low"]);
+    expect(callOutput("call_fr")).toContain("effort: low (effort capped from high) · context: fresh");
   }, 60000);
 
   // m5. Through the binary the per-message beta never reaches a registry request: registry ids

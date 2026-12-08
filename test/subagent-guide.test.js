@@ -13,7 +13,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, runRefusal, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, runRefusal, forkKeepsEffort, FORK_KEEPS_EFFORT, FORK_EFFORT_GUIDE, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -311,8 +311,8 @@ suite("the offered gpt alias", () => {
     expect(agentGuideText()).toContain(`\n- **gpt: ${doc.name} (ChatGPT plan).** `);
     expect(agentGuideText().split("\n- **gpt:")[0]).toContain("\n- **fable:");     // after the Claude entries
     expect(GUIDE_TEXT).not.toContain("**gpt:"); expect(MODEL_PARAM_TEXT).not.toContain("gpt:");
-    // the Claude part is the Claude-only text, unchanged
-    expect(agentGuideText().replace(/\n- \*\*gpt:[^\n]*/, "")).toBe(GUIDE_TEXT);
+    // the Claude part is the Claude-only text, unchanged but for the GPT fork's effort (final review I2)
+    expect(agentGuideText().replace(/\n- \*\*gpt:[^\n]*/, "").replace(` ${FORK_EFFORT_GUIDE}`, "")).toBe(GUIDE_TEXT);
     expect(agentModelParamText().replace(/ gpt: [^]*?\.(?= Omit to use)/, "")).toBe(MODEL_PARAM_TEXT);
     expect(offeredForeign().map(({ alias, provider, id }) => ({ alias, provider, id }))).toEqual([{ alias: "gpt", provider: "openai", id: "gpt-6.2-sol" }]);
   });
@@ -502,6 +502,26 @@ suite("the launch clamp on a registry id", () => {
     expect(() => clampSubagentChoice({ model: "gpt" })).toThrow(new SubagentRefusal(NO_LIST));
     expect(() => clampSubagentChoice({ model: "gpt" }, {}, { inherited: true })).toThrow(NO_LIST);
   });
+  // Final review I2: which forks keep their parent's effort, and how the launch line and the guide say it
+  test("forkKeepsEffort: a registry model that keys its effort with the history (I2)", () => {
+    expect(forkKeepsEffort("gpt-6.2-sol")).toBe(true);
+    expect(forkKeepsEffort("gpt")).toBe(true);
+    expect(forkKeepsEffort("GPT-6-Luna")).toBe(true);
+    for (const model of ["claude-opus-5-5", "opus", "haiku", "fake-sol", "my-proxy-model", undefined, "inherit"]) expect(forkKeepsEffort(model), String(model)).toBe(false);
+    expect(FORK_KEEPS_EFFORT).toBe("a fork keeps its parent's effort to reuse the cache");
+    expect(launchLine({ model: "gpt-6.2-sol", effort: "high", context: "fork", notes: [FORK_KEEPS_EFFORT] })).toBe(`model: gpt-6.2-sol · effort: high (${FORK_KEEPS_EFFORT}) · context: fork`);
+  });
+  test("the guide says a GPT fork keeps your effort only where GPT is offered (I2)", () => {
+    expect(FORK_EFFORT_GUIDE).toBe("On GPT a fork also keeps your effort, since another effort would re-send the whole conversation uncached.");
+    expect(GUIDE_TEXT).not.toContain(FORK_EFFORT_GUIDE);
+    expect(GUIDE_TEXT).toContain("a true fork: same messages and tools, cache reused, cheap. Any other type or model gets a");
+    _resetForeign();
+    expect(agentModelEnum()).toEqual(["gpt"]);
+    expect(agentGuideText()).toContain(`a true fork: same messages and tools, cache reused, cheap. ${FORK_EFFORT_GUIDE} Any other type or model gets a`);
+    settingsStand({ subagentProviders: [] }); _resetForeign();
+    expect(agentGuideText()).toBe(GUIDE_TEXT);
+  });
+
   // Final review C1, I1: the check every run gets where it starts (patch 85) and on a resume (patch 84)
   test("runRefusal: a switch upstream reports across providers is refused, in either direction (C1)", () => {
     expect(runRefusal("gpt-6.2-sol", { switches: [["opus", "gpt-6.2-sol"]] })).toBe("opus is not one of the allowed models, and a subagent does not switch to GPT-6.2-Sol in its place; name an allowed model.");
@@ -877,6 +897,37 @@ suite("the launch clamp's call sites", () => {
     expect(run("xhigh", "high", "claude-haiku-5-5")).toEqual({ model: "claude-haiku-5-5", effort: "high", notes: [] });
     expect(run("max", "high", "claude-opus-5-5")).toEqual({ model: "claude-opus-5-5", effort: "high", notes: [] });
   });
+  // Final review I2: a fork on a registry id that keys its effort with the history runs at its
+  // parent's effort, whatever its input or the cap gave, and its launch line says so (patch 54)
+  test("a GPT fork keeps its parent's effort, the line built from that (I2)", () => {
+    const tool = at(AGENT_TOOL_FILE);
+    const keep = /^( *)if \((\w+) && meowParentEffort !== undefined && meowEffort !== meowParentEffort && forkKeepsEffort\((\w+)\)\) \{ meowEffort = meowParentEffort; meowEffortClamp = \{ \.\.\.meowEffortClamp, effort: meowParentEffort, notes: \[FORK_KEEPS_EFFORT\] \}; \} \/\/ meowcode: a fork's own effort$/m.exec(tool);
+    expect(keep).not.toBeNull();
+    const [line, , fork, model] = keep;
+    // after the effort is clamped and before the fork's own effort is taken and the launch line is built
+    const rest = tool.slice(keep.index + line.length + 1);
+    expect(tool.lastIndexOf("let meowEffort = meowEffortClamp.effort;", keep.index)).toBeGreaterThan(tool.indexOf("let meowEffortClamp = "));
+    expect(rest.split("\n")[0]).toBe(`${keep[1]}let meowOwnEffort = ${fork} && meowEffort !== undefined && meowEffort !== meowParentEffort ? meowEffort : undefined; // meowcode: a fork's own effort`);
+    expect(rest.indexOf("let meowLaunchLine = launchLine({")).toBeGreaterThan(0);
+    expect(rest.slice(rest.indexOf("let meowLaunchLine = launchLine({")).split("\n")[0]).toContain("effort: meowEffort ?? \"inherited\"");
+    expect(rest.slice(rest.indexOf("let meowLaunchLine = launchLine({")).split("\n")[0]).toContain("...meowEffortClamp.notes");
+    expect(tool).toMatch(new RegExp(`let meowModelClamp = clampSubagentChoice\\(\\{ model: ${model} \\}`));
+    for (const name of ["forkKeepsEffort", "FORK_KEEPS_EFFORT"]) expect(tool).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
+    // run as built
+    const run = (isFork, parent, clamp, resolved) => new Function(fork, "meowParentEffort", "meowEffort", "meowEffortClamp", model, "forkKeepsEffort", "FORK_KEEPS_EFFORT", `${line}\nreturn [meowEffort, meowEffortClamp];`)(
+      isFork, parent, clamp.effort, clamp, resolved, forkKeepsEffort, FORK_KEEPS_EFFORT);
+    const capped = { model: "gpt-6.2-sol", effort: "low", notes: ["effort capped from high"] };
+    expect(run(true, "high", capped, "gpt-6.2-sol")).toEqual(["high", { model: "gpt-6.2-sol", effort: "high", notes: [FORK_KEEPS_EFFORT] }]);
+    expect(run(true, "low", { effort: "high", notes: [] }, "gpt")).toEqual(["low", { effort: "low", notes: [FORK_KEEPS_EFFORT] }]);
+    // the same effort as the parent's: nothing to say
+    expect(run(true, "high", { effort: "high", notes: [] }, "gpt-6.2-sol")).toEqual(["high", { effort: "high", notes: [] }]);
+    // not a fork, a model of ours, the fake that takes effort per request, a remote launch (no parent effort): as clamped
+    expect(run(false, "high", capped, "gpt-6.2-sol")).toEqual(["low", capped]);
+    expect(run(true, "high", { effort: "low", notes: ["effort capped from high"] }, "claude-opus-5-5")).toEqual(["low", { effort: "low", notes: ["effort capped from high"] }]);
+    expect(run(true, "low", { effort: "high", notes: [] }, "fake-sol")).toEqual(["high", { effort: "high", notes: [] }]);
+    expect(run(true, undefined, capped, "gpt-6.2-sol")).toEqual(["low", capped]);
+  });
+
   test("every model clamp of a launch passes the allowlist answer and whether it inherits (B3)", () => {
     const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);
     const all = [...tool.split("\n"), ...flow.split("\n")].filter((l) => /clampSubagentChoice\(\{ model: \w+ \}/.test(l));

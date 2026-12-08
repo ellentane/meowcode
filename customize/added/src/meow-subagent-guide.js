@@ -127,6 +127,19 @@ export function runRefusal(model, { switches = [], allowed } = {}) {
   return entry === null ? null : refusalOf(entry, { inherited: true, allowed });
 }
 
+// A fork continues its parent's prompt prefix. On a registry model whose effort is part of that
+// prefix (effortPerRequest false: OpenAI keys the reasoning effort with the history, and a registry
+// id never takes the per-message marker), a fork at another effort than its parent's would re-send
+// the parent's whole history uncached. Such a fork runs at its parent's effort, whatever it asked
+// for or the user's effort cap would give (final review I2; patch 54), and its launch line carries
+// FORK_KEEPS_EFFORT. A model of ours, or a registry model that takes effort per request, keeps the
+// fork's own effort.
+export const FORK_KEEPS_EFFORT = "a fork keeps its parent's effort to reuse the cache";
+export function forkKeepsEffort(model) {
+  const entry = registryEntryOf(model);
+  return entry !== null && entry.effortPerRequest === false;
+}
+
 // A level (one of EFFORTS) the model doesn't take becomes the highest of its levels below it, else
 // its lowest; null when it takes it. Only the model's levels among EFFORTS are chosen from (a
 // subagent never runs at max, and upstream's effort handling knows no other words), and with none
@@ -559,6 +572,12 @@ the agent starts.`;
 
 export const GUIDE_TEXT = [unwrap(GUIDE_HEAD), modelsSection(), unwrap(GUIDE_TAIL)].join("\n\n");
 
+// With a GPT model offered, the context paragraph also says that a fork on GPT runs at your effort
+// (forkKeepsEffort): another effort would re-send the conversation uncached, so the fork stays cheap.
+const FORK_CHEAP = "a true fork: same messages and tools, cache reused, cheap.";
+export const FORK_EFFORT_GUIDE = "On GPT a fork also keeps your effort, since another effort would re-send the whole conversation uncached.";
+const guideHeadWithForeign = () => unwrap(GUIDE_HEAD).replace(FORK_CHEAP, `${FORK_CHEAP} ${FORK_EFFORT_GUIDE}`);
+
 // ---- what this session offers besides our own models ------------------------------------------------
 
 // The reader of the user's subagent settings (readSubagentSettings), installed by
@@ -624,7 +643,7 @@ export const agentModelParamText = () => {
 };
 export const agentGuideText = () => {
   const foreign = offeredForeign().map((o) => o.doc);
-  return foreign.length ? [unwrap(GUIDE_HEAD), modelsSection(MODEL_DOCS, MEASURED, foreign), unwrap(GUIDE_TAIL)].join("\n\n") : GUIDE_TEXT;
+  return foreign.length ? [guideHeadWithForeign(), modelsSection(MODEL_DOCS, MEASURED, foreign), unwrap(GUIDE_TAIL)].join("\n\n") : GUIDE_TEXT;
 };
 
 // The guide's model and effort sections on their own, for the Workflow script reference (patch
@@ -635,7 +654,7 @@ export const MODEL_EFFORT_GUIDE_TEXT = GUIDE_TEXT.slice(GUIDE_TEXT.indexOf("**Mo
 const kTokens = (n) => `${Math.max(1, Math.round(n / 1000))}k tokens`;
 // the clamp's notes, by what they are about
 const isModelNote = (n) => n.startsWith("capped from ") || n === "unknown model, not capped";
-const isEffortNote = (n) => n === "max is not available" || n.startsWith("effort ");
+const isEffortNote = (n) => n === "max is not available" || n.startsWith("effort ") || n === FORK_KEEPS_EFFORT;
 
 // The line the Agent tool's result carries, for example
 // `model: sonnet (capped from opus) · effort: medium · context: briefing (38k tokens)`.
