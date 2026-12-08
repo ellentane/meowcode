@@ -17,13 +17,13 @@ const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : 
 const FIRST = ["meow-openai-auth.js", "meow-gemini-auth.js", "meow-gemini-models.js", "meow-models.js"];
 
 // Every module a source names: `import ... from "x"`, a bare `import "x"`, `export ... from "x"`,
-// over any number of lines.
+// over any number of lines, with or without a space before the quote (`import"x"`, `from"x"`).
 const moduleSpecifiers = (text) =>
-  [...text.matchAll(/^\s*(?:import\s+(?:[^"';]*?\s+from\s+)?|export\s+[^"';]*?\s+from\s+)(["'])([^"']+)\1/gm)].map((m) => m[2]);
+  [...text.matchAll(/^\s*(?:import\s*(?:[^"';]*?\s+from\s*)?|export\s+[^"';]*?\s+from\s*)(["'])([^"']+)\1/gm)].map((m) => m[2]);
 
 test("the specifier scan sees every static form", () => {
-  expect(moduleSpecifiers('import a from "./a.js";\nimport "./b.js";\nimport {\n  c,\n  d,\n} from \'./c.js\';\nexport { e } from "./e.js";\nexport * from "./f.js";\nconst x = "import y";'))
-    .toEqual(["./a.js", "./b.js", "./c.js", "./e.js", "./f.js"]);
+  expect(moduleSpecifiers('import a from "./a.js";\nimport "./b.js";\nimport {\n  c,\n  d,\n} from \'./c.js\';\nexport { e } from "./e.js";\nexport * from "./f.js";\nconst x = "import y";\nimport"./g.js";\nimport h from"./h.js";\nexport { i } from"./i.js";'))
+    .toEqual(["./a.js", "./b.js", "./c.js", "./e.js", "./f.js", "./g.js", "./h.js", "./i.js"]);
 });
 test("the leaf module imports only node built-ins, and meow-openai-auth.js hands out the same class", () => {
   const text = fs.readFileSync(path.join(ADDED, "meow-provider-errors.js"), "utf8");
