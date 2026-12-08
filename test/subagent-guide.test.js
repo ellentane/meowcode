@@ -13,7 +13,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, runRefusal, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -502,6 +502,55 @@ suite("the launch clamp on a registry id", () => {
     expect(() => clampSubagentChoice({ model: "gpt" })).toThrow(new SubagentRefusal(NO_LIST));
     expect(() => clampSubagentChoice({ model: "gpt" }, {}, { inherited: true })).toThrow(NO_LIST);
   });
+  // Final review C1, I1: the check every run gets where it starts (patch 85) and on a resume (patch 84)
+  test("runRefusal: a switch upstream reports across providers is refused, in either direction (C1)", () => {
+    expect(runRefusal("gpt-6.2-sol", { switches: [["opus", "gpt-6.2-sol"]] })).toBe("opus is not one of the allowed models, and a subagent does not switch to GPT-6.2-Sol in its place; name an allowed model.");
+    expect(runRefusal("gpt-6.2-sol", { switches: [["my-proxy-model", "gpt-6.2-sol"]] })).toBe("my-proxy-model is not one of the allowed models, and a subagent does not switch to GPT-6.2-Sol in its place; name an allowed model.");
+    // the reverse: a registry model asked for, one of ours given (named by its id)
+    expect(runRefusal("claude-opus-5-5", { switches: [["gpt-6.2-sol", "claude-opus-5-5"]] })).toBe("gpt-6.2-sol is not one of the allowed models, and a subagent does not switch to claude-opus-5-5 in its place; name an allowed model.");
+    // named first, before any GPT check (the user asked for no GPT model)
+    settingsStand({ subagentProviders: [] });
+    expect(runRefusal("gpt-6.2-sol", { switches: [["opus", "gpt-6.2-sol"]], allowed: false })).toContain("opus is not one of the allowed models");
+    settingsStand({});
+    // a switch within one provider is upstream's (a family step-down, a fallback to the parent of ours)
+    expect(runRefusal("claude-sonnet-5-5", { switches: [["opus", "claude-sonnet-5-5"]] })).toBeNull();
+    expect(runRefusal("gpt-6-luna", { switches: [["gpt-6.2-sol", "gpt-6-luna"]] })).toBeNull();
+    // junk pairs are no switch
+    expect(runRefusal("claude-opus-5-5", { switches: [null, ["opus"], [7, "gpt-6.2-sol"], "x"] })).toBeNull();
+    expect(runRefusal("claude-opus-5-5", { switches: "x" })).toBeNull();
+  });
+  test("runRefusal: a registry model gets the provider, allowlist, sign-in and list checks, whoever chose it (I1)", () => {
+    expect(runRefusal("gpt-6.2-sol")).toBeNull();
+    expect(runRefusal("gpt-6.2-sol", { allowed: true })).toBeNull();
+    expect(runRefusal("gpt")).toBeNull();
+    settingsStand({ subagentProviders: [] });
+    expect(runRefusal("gpt-6.2-sol")).toBe(NO_PROVIDER);
+    expect(runRefusal("GPT")).toBe(NO_PROVIDER);
+    settingsStand({});
+    expect(runRefusal("gpt-6.2-sol", { allowed: false })).toBe("GPT-6.2-Sol is not allowed by this session's model settings (availableModels or a managed policy); name another model.");
+    seedOpenAI(configDir, { rows: [ROWS[1]] }); _resetRegistry();
+    expect(runRefusal("gpt-6.2-sol")).toBe("gpt-6.2-sol is not on your ChatGPT plan's model list; /openai models shows the models you can use.");
+    // signed out now (OpenAI kept as a subagent provider, which the default would drop with the sign-in)
+    seedOpenAI(configDir, { signedIn: false }); _resetRegistry(); settingsStand({ subagentProviders: ["openai"] });
+    expect(runRefusal("gpt-6.2-sol")).toContain("GPT models need `/openai login`");
+  });
+  test("runRefusal: no facts check (ruling 12), and a model of ours is upstream's", () => {
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" }] }); _resetRegistry();
+    expect(runRefusal("gpt-7-new")).toBeNull();
+    settingsStand({ subagentProviders: [] });
+    for (const model of ["claude-opus-5-5", "opus", "haiku", "my-proxy-model", "inherit", undefined]) expect(runRefusal(model, { allowed: false }), String(model)).toBeNull();
+    expect(runRefusal("fake-sol")).toBeNull();
+  });
+  test("runRefusal gives the launch clamp's texts", () => {
+    settingsStand({ subagentProviders: [] });
+    let clamp;
+    try { clampSubagentChoice({ model: "gpt-6.2-sol" }); } catch (e) { clamp = e.message; }
+    expect(runRefusal("gpt-6.2-sol")).toBe(clamp);
+    settingsStand({});
+    try { clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { requested: "opus" }); } catch (e) { clamp = e.message; }
+    expect(runRefusal("gpt-6.2-sol", { switches: [["opus", "gpt-6.2-sol"]] })).toBe(clamp);
+  });
+
   test("the checks go provider, allowlist, sign-in, list, facts", () => {
     seedOpenAI(configDir, { signedIn: false, rows: [ROWS[1]] }); _resetRegistry(); settingsStand({ subagentProviders: ["openai"] });
     expect(() => clampSubagentChoice({ model: "gpt-6.2-sol" }, {}, { allowed: false })).toThrow("is not allowed by this session's model settings");
@@ -760,14 +809,20 @@ suite("a resumed agent's model", () => {
     expect(carriedRecords({ agentType: "x", meowCacheKey: 7, meowModel: "gpt-6.2-sol", meowLaunch: null })).toEqual({});
     for (const meta2 of [undefined, null, "x"]) expect(carriedRecords(meta2)).toEqual({});
   });
-  test("held warnings wait until they are given, in order; no handler stays none", () => {
+  test("held warnings wait until they are given, in order, each with its arguments; no handler gives nothing", () => {
     const held = [], seen = [];
     const handler = heldCalls(held, (...a) => seen.push(a));
     handler("opus", "claude-sonnet-5-5"); handler("x", "y");
     expect(seen).toEqual([]); expect(held).toHaveLength(2);
+    expect(held.map((call) => call.args)).toEqual([["opus", "claude-sonnet-5-5"], ["x", "y"]]);
     for (const call of held) call();
     expect(seen).toEqual([["opus", "claude-sonnet-5-5"], ["x", "y"]]);
-    expect(heldCalls([], undefined)).toBeUndefined();
+    // with no handler the switches are still kept for the resume's check (final review I1)
+    const none = [];
+    const recorder = heldCalls(none, undefined);
+    recorder("opus", "gpt-6.2-sol");
+    expect(none.map((call) => call.args)).toEqual([["opus", "gpt-6.2-sol"]]);
+    expect(none[0]()).toBeUndefined();
   });
 });
 

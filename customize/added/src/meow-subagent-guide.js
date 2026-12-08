@@ -84,6 +84,10 @@ function readSettingsNow() {
   }
 }
 
+// The no-switch refusal (B4): `requested` was asked for, and the resolution put `name`, a model of
+// another provider, in its place.
+const noSwitch = (requested, name) => `${requested.trim()} is not one of the allowed models, and a subagent does not switch to ${name} in its place; name an allowed model.`;
+
 // Why a launch on `entry` (the model's registry entry) must not run, or null. In order: a model of
 // ours was asked for and the resolution put a registry id in its place (upstream inherits the
 // parent's model when the asked one is not allowed: no silent switch of vendor); the provider is not
@@ -92,9 +96,7 @@ function readSettingsNow() {
 // mid-run); no committed docs facts, unless the subagent inherits the model (the session already
 // runs on it). The fake provider keeps no list (unlistedRefusal passes it) and has its facts.
 function refusalOf(entry, { requested, inherited, allowed }) {
-  if (!asksNoModel(requested) && registryEntryOf(requested) === null) {
-    return `${requested.trim()} is not one of the allowed models, and a subagent does not switch to ${entry.displayName} in its place; name an allowed model.`;
-  }
+  if (!asksNoModel(requested) && registryEntryOf(requested) === null) return noSwitch(requested, entry.displayName);
   const info = providerInfo(entry.provider);
   if (!effectiveSubagentProviders(readSettingsNow()).includes(entry.provider)) return `${info.name} models are not allowed for subagents; Subagent providers in /config allows them.`;
   if (allowed === false) return `${entry.displayName} is not allowed by this session's model settings (availableModels or a managed policy); name another model.`;
@@ -103,6 +105,26 @@ function refusalOf(entry, { requested, inherited, allowed }) {
   if (unlisted) return unlisted.message;
   if (!inherited && !entry.hasFacts) return `${entry.displayName} has no committed docs facts yet, so subagents can't use it.`;
   return null;
+}
+
+// Why a run must not start on `model`, the model upstream's resolution gave it, or null (patch 85:
+// every run starts in startAgentRun, a launch, a forked skill or command, an observer, a fork of
+// /fork, /subtask or /btw, a teammate's turn, a rebuilt agent; patch 84 runs it for a resume).
+// `switches` are the (asked, given) pairs the resolution reported as it put another model in place
+// of the one asked for (its restricted-model warning): one that crosses providers is refused, in
+// either direction (B4, ruling 74 (ii), for every run). A registry model then gets the launch
+// clamp's checks that hold whoever chose it: the provider is one subagents may use, `allowed`
+// (upstream's isModelAllowed answer) is not false, signed in now, listed. Not the facts check: a
+// run here can't tell an explicit choice from an inherited one (ruling 12), and the explicit
+// launches (patches 52 and 59) make it. The texts are the launch clamp's.
+export function runRefusal(model, { switches = [], allowed } = {}) {
+  for (const pair of Array.isArray(switches) ? switches : []) {
+    const [asked, given] = Array.isArray(pair) ? pair : [];
+    if (typeof asked !== "string" || typeof given !== "string" || runProvider(asked) === runProvider(given)) continue;
+    return noSwitch(asked, registryEntryOf(given)?.displayName ?? given);
+  }
+  const entry = registryEntryOf(model);
+  return entry === null ? null : refusalOf(entry, { inherited: true, allowed });
 }
 
 // A level (one of EFFORTS) the model doesn't take becomes the highest of its levels below it, else
@@ -347,9 +369,15 @@ export function carriedRecords(meta) {
 }
 
 // Calls of `handler` (upstream's warning that a restricted model fell back) held in `held` until
-// the resume has checked the provider, so a refused resume never shows one. Undefined stays so.
+// the resume has checked the model, so a refused resume never shows one. Each held call keeps its
+// arguments (`args`, the asked and the given model) for that check, even with no handler to give
+// them to (then giving it does nothing).
 export function heldCalls(held, handler) {
-  return typeof handler === "function" ? (...args) => { held.push(() => handler(...args)); } : handler;
+  return (...args) => {
+    const call = () => (typeof handler === "function" ? handler(...args) : undefined);
+    call.args = args;
+    held.push(call);
+  };
 }
 
 // The paragraphs go to the subagent's system prompt (a string, or the array of sections the

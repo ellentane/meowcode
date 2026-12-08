@@ -389,6 +389,48 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     expectRefusedClaudeSide(r, "toolu_01NF", NO_FACTS(NEW.displayName));
   }, 60000);
 
+  // ---- Final review C1 and I1: the check where every run starts (patch 85) ----
+
+  // A skill that runs forked on `model`; it answers SKILL_OK.
+  const forkedSkill = (h, name, model) => {
+    const dir = path.join(h.cwd, ".claude/skills", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: answers one word for a model test\ncontext: fork\nmodel: ${model}\n---\nAnswer with the word SKILL_OK and nothing else.\n`);
+  };
+
+  // C1: upstream inherits a GPT parent's model for a skill model the allowlist refuses; the run is
+  // refused before any request instead of moving to GPT.
+  test.skipIf(!BIN)("C1: a forked skill naming opus, not allowed, is refused on a GPT parent with no switch to GPT", async () => {
+    userSettings(home, { availableModels: [SOL.id, "sonnet"] });
+    forkedSkill(home, "probe", "opus");
+    oa.script({ events: oaStream(oaCall({ callId: "call_sk", name: "Skill", args: { skill: "probe" } }), oaCompleted()) }, { match: PARENT_PROMPT });
+    oa.script({ events: oaStream(oaText("SKILL_OK"), oaCompleted()) }, { match: "SKILL_OK" });
+    oa.script({ events: oaStream(oaText("parent done"), oaCompleted()) });
+    const r = await runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", SOL.id], env: ENV, ...home });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    const requests = oa.requests("responses");
+    expect(requests.map((q) => [q.body.model, isParent(q)])).toEqual([[SOL.id, true], [SOL.id, true]]);
+    expect(fake.requests("anthropic")).toEqual([]);
+    // the skill loader hands the run its model already resolved, so the text names the full id
+    expect(callOutputIn(requests, "call_sk")).toContain(NO_SWITCH("claude-opus-5-5", SOL.displayName));
+    expect(callOutputIn(requests, "call_sk")).not.toContain("SKILL_OK");
+  }, 60000);
+
+  // I1: "Subagent providers: none" holds for a forked skill too.
+  test.skipIf(!BIN)("I1: a forked skill on gpt is refused when subagentProviders is empty", async () => {
+    setGlobalConfig(home, { subagentProviders: [] });
+    forkedSkill(home, "probe", "gpt");
+    oa.script({ events: oaStream(oaText("SKILL_OK"), oaCompleted()) });
+    const r = await claudeParent({ id: "toolu_01SK", name: "Skill", input: { skill: "probe" } });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(oa.requests("responses")).toEqual([]);
+    const anthropic = fake.requests("anthropic");
+    expect(anthropic.map((q) => [q.body.model, isParent(q)])).toEqual(anthropic.map(() => ["claude-opus-5-5", true]));
+    const result = toolResultIn(anthropic, "toolu_01SK");
+    expect(result.text).toContain(PROVIDER_OFF);
+    expect(result.isError).toBe(true);
+  }, 60000);
+
   // ---- Ruling 88: the start-up order ----
 
   // The first request's Agent tool already agrees, in all three texts, with the settings and the
@@ -426,9 +468,10 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
 
   // Modelled on the two ledger cases in providers-openai-e2e.test.js: a gpt subagent ran on the
   // alias's target; a later list changes; the parent resumes that agent with SendMessage in a
-  // resumed session. `edit(meta)` may change the agent's sidecar between the runs; `input` adds to
-  // the Agent call's. Returns the resumed run's OpenAI requests and the parent's requests.
-  async function resumeGptAgentAfter(rows, { edit = null, input = {}, env = {} } = {}) {
+  // resumed session. `edit(meta)` may change the agent's sidecar between the runs, and `between()`
+  // anything else in the home; `input` adds to the Agent call's. Returns the resumed run's OpenAI
+  // requests and the parent's requests.
+  async function resumeGptAgentAfter(rows, { edit = null, between = null, input = {}, env = {} } = {}) {
     oa.script({ events: oaStream(oaText("FIRST_OK"), oaCompleted()) });
     const r1 = await claudeParent({ id: "toolu_01L", name: "Agent", input: { subagent_type: "general-purpose", model: "gpt", description: "ask", prompt: brief("FIRST_OK"), run_in_background: false, ...input } });
     expect(r1.result?.result, r1.stderr).toBe("parent done");
@@ -442,6 +485,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const before = meta;
     if (edit) fs.writeFileSync(metaFile, JSON.stringify(edit(meta)));
     writeModelCache(CLIENT, rows, { nowS: Math.floor(Date.now() / 1000), file: modelsFile(home) });
+    between?.();
     fake.reset();
     oa.reset();
     fake.script("anthropic", claudeReply({ tool: { id: "toolu_01L2", name: "SendMessage", input: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } } }), { model: "opus" });
@@ -487,6 +531,30 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const { sub, sent, agentId } = await resumeGptAgentAfter(ROWS, { env: { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: LUNA.id } });
     expect(sub).toEqual([]);
     expect(JSON.parse(sent.text)).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: it ran on ${SOL.id} and would now run on ${LUNA.id}; a resumed agent never switches model, so start a new agent instead` });
+  }, 90000);
+
+  // Final review I1 and minor 1: a resume gets the checks a launch gets (patch 84's guard, with
+  // patch 85's refusals): the provider, the allowlist and the sign-in, before any request.
+  const couldNotResume = (agentId, why) => ({ success: false, message: `Agent "${agentId}" could not be resumed: ${why}` });
+  test.skipIf(!BIN)("I1: a resumed GPT subagent is refused once subagentProviders is empty", async () => {
+    const { sub, sent, agentId } = await resumeGptAgentAfter(ROWS, { between: () => setGlobalConfig(home, { subagentProviders: [] }) });
+    expect(sub).toEqual([]);
+    expect(JSON.parse(sent.text)).toEqual(couldNotResume(agentId, PROVIDER_OFF));
+  }, 90000);
+
+  test.skipIf(!BIN)("minor 1: a resumed GPT subagent whose id availableModels now excludes is refused at the resume", async () => {
+    const { sub, sent, agentId } = await resumeGptAgentAfter(ROWS, { between: () => userSettings(home, { availableModels: ["opus"] }) });
+    expect(sub).toEqual([]);
+    expect(JSON.parse(sent.text)).toEqual(couldNotResume(agentId, NOT_ALLOWED(SOL.displayName)));
+  }, 90000);
+
+  // OpenAI kept as a subagent provider: the default list drops it with the sign-in
+  test.skipIf(!BIN)("I1: a resumed GPT subagent is refused when OpenAI is signed out now", async () => {
+    const { sub, sent, agentId } = await resumeGptAgentAfter(ROWS, { between: () => { seedOpenAI(home.configDir, { signedIn: false }); setGlobalConfig(home, { subagentProviders: ["openai"] }); } });
+    expect(sub).toEqual([]);
+    const { success, message } = JSON.parse(sent.text);
+    expect(success).toBe(false);
+    expect(message).toStartWith(`Agent "${agentId}" could not be resumed: GPT models need \`/openai login\``);
   }, 90000);
 
   // Fix round 1 (critical): the worktree cleanup rebuilds the sidecar from the launch's fields, where
