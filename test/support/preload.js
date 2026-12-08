@@ -20,6 +20,9 @@ import path from "node:path";
 import { removeWhenGone, underTemp } from "./temp-dir.js";
 
 process.env.MEOWCODE_TEST = "1";
+// the test mark honours these overrides, so a value inherited from the shell must never reach a test
+delete process.env.MEOWCODE_SECRET_TOOL;
+delete process.env.MEOWCODE_AGY;
 
 if (!process.env.CLAUDE_CONFIG_DIR || !underTemp(process.env.CLAUDE_CONFIG_DIR)) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-test-config-"));

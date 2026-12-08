@@ -109,7 +109,7 @@ function endGroup(pgid) {
 export const _runningGroups = () => running.size;
 
 // Runs `program` with stdin closed, as the leader of its own process group. agy's output is
-// discarded (spec section 10); secret-tool's is read. At `timeoutMs` the whole group is sent
+// discarded (spec section 10) unless the caller reads `agy --version`; secret-tool's is read. At `timeoutMs` the whole group is sent
 // SIGTERM, and SIGKILL after KILL_GRACE_MS whether or not it is still there, so a helper the
 // program started goes too; the call resolves at once, never waiting on the pipes, which such a
 // helper may hold open. A program that is not there resolves `missing`; one that cannot start for
@@ -170,7 +170,8 @@ export function defaultGeminiDeps() {
     log: (line) => authLog?.(line),
     which: (name) => Bun.which(programs[name]) ?? null,
     // agy's output is discarded unless the caller asks to read it (`agy --version`, for /gemini status)
-    run: (name, args, { timeoutMs, readOutput = false }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy" && !readOutput, endOnExit: name === "secret-tool" }),
+    // only `agy --version` may be read: agy's other output (a refresh's) is never kept
+    run: (name, args, { timeoutMs, readOutput = false }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy" && !(readOutput && args.length === 1 && args[0] === "--version"), endOnExit: name === "secret-tool" }),
   };
 }
 

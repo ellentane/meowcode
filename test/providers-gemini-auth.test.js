@@ -284,6 +284,9 @@ test("the default run: secret-tool's output and exit code, an absent program, an
       .toMatchObject({ code: 3, stdout: KEYRING_ARGS.join(" "), stderr: "oops\n", timedOut: false, missing: false });
     process.env.MEOWCODE_AGY = script("agy", "#!/bin/sh\necho noisy\nexit 0\n");
     expect(await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 5000 })).toMatchObject({ code: 0, stdout: "", stderr: "", timedOut: false });
+    // asking to read agy's output works for `--version` only: a refresh's output is never kept
+    expect(await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 5000, readOutput: true })).toMatchObject({ code: 0, stdout: "", stderr: "" });
+    expect((await defaultGeminiDeps().run("agy", ["--version"], { timeoutMs: 5000, readOutput: true })).stdout).toBe("noisy\n");
     expect(defaultGeminiDeps().which("agy")).toBe(process.env.MEOWCODE_AGY);
     process.env.MEOWCODE_AGY = path.join(os.tmpdir(), "meowcode-no-such-dir", "agy");
     expect(await defaultGeminiDeps().run("agy", ["models"], { timeoutMs: 5000 })).toMatchObject({ missing: true });
