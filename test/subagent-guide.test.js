@@ -13,7 +13,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -642,6 +642,72 @@ suite("the launch clamp on a registry id", () => {
       clampSubagentChoice({ model: "sonnet", effort: "high" }, {}, { refuse: false });
       expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
     } finally { read.mockRestore(); }
+  });
+});
+
+// A resumed agent stays on the registry id it ran on (ruling 104, D2): its sidecar records the id
+// (modelRecord, patch 84's record line) and the resume takes it (resumedModel, its resume and
+// teammate lines), never what the alias resolves to in the new process.
+suite("a resumed agent's model", () => {
+  beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
+  afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
+  const NOT_LISTED = (id) => `${id} is not on your ChatGPT plan's model list; /openai models shows the models you can use.`;
+  const NO_LIST = "OpenAI is unavailable right now: the ChatGPT model list hasn't been fetched yet; run /openai models";
+  // the sidecar as the runner writes it and the resume reads it: through JSON
+  const sidecar = (model, more = {}) => JSON.parse(JSON.stringify({ agentType: "general-purpose", model: "gpt", ...more, ...modelRecord(model) }));
+  // a new process whose model list is `rows` (the ledger keeps what earlier lists listed)
+  const newProcess = (rows) => { seedOpenAI(configDir, { rows }); _resetRegistry(); _resetForeign(); };
+
+  test("a run on a registry id records the id and its provider; anything else records nothing", () => {
+    expect(modelRecord("gpt-6.2-sol")).toEqual({ meowModel: { id: "gpt-6.2-sol", provider: "openai" } });
+    expect(modelRecord("gpt-6-luna")).toEqual({ meowModel: { id: "gpt-6-luna", provider: "openai" } });
+    // an alias is never recorded (the runner runs on its target); models of ours, junk and nothing record nothing
+    for (const m of ["gpt", "GPT", "claude-opus-5-5", "sonnet", "inherit", "", undefined, null, 7, { model: "gpt-6.2-sol" }]) expect(modelRecord(m), String(m)).toEqual({});
+  });
+  test("a model of ours records nothing without building the registry", () => {
+    const read = spyOn(fs, "readFileSync");
+    try {
+      _resetRegistry();
+      for (const m of ["claude-opus-5-5", "claude-sonnet-5-5[1m]", "haiku", "us.anthropic.claude-haiku-5-5"]) expect(modelRecord(m)).toEqual({});
+      expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
+    } finally { read.mockRestore(); }
+  });
+  test("the recorded id wins over the alias's new target while it is listed", () => {
+    const saved = sidecar("gpt-6.2-sol");
+    newProcess([ROWS[1], ROWS[0]]);                                          // the alias now resolves to gpt-6-luna
+    expect(registryEntry("gpt").id).toBe("gpt-6-luna");
+    expect(resumedModel(saved)).toEqual({ model: "gpt-6.2-sol" });
+    newProcess(ROWS);
+    expect(resumedModel(saved)).toEqual({ model: "gpt-6.2-sol" });
+  });
+  test("a recorded id a later list drops refuses the resume with the fetch's own text", () => {
+    const saved = sidecar("gpt-6.2-sol");
+    newProcess([ROWS[1]]);
+    expect(resumedModel(saved)).toEqual({ refuse: NOT_LISTED("gpt-6.2-sol") });
+    // no list at all: the no-list text, as the fetch and the launch clamp give it
+    newProcess([]);
+    expect(resumedModel(saved)).toEqual({ refuse: NO_LIST });
+    // listed again: it runs there again
+    newProcess(ROWS);
+    expect(resumedModel(saved)).toEqual({ model: "gpt-6.2-sol" });
+  });
+  test("an id no source owns any more is unlisted for the provider it ran on, never re-resolved", () => {
+    // a listed id that only the model cache owned: the cache and the ledger both lost
+    newProcess([...ROWS, { ...ROWS[1], id: "codex-mini-latest", displayName: "Codex-Mini" }]);
+    const saved = sidecar("codex-mini-latest");
+    expect(saved.meowModel).toEqual({ id: "codex-mini-latest", provider: "openai" });
+    cleanProviders(); newProcess([ROWS[1]]);
+    expect(registryEntry("codex-mini-latest")).toBeNull();
+    expect(resumedModel(saved)).toEqual({ refuse: NOT_LISTED("codex-mini-latest") });
+    // another provider owns the id now: it is the one it ran on that answers (Google keeps no list here)
+    expect(resumedModel({ meowModel: { id: "gpt-6.2-sol", provider: "google" } })).toEqual({ refuse: "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models" });
+  });
+  test("a sidecar without a record, or one this build can't read, resolves as before (null)", () => {
+    for (const meta of [undefined, null, {}, { model: "gpt" }, { model: "gpt", meowLaunch: { model: "gpt-6.2-sol" } }, { meowModel: null }, { meowModel: "gpt-6.2-sol" },
+      { meowModel: { id: "gpt-6.2-sol" } }, { meowModel: { provider: "openai" } }, { meowModel: { id: 7, provider: "openai" } }, { meowModel: { id: "gpt", provider: "openai" } },
+      { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }, { meowModel: { id: "gpt-6.2-sol", provider: "constructor" } }, { meowModel: { id: "gpt-6.2-sol", provider: "__proto__" } }]) {
+      expect(resumedModel(meta), JSON.stringify(meta)).toBeNull();
+    }
   });
 });
 

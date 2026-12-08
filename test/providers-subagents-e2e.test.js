@@ -110,6 +110,12 @@ const customAgent = (home, name, model) => {
   fs.writeFileSync(path.join(home.cwd, `.claude/agents/${name}.md`), `---\nname: ${name}\ndescription: helps with test launches\n${line}---\nAnswer briefly.\n`);
 };
 const modelsFile = (home) => path.join(home.configDir, "providers", "openai-models.json");
+// A subagent's sidecar (subagents/agent-<id>.meta.json), the one file of that name under the home's projects.
+const sidecarFile = (home, agentId) => {
+  const files = fs.readdirSync(path.join(home.configDir, "projects"), { recursive: true }).filter((f) => path.basename(String(f)) === `agent-${agentId}.meta.json`);
+  expect(files).toHaveLength(1);
+  return path.join(home.configDir, "projects", String(files[0]));
+};
 
 // A workflow whose one agent reports how its launch went, as the script's result.
 const workflowScript = (options) => "export const meta = { name: 'probe', description: 'launch one agent' }\n" +
@@ -420,14 +426,20 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
 
   // Modelled on the two ledger cases in providers-openai-e2e.test.js: a gpt subagent ran on the
   // alias's target; a later list changes; the parent resumes that agent with SendMessage in a
-  // resumed session. Returns the resumed run's OpenAI requests and the parent's requests.
-  async function resumeGptAgentAfter(rows) {
+  // resumed session. `edit(meta)` may change the agent's sidecar between the runs. Returns the
+  // resumed run's OpenAI requests and the parent's requests.
+  async function resumeGptAgentAfter(rows, edit = null) {
     oa.script({ events: oaStream(oaText("FIRST_OK"), oaCompleted()) });
     const r1 = await claudeParent({ id: "toolu_01L", name: "Agent", input: { subagent_type: "general-purpose", model: "gpt", description: "ask", prompt: brief("FIRST_OK"), run_in_background: false } });
     expect(r1.result?.result, r1.stderr).toBe("parent done");
     expect(oa.requests("responses").map((q) => q.body.model)).toEqual([SOL.id]);
     const agentId = agentIdIn(toolResultIn(fake.requests("anthropic"), "toolu_01L").text);
     expect(agentId).toBeTruthy();
+    // the sidecar keeps the call's alias and, beside it, the id the agent ran on (patch 84)
+    const metaFile = sidecarFile(home, agentId);
+    const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+    expect([meta.model, meta.meowModel]).toEqual(["gpt", { id: SOL.id, provider: "openai" }]);
+    if (edit) fs.writeFileSync(metaFile, JSON.stringify(edit(meta)));
     writeModelCache(CLIENT, rows, { nowS: Math.floor(Date.now() / 1000), file: modelsFile(home) });
     fake.reset();
     oa.reset();
@@ -437,23 +449,35 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
     expect(r2.result?.is_error, r2.stderr).toBe(false);
     expect(fake.requests("anthropic").every((q) => q.body.model === "claude-opus-5-5")).toBe(true);
-    return { sub: oa.requests("responses"), parent: fake.requests("anthropic") };
+    return { sub: oa.requests("responses"), parent: fake.requests("anthropic"), sent: toolResultIn(fake.requests("anthropic"), "toolu_01L2"), agentId, metaFile };
   }
 
-  // Defect: a resumed subagent re-resolves the gpt alias. Its metadata keeps the call's "gpt"
-  // (agent-<id>.meta.json: "model":"gpt", beside meowLaunch.model "gpt-6.2-sol"), and
-  // subagent-resume.js passes that to startAgentRun, so the new process's alias target runs:
-  // gpt-6-luna is sent, with no refusal.
-  test.failing("a GPT subagent whose gpt target a later list drops is refused on resume, never switched", async () => {
-    const { sub, parent } = await resumeGptAgentAfter([LUNA]);
+  // Ruling 104, D2 (was test.failing): the resume takes the id the sidecar recorded (patch 84), so a
+  // target the new list drops refuses the resume with the not-listed text, before any request.
+  test.skipIf(!BIN)("a GPT subagent whose gpt target a later list drops is refused on resume, never switched", async () => {
+    const { sub, parent, sent, agentId } = await resumeGptAgentAfter([LUNA]);
     expect(sub).toEqual([]); // neither the dropped target nor the new first model
     expect(JSON.stringify(parent.map((q) => q.body.messages))).toContain(JSON.stringify(NOT_LISTED(SOL.id)).slice(1, -1));
+    // SendMessage's own result is the refusal, in upstream's shape for a resume that failed
+    expect(JSON.parse(sent.text)).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: ${NOT_LISTED(SOL.id)}` });
   }, 90000);
 
-  // The same defect with the target still listed: the alias's new target takes the agent over.
-  test.failing("a resumed GPT subagent stays on the id it ran on when a later list puts another model first", async () => {
-    const { sub } = await resumeGptAgentAfter([LUNA, SOL]);
+  // The same with the target still listed: the alias's new target does not take the agent over,
+  // and the continuation records the id again.
+  test.skipIf(!BIN)("a resumed GPT subagent stays on the id it ran on when a later list puts another model first", async () => {
+    const { sub, metaFile } = await resumeGptAgentAfter([LUNA, SOL]);
     expect(sub.map((q) => q.body.model)).toEqual([SOL.id]);
+    expect(JSON.stringify(sub[0].body.input)).toContain("Answer AGAIN_OK now.");
+    expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).meowModel).toEqual({ id: SOL.id, provider: "openai" });
+  }, 90000);
+
+  // A sidecar from before patch 84 has no record: its resume resolves the call's alias as it always
+  // has (the brief keeps that behaviour), so the new first model runs.
+  test.skipIf(!BIN)("a sidecar written before the model record resumes as before: the alias re-resolves", async () => {
+    const { sub, metaFile } = await resumeGptAgentAfter([LUNA, SOL], ({ meowModel, ...rest }) => rest);
+    expect(sub.map((q) => q.body.model)).toEqual([LUNA.id]);
+    // and from then on it has the record of the model it now runs on
+    expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).meowModel).toEqual({ id: LUNA.id, provider: "openai" });
   }, 90000);
 
   // ---- Teammates, in the TUI ----
