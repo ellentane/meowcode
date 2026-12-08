@@ -123,8 +123,8 @@ export function _resetProviderState() {
   inFlight.clear();
 }
 
-const NO_REPLAY = Object.freeze({ dropReasoning: false, skipSignatures: false });
-const REPLAY = Object.freeze({ dropReasoning: true, skipSignatures: true });
+export const NO_REPLAY = Object.freeze({ dropReasoning: false, skipSignatures: false });
+export const REPLAY = Object.freeze({ dropReasoning: true, skipSignatures: true });
 const zeroUsage = () => ({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
 const STOP_REASONS = { end_turn: "end_turn", tool_use: "tool_use", max_tokens: "max_tokens" };
 const FAILURE_KINDS = new Set(["auth", "retryable", "terminal", "overflow", "replay_rejected", "disabled"]);

@@ -1,0 +1,400 @@
+// The Gemini translator (pure, no I/O): a Messages API request from the seam in, a Code Assist
+// request for `POST <base>/v1internal:streamGenerateContent?alt=sse` out (spec section 7). ASCII
+// only. This file holds the request half; the stream decoder and the error classifier follow it.
+//
+// The envelope is {project, model, request} and nothing else; request keys go in the order
+// contents, systemInstruction, tools, generationConfig, and generationConfig's in the order
+// stopSequences, maxOutputTokens, thinkingConfig. The three headers are the Code Assist module's.
+//
+// Cache discipline (spec 7, "Cache discipline (Gemini)"): Google caches implicitly on the prefix,
+// the wire model and the thinking level, so every earlier message must translate to the same
+// bytes on every request. Everything here is a function of the request alone: fixed key order,
+// no clock, no counters, no randomness on the request path, the system part fixed at the head of
+// the first user turn, signatures put back exactly where they arrived, the skip value placed by
+// a fixed rule, ids decoded the same way every time and the tool-name map built in a fixed
+// order. Only the newest turns differ between two requests of one conversation. The two
+// wire-only tails (the fetch's follow-up and the "continue from:" fold below) come after every
+// earlier turn. ctx.cacheKey is never sent: Google needs no key.
+//
+// Replay: ctx.replay.skipSignatures (the fetch's recovery after the missing-signature 400) puts
+// the skip value on every functionCall part. ctx.replay.dropReasoning is ignored: thoughts are
+// never sent anyway, and the signatures must go back, since dropping them earns that same 400 or
+// a cache miss. In recovery mode an `on: "end"` carrier is still replayed as recorded.
+import { randomBytes } from "node:crypto";
+import { geminiBaseUrl, geminiHeaders } from "./meow-gemini-api.js";
+import { registryEntry } from "./meow-models.js";
+import { BILLING_PREFIX, resolveEffort } from "./meow-provider-seam.js";
+
+export const SYSTEM_OPEN = "<system_instructions>\n";
+export const SYSTEM_CLOSE = "\n</system_instructions>";
+export const SYSTEM_POINTER =
+  "Your system instructions are the <system_instructions> block at the start of the first user message. Follow them as system instructions.";
+export const SKIP_SIGNATURE = "skip_thought_signature_validator";
+export const NO_RESULT = "No result was recorded for this call.";
+export const THINKING_LEVEL = Object.freeze({ low: "LOW", medium: "MEDIUM", high: "HIGH", xhigh: null });
+export const GOOGLE_SIG_PREFIX = "meow1:google:";
+export const NO_SIGNATURE = "meow1:google:none";
+
+const TOOL_ID_PREFIX = "toolu_gg_";
+const NO_ID_PREFIX = "toolu_ggn_";
+const GENERATE_PATH = "/v1internal:streamGenerateContent?alt=sse";
+const CONTINUE_PREFIX = "continue from: ";
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isString = (value) => typeof value === "string";
+const BASE64URL = /^[A-Za-z0-9_-]+$/;
+
+// ---------------------------------------------------------------------------------------------
+// Wire id and level (spec 7 "Model ids and effort"): <registry id>-<level>, with the matching
+// thinkingLevel; xhigh goes without one. An effort the entry lacks is clamped by the seam's own
+// rule, so no suffix Google answers with 404 is ever built.
+
+export function wireModel(entry, effort) {
+  const levels = Array.isArray(entry?.effortLevels) ? entry.effortLevels : [];
+  const level = levels.includes(effort) ? effort : resolveEffort({ output_config: { effort } }, entry);
+  return { model: `${entry.id}-${level}`, thinkingLevel: THINKING_LEVEL[level] ?? null };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The signature carrier: a Google signature rides in a thinking block's signature as the prefix
+// plus base64url(JSON {on, sig}); NO_SIGNATURE marks a thinking block that carries none.
+
+export const encodeSignature = ({ on, sig }) => GOOGLE_SIG_PREFIX + Buffer.from(JSON.stringify({ on, sig }), "utf8").toString("base64url");
+
+// { on, sig }, "none", or null for anything that is not Google's.
+export function decodeSignature(signature) {
+  if (signature === NO_SIGNATURE) return "none";
+  if (!isString(signature) || !signature.startsWith(GOOGLE_SIG_PREFIX)) return null;
+  const payload = signature.slice(GOOGLE_SIG_PREFIX.length);
+  if (!BASE64URL.test(payload)) return null;
+  let carried;
+  try {
+    carried = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!isObject(carried) || (carried.on !== "call" && carried.on !== "end") || !isString(carried.sig) || !carried.sig) return null;
+  return { on: carried.on, sig: carried.sig };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tool ids (spec 7 "Tool ids"): Google's `call_<digits>` <-> toolu_gg_<base64url>; a call Google
+// sent without an id gets toolu_ggn_<16 hex>. Every other id goes to Google unchanged.
+
+export function toolIdFromGoogle(id) {
+  if (isString(id) && id) return TOOL_ID_PREFIX + Buffer.from(id, "utf8").toString("base64url");
+  return NO_ID_PREFIX + randomBytes(8).toString("hex");
+}
+
+export function toolIdToGoogle(id) {
+  if (!isString(id) || !id.startsWith(TOOL_ID_PREFIX)) return id;
+  const payload = id.slice(TOOL_ID_PREFIX.length);
+  if (!BASE64URL.test(payload)) return id;
+  const raw = Buffer.from(payload, "base64url").toString("utf8");
+  // Only an exact round trip counts, so an id that merely looks encoded is never rewritten.
+  return raw && toolIdFromGoogle(raw) === id ? raw : id;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Schemas go raw in parametersJsonSchema (#10). The one rejected form is `$id` beside a `#/$defs`
+// `$ref`, so the `$id` keyword is removed from every schema object. Under the keywords whose keys
+// are names (a property may be called `$id`) every value is a schema; the values of the data
+// keywords are data and are copied as they are.
+
+const SCHEMA_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+const DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"]);
+
+// A JSON key named __proto__ stays an own key of the copy.
+function put(target, key, value) {
+  if (key === "__proto__") Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  else target[key] = value;
+}
+
+function copyData(value) {
+  if (Array.isArray(value)) return value.map(copyData);
+  if (!isObject(value)) return value;
+  const out = {};
+  for (const key of Object.keys(value)) put(out, key, copyData(value[key]));
+  return out;
+}
+
+function copySchema(node) {
+  if (Array.isArray(node)) return node.map(copySchema);
+  if (!isObject(node)) return node;
+  const out = {};
+  for (const key of Object.keys(node)) {
+    if (key === "$id") continue;
+    const value = node[key];
+    if (DATA_KEYWORDS.has(key)) put(out, key, copyData(value));
+    else if (SCHEMA_MAPS.has(key) && isObject(value)) {
+      const named = {};
+      for (const name of Object.keys(value)) put(named, name, copySchema(value[name]));
+      put(out, key, named);
+    } else put(out, key, copySchema(value));
+  }
+  return out;
+}
+
+export const stripSchemaIds = (schema) => copySchema(schema);
+
+// ---------------------------------------------------------------------------------------------
+// Tool names (#10): Google allows [A-Za-z_][A-Za-z0-9_.:-]{0,127}. Valid names are kept and
+// reserved first; any other is mapped (other characters become `_`, a `_` in front when the first
+// character is not a letter or `_`, cut to 128, a collision numbered _2, _3, ...). The order of
+// `names` fixes the map, so the same request always maps the same way. Upstream's names already
+// fit, so the map is normally the identity.
+
+const VALID_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
+const NAME_MAX = 128;
+
+export function googleToolNames(names) {
+  const list = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(names) ? names : []) {
+    const name = String(raw ?? "");
+    if (!seen.has(name)) { seen.add(name); list.push(name); }
+  }
+  const used = new Set(list.filter((name) => VALID_NAME.test(name)));
+  const toGoogle = new Map(), fromGoogle = new Map();
+  for (const name of list) {
+    let mapped = name;
+    if (!VALID_NAME.test(name)) {
+      let base = name.replace(/[^A-Za-z0-9_.:-]/g, "_");
+      if (!/^[A-Za-z_]/.test(base)) base = "_" + base;
+      base = base.slice(0, NAME_MAX);
+      mapped = base;
+      for (let n = 2; used.has(mapped); n++) {
+        const suffix = `_${n}`;
+        mapped = base.slice(0, NAME_MAX - suffix.length) + suffix;
+      }
+      used.add(mapped);
+    }
+    toGoogle.set(name, mapped);
+    fromGoogle.set(mapped, name);
+  }
+  return { toGoogle, fromGoogle };
+}
+
+// The fromGoogle map of the request built for a ctx, for the stream decoder of the same ctx (the
+// fetch hands one ctx object to buildRequest and to decoder).
+const nameMaps = new WeakMap();
+export const nameMapFor = (ctx) => (isObject(ctx) ? nameMaps.get(ctx) : undefined);
+
+// ---------------------------------------------------------------------------------------------
+// History.
+
+// What the translator itself leaves out, named once in ctx.report.dropped.
+function reportDropped(report, name) {
+  const dropped = report?.dropped;
+  if (Array.isArray(dropped)) { if (!dropped.includes(name)) dropped.push(name); }
+  else if (dropped instanceof Set) dropped.add(name);
+}
+
+const blocksOf = (content) => (isString(content) ? [{ type: "text", text: content }] : Array.isArray(content) ? content.filter(isObject) : []);
+const textOf = (block) => (isString(block.text) ? block.text : "");
+const base64Of = (block) => (isObject(block.source) && block.source.type === "base64" && isString(block.source.data) ? block.source : null);
+
+// An image or PDF as inlineData (#32), or null when it can't go (flag off: reported; no base64
+// source: the seam has already reported it).
+function mediaPart(block, entry, report) {
+  const image = block.type === "image";
+  if (!(image ? entry.imageInput : entry.pdfInput)) { reportDropped(report, image ? "image:flag-off" : "document:flag-off"); return null; }
+  const source = base64Of(block);
+  if (!source) return null;
+  const mimeType = isString(source.media_type) && source.media_type ? source.media_type : image ? null : "application/pdf";
+  if (!mimeType) { reportDropped(report, "image:no-media-type"); return null; }
+  return { inlineData: { mimeType, data: source.data } };
+}
+
+// A tool result's text: its text parts joined with "\n".
+const resultText = (block) => (isString(block.content) ? block.content : blocksOf(block.content).filter((b) => b.type === "text").map(textOf).join("\n"));
+
+// One assistant message's parts, in block order. Thinking is never sent as a thought part: a
+// Google carrier puts its signature back where it arrived (on: "call" on the next functionCall,
+// on: "end" as a trailing empty text part), and any other thinking is dropped. The first call of
+// the message that still has no signature (history from another provider, or from before a
+// compaction or model switch) gets the skip value. Each call is recorded in `calls` for the
+// responses that follow.
+function modelParts(content, { replay, nameOf, calls }) {
+  const parts = [];
+  let carried = null, first = true;
+  for (const block of blocksOf(content)) {
+    if (block.type === "thinking") {
+      const carrier = decodeSignature(block.signature);
+      if (!isObject(carrier)) continue;
+      if (carrier.on === "call") carried = carrier.sig;
+      else parts.push({ thoughtSignature: carrier.sig, text: "" });
+    } else if (block.type === "text") {
+      if (textOf(block)) parts.push({ text: textOf(block) });
+    } else if (block.type === "tool_use") {
+      const call = {};
+      const id = isString(block.id) ? toolIdToGoogle(block.id) : "";
+      if (id) call.id = id;
+      call.name = nameOf(block.name);
+      call.args = isObject(block.input) ? block.input : {};
+      const signature = replay?.skipSignatures ? SKIP_SIGNATURE : carried ?? (first ? SKIP_SIGNATURE : null);
+      carried = null;
+      first = false;
+      parts.push(signature === null ? { functionCall: call } : { thoughtSignature: signature, functionCall: call });
+      calls.push({ useId: block.id, id: call.id, name: call.name });
+    }
+  }
+  return parts;
+}
+
+const responsePart = (call, response) => {
+  const functionResponse = {};
+  if (call.id) functionResponse.id = call.id;
+  functionResponse.name = call.name;
+  functionResponse.response = response;
+  return { functionResponse };
+};
+
+// The parts of a run of user messages that follows a model turn whose calls are `calls`. In each
+// message: the function responses first (in the message's order), then the results' images and
+// the text of results whose call is not in that model turn, then the message's own parts (#25).
+// A call no message answers gets the fixed error in its place among the responses of the first
+// message that answers any call (else the run's first message).
+function userRunParts(messages, calls, { entry, report }) {
+  const at = new Map();
+  calls.forEach((call, i) => { if (!at.has(call.useId)) at.set(call.useId, i); });
+  const answered = new Set();
+  let host = 0, found = false;
+  messages.forEach((message, k) => {
+    for (const block of blocksOf(message.content)) {
+      if (block.type === "tool_result" && at.has(block.tool_use_id)) {
+        answered.add(block.tool_use_id);
+        if (!found) { host = k; found = true; }
+      }
+    }
+  });
+  const missing = calls.map((call, i) => ({ call, i })).filter(({ call, i }) => at.get(call.useId) === i && !answered.has(call.useId));
+
+  const parts = [];
+  const consumed = new Set();
+  messages.forEach((message, k) => {
+    const responses = [], after = [], own = [];
+    for (const block of blocksOf(message.content)) {
+      if (block.type === "tool_result") {
+        const text = resultText(block);
+        const media = blocksOf(block.content).filter((b) => b.type === "image").map((b) => mediaPart(b, entry, report)).filter(Boolean);
+        const i = at.get(block.tool_use_id);
+        if (i !== undefined && !consumed.has(block.tool_use_id)) {
+          consumed.add(block.tool_use_id);
+          responses.push({ i, part: responsePart(calls[i], block.is_error === true ? { error: text } : { output: text }) });
+        } else {
+          after.push({ text: `Tool result (${block.tool_use_id}): ${text}` });
+        }
+        after.push(...media);
+      } else if (block.type === "text") {
+        if (textOf(block)) own.push({ text: textOf(block) });
+      } else if (block.type === "image" || block.type === "document") {
+        const part = mediaPart(block, entry, report);
+        if (part) own.push(part);
+      }
+    }
+    if (k === host) {
+      for (const { call, i } of missing) {
+        const entryAt = { i, part: responsePart(call, { error: NO_RESULT }) };
+        const before = responses.findIndex((r) => r.i > i);
+        if (before < 0) responses.push(entryAt); else responses.splice(before, 0, entryAt);
+      }
+    }
+    parts.push(...responses.map((r) => r.part), ...after, ...own);
+  });
+  return parts;
+}
+
+// Output-limit recovery resends a conversation that ends on the partial reply; Google would take
+// that as a finished turn, so it becomes a user note. Only its text survives.
+const continueNote = (message) => ({
+  role: "user",
+  content: [{ type: "text", text: CONTINUE_PREFIX + blocksOf(message.content).filter((b) => b.type === "text").map(textOf).join("\n") }],
+});
+
+// messages -> contents: roles user and model, consecutive same-role messages in one turn,
+// contents ending on a user turn, every call answered.
+function toContents(messages, { entry, replay, report, nameOf }) {
+  const list = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  if (list.length && list.at(-1).role === "assistant") list.push(continueNote(list.pop()));
+  const runs = [];
+  for (const message of list) {
+    const role = message.role === "assistant" ? "model" : "user";
+    if (runs.at(-1)?.role === role) runs.at(-1).messages.push(message);
+    else runs.push({ role, messages: [message] });
+  }
+  const contents = [];
+  let calls = [];
+  for (const run of runs) {
+    let parts;
+    if (run.role === "model") {
+      calls = [];
+      parts = run.messages.flatMap((m) => modelParts(m.content, { replay, nameOf, calls }));
+    } else {
+      parts = userRunParts(run.messages, calls, { entry, report });
+      calls = [];
+    }
+    if (!parts.length) continue;
+    // A run that gave no parts leaves its neighbours side by side: they make one turn.
+    if (contents.at(-1)?.role === run.role) contents.at(-1).parts.push(...parts);
+    else contents.push({ role: run.role, parts });
+  }
+  return contents;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The request.
+
+export function buildGeminiRequest(request, ctx) {
+  const r = isObject(request) ? request : {};
+  const c = isObject(ctx) ? ctx : {};
+  const entry = isObject(c.entry) ? c.entry : registryEntry(c.model) ?? {};
+  const messages = (Array.isArray(r.messages) ? r.messages : []).filter(isObject);
+  const tools = (Array.isArray(r.tools) ? r.tools : []).filter(isObject);
+
+  // One map over the tools, then every name in history, in that order (spec 7: history names go
+  // through the same map, a name missing from the current tools by the same rule).
+  const historyNames = messages.filter((m) => m.role === "assistant").flatMap((m) => blocksOf(m.content).filter((b) => b.type === "tool_use").map((b) => b.name));
+  const { toGoogle, fromGoogle } = googleToolNames([...tools.map((t) => t.name), ...historyNames]);
+  nameMaps.set(c, fromGoogle);
+  const nameOf = (name) => toGoogle.get(String(name ?? ""));
+
+  const contents = toContents(messages, { entry, replay: c.replay, report: c.report, nameOf });
+
+  // The system text goes first in the first user turn (owner decision, spec 7); the billing line
+  // never goes, even if one got past the seam.
+  const system = blocksOf(r.system).filter((b) => b.type === "text" && !textOf(b).startsWith(BILLING_PREFIX)).map(textOf).join("\n\n");
+  if (system) {
+    const part = { text: SYSTEM_OPEN + system + SYSTEM_CLOSE };
+    if (contents[0]?.role === "user") contents[0].parts.unshift(part);
+    else contents.unshift({ role: "user", parts: [part] });
+  }
+
+  const out = { contents };
+  if (system) out.systemInstruction = { role: "user", parts: [{ text: SYSTEM_POINTER }] };
+  // toolConfig is ignored by Google (#33), so it is never sent: `none` sends no tools.
+  if (tools.length && r.tool_choice?.type !== "none") {
+    out.tools = [{
+      functionDeclarations: tools.map((tool) => {
+        const declaration = { name: nameOf(tool.name) };
+        if (isString(tool.description)) declaration.description = tool.description;
+        if (tool.input_schema !== undefined) declaration.parametersJsonSchema = stripSchemaIds(tool.input_schema);
+        return declaration;
+      }),
+    }];
+  }
+  const { model, thinkingLevel } = wireModel(entry, c.effort);
+  const generationConfig = {};
+  const stops = Array.isArray(r.stop_sequences) ? r.stop_sequences.filter(isString) : [];
+  if (stops.length) generationConfig.stopSequences = stops;
+  // Always the model's max output, never upstream's max_tokens: it counts thoughts too (#29).
+  generationConfig.maxOutputTokens = entry.maxOutput;
+  generationConfig.thinkingConfig = thinkingLevel ? { includeThoughts: true, thinkingLevel } : { includeThoughts: true };
+  out.generationConfig = generationConfig;
+
+  return {
+    url: geminiBaseUrl() + GENERATE_PATH,
+    headers: geminiHeaders(c.token ?? ""),
+    body: JSON.stringify({ project: c.wire?.project, model, request: out }),
+  };
+}
