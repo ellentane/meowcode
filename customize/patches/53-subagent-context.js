@@ -25,7 +25,36 @@
 // Anchored on the shape of the fork decision and of the prompt message, all inside launchAgent;
 // every launchAgent local the inserted code uses is captured from an anchor there, and the
 // module-level names (imports, classes) are checked to be bound at module level.
-import { fileWith, specifier, ensureImport, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
+//
+// A fork keeps its parent's cache key (Plan 1c Task 6; spec 6 (a) and 12, controller rulings 15
+// and 40). A GPT request's prompt_cache_key is made from cacheKeyOf(agentContext)
+// (meow-cache-key-id.js: meowCacheKey, else the agent's own id, else the session id), hashed
+// once by the provider client. Every fork that continues its parent's prompt prefix must send
+// the parent's key, or the parent's whole history goes uncached. Lines ending
+// `// meowcode: context path (a fork keeps its parent's cache key)`, count-exact per file; a file
+// whose line calls a function of meow-cache-key-id.js imports that one binding:
+//   - launchAgent (agent-tool.js), two: before each agent context's
+//     `...(<fork> && <isMainSub>(<tuc>.agentContext) && { forkOfMainConversation: true })`, the
+//     line `...(<fork> && { meowCacheKey: cacheKeyOf(<tuc>.agentContext) })`. <fork> is the flag
+//     the context path sets for the fork path (the one that hands the child the parent's system
+//     prompt, tools and messages, on the parent's model) and <tuc> the parent's tool use context.
+//     A fork inside a subagent passes the subagent's own key on.
+//   - launchForkedSubagent (subagent-fork.js), one: `meowCacheKey: cacheKeyOf(<tuc>.agentContext)`
+//     in its agent context, before the same spread. Every launch through it is a fork (it hands
+//     over the parent's messages, system prompt and exact tools); its callers are /fork and
+//     /subtask directly, and /btw and artifact-comment forks through spawnForkFromDirective.
+//   - the run's metadata sidecar (turn-stream-transcript.js), one: right after the first field of
+//     `persistAgentMetadata(<id>, <continuation>, { agentType: ..., ...`, the key the run's
+//     override context carries. The sidecar does not merge unknown fields on a continuation
+//     (persistAgentMetadata copies a fixed list); the key survives because the resume line below
+//     puts it back on the resumed run's agent context and this line writes it again.
+//   - the resume's agent context (subagent-resume.js), one: before `invocationKind: "resume",`, a
+//     resumed fork takes the key from its sidecar. A fork launched by an older build (no key
+//     stored) keys on the session (cacheKeyOf(undefined)): right for a fork of the main
+//     conversation, one miss for a fork of a subagent (controller ruling m16).
+// The briefing and fresh paths keep the agent's own id; runForkedAgent's forks (compaction, side
+// questions) don't override the agent context, so they already key on their parent.
+import { fileWith, specifier, ensureImport, functionContaining, parseModule, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: context path";
 
@@ -105,6 +134,157 @@ function captures(body, text, file) {
     permissionContext: perm[1], toolUseContext: perm[2], permissionMode: perm[3],
     requestedModel: model[4], isRemote: remote[2], forkReason: reason[1],
   };
+}
+
+// ---- a fork keeps its parent's cache key ----------------------------------------------------
+const KEY_MARK = `${MARK} (a fork keeps its parent's cache key)`;
+const KEY_MODULE = "meow-cache-key-id.js";
+const keyImport = (file, name) => `import { ${name} } from "${specifier(file, KEY_MODULE)}";`;
+// an agent context's `...(<flag> && <isMainSub>(<tuc>.agentContext) && { forkOfMainConversation: true }),`
+const MAIN_FORK_SPREAD_RE = /^( *)\.\.\.\((\w+) && \w+\((\w+)\.agentContext\) && \{\n *forkOfMainConversation: true\n *\}\),\n/gm;
+// launchForkedSubagent's: `...(<isMainSub>(<tuc>.agentContext) && { forkOfMainConversation: true }),`
+const FORKED_SPREAD_RE = /^( *)\.\.\.\(\w+\((\w+)\.agentContext\) && \{\n *forkOfMainConversation: true\n *\}\),\n/gm;
+const FORKED_NEEDLE = "createForkFallbackMessage(prompt)";
+// the run's sidecar write, its first field the agent type; and the override its context comes from
+const META_NEEDLE = "persistAgentMetadata(";
+const META_RE = /^( *)persistAgentMetadata\(\w+, \w+, \{\n( *)agentType: \w+\.agentType,\n/gm;
+const OVERRIDE_RE = /createChildToolUseContext\(\w+, \{\n(?: [^\n]*\n)*? +agentContext: (\w+)\?\.agentContext \?\? /;
+const RESUME_NEEDLE = 'invocationKind: "resume",';
+
+// the line starting at `at`, indented `ind`, is a property of a `let <x> = {` literal one level out
+function inLiteral(text, at, ind) {
+  const outer = ind.slice(2);
+  const head = text.slice(0, at);
+  const open = head.lastIndexOf(`\n${outer}let `);
+  return open >= 0 && /^let \w+ = \{\n/.test(head.slice(open + 1 + outer.length)) && !head.slice(open).includes(`\n${outer}}`);
+}
+// An edit puts `line` in at the line start `at`: `before` the anchor line that starts there (done
+// when the line above it is `line`), or `after` the anchor line that ends there (done when the
+// line at `at` is `line`).
+const before = (text, at, line) => ({ at, line, done: text.slice(Math.max(0, at - line.length - 1), at) === `${line}\n` });
+const after = (text, at, line) => ({ at, line, done: text.startsWith(`${line}\n`, at) });
+
+// launchAgent's two agent contexts (background and foreground)
+function agentToolKey(tree) {
+  const file = target(tree);
+  const text = tree.read(file);
+  const forkAt = text.search(FORK_RE);
+  if (forkAt < 0) throw new AnchorMissing(`${file}: the fork decision (normalizeAgentType(...) === FORK_AGENT_TYPE)`);
+  const [a, b] = enclosing(text, forkAt, file);
+  const body = text.slice(a, b);
+  const isFork = body.match(FORK_RE)[2];
+  const forkFlag = body.match(AVAILABLE_RE(isFork))?.[2];
+  const tuc = body.match(PERMISSION_RE)?.[2];
+  if (!forkFlag || !tuc) throw new AnchorMissing(`${file}: launchAgent: the fork flag (${isFork} && available) or the permission context`);
+  const spreads = [...body.matchAll(MAIN_FORK_SPREAD_RE)];
+  if (spreads.length !== 2) throw new AnchorMissing(`${file}: launchAgent: ${spreads.length} agent contexts mark a fork of the main conversation, not two`);
+  const edits = spreads.map((m) => {
+    const [, ind, flag, ctx] = m;
+    if (flag !== forkFlag || ctx !== tuc) throw new AnchorMissing(`${file}: launchAgent: an agent context marks the fork with ${flag} on ${ctx}, not the fork flag ${forkFlag} on ${tuc}`);
+    if (!inLiteral(body, m.index, ind)) throw new AnchorMissing(`${file}: launchAgent: the fork mark at ${flag} is not in a \`let <context> = {\` literal`);
+    return before(text, a + m.index, `${ind}...(${flag} && { meowCacheKey: cacheKeyOf(${tuc}.agentContext) }), ${KEY_MARK}`);
+  });
+  return { key: "the Agent tool's fork contexts", file, text, edits, imports: [keyImport(file, "cacheKeyOf")] };
+}
+
+// launchForkedSubagent's agent context: every launch through it is a fork of <tuc>'s conversation
+async function forkedSubagentKey(tree) {
+  const fn = await functionContaining(tree, FORKED_NEEDLE);
+  const { file } = fn;
+  const text = tree.read(file);
+  const body = text.slice(fn.start, fn.end);
+  const spreads = [...body.matchAll(FORKED_SPREAD_RE)];
+  if (spreads.length !== 1) throw new AnchorMissing(`${file}: ${fn.name}: ${spreads.length} agent contexts mark a fork of the main conversation, not one`);
+  const [m] = spreads;
+  const [, ind, tuc] = m;
+  if (!body.includes(`forkContextMessages: ${tuc}.messages,`)) throw new AnchorMissing(`${file}: ${fn.name}: the fork does not continue ${tuc}.messages, the conversation its agent context is marked from`);
+  if (!inLiteral(body, m.index, ind)) throw new AnchorMissing(`${file}: ${fn.name}: the fork mark is not in a \`let <context> = {\` literal`);
+  return { key: "launchForkedSubagent's context", file, text, edits: [before(text, fn.start + m.index, `${ind}meowCacheKey: cacheKeyOf(${tuc}.agentContext), ${KEY_MARK}`)], imports: [keyImport(file, "cacheKeyOf")] };
+}
+
+// the run's sidecar keeps the key its override context carries
+function metadataKey(tree) {
+  const hits = tree.grepFiles(META_NEEDLE).flatMap((file) => [...tree.read(file).matchAll(META_RE)].map((m) => ({ file, m })));
+  if (hits.length !== 1) throw new AnchorMissing(`${hits.length} calls read \`persistAgentMetadata(<id>, <continuation>, { agentType: <def>.agentType, ...\`, not one`);
+  const [{ file, m }] = hits;
+  const text = tree.read(file);
+  const [a, b] = enclosing(text, m.index, file);
+  const fnText = text.slice(a, b);
+  const calls = fnText.split("createChildToolUseContext(").length - 1;
+  const override = fnText.match(OVERRIDE_RE)?.[1];
+  if (calls !== 1 || !override) throw new AnchorMissing(`${file}: the run around persistAgentMetadata no longer builds its one context with \`createChildToolUseContext(<parent>, { ..., agentContext: <override>?.agentContext ?? ...\``);
+  const line = `${m[2]}...(typeof ${override}?.agentContext?.meowCacheKey === "string" && { meowCacheKey: ${override}.agentContext.meowCacheKey }), ${KEY_MARK}`;
+  return { key: "the agent's metadata", file, text, edits: [after(text, m.index + m[0].length, line)], imports: [] };
+}
+
+// the property `key: <Identifier>` of an object pattern, as its local name
+function patternLocal(pattern, key) {
+  const p = pattern.properties.find((q) => q.type === "ObjectProperty" && !q.computed && q.key.type === "Identifier" && q.key.name === key);
+  return p?.value?.type === "Identifier" ? p.value.name : null;
+}
+
+// the resume's agent context: the one top-level function that destructures `{ ..., meta: <meta>,
+// ..., isResumedFork: <isFork>, ... }` at its own level and later builds `let <ctx> = { ...,
+// invocationKind: "resume", ... }` there
+async function resumeKey(tree) {
+  const hits = [];
+  for (const file of tree.grepFiles(RESUME_NEEDLE)) {
+    const ast = await parseModule(tree, file);
+    for (const top of ast.program.body) {
+      const fn = top.type === "ExportNamedDeclaration" ? top.declaration : top;
+      if (fn?.type !== "FunctionDeclaration") continue;
+      let names = null;
+      for (const s of fn.body.body) {
+        if (s.type !== "VariableDeclaration" || s.declarations.length !== 1) continue;
+        const d = s.declarations[0];
+        if (d.id.type === "ObjectPattern") {
+          const meta = patternLocal(d.id, "meta"), isFork = patternLocal(d.id, "isResumedFork");
+          if (meta && isFork) names = { meta, isFork };
+        } else if (names && d.init?.type === "ObjectExpression") {
+          const kind = d.init.properties.find((p) => p.type === "ObjectProperty" && !p.computed && p.key.type === "Identifier" && p.key.name === "invocationKind" && p.value.type === "StringLiteral" && p.value.value === "resume");
+          if (kind) hits.push({ file, name: fn.id.name, kind, ...names });
+        }
+      }
+    }
+  }
+  if (hits.length !== 1) throw new AnchorMissing(`${hits.length} functions build a resume's agent context (invocationKind: "resume") after destructuring \`meta\` and \`isResumedFork\` at their own level, not one${hits.length ? `: ${hits.map((h) => `${h.file}:${h.name}`).join(", ")}` : ""}`);
+  const [{ file, kind, meta, isFork }] = hits;
+  const text = tree.read(file);
+  const at = text.lastIndexOf("\n", kind.start) + 1;
+  const ind = text.slice(at, kind.start);
+  if (ind.trim()) throw new AnchorMissing(`${file}: invocationKind: "resume" does not start a line`);
+  const line = `${ind}...(${isFork} && { meowCacheKey: typeof ${meta}?.meowCacheKey === "string" ? ${meta}.meowCacheKey : cacheKeyOf(undefined) }), ${KEY_MARK}`;
+  return { key: "the resume's agent context", file, text, edits: [before(text, at, line)], imports: [keyImport(file, "cacheKeyOf")] };
+}
+
+async function keyShapes(tree) {
+  return [agentToolKey(tree), await forkedSubagentKey(tree), metadataKey(tree), await resumeKey(tree)];
+}
+
+async function applyKeys(tree) {
+  const shapes = await keyShapes(tree);
+  const byFile = new Map();
+  for (const s of shapes) for (const e of s.edits) if (!e.done) byFile.set(s.file, [...(byFile.get(s.file) ?? []), e]);
+  for (const [file, edits] of byFile) {
+    let text = tree.read(file);
+    for (const e of edits.sort((x, y) => y.at - x.at)) text = text.slice(0, e.at) + `${e.line}\n` + text.slice(e.at);
+    tree.write(file, text);
+  }
+  for (const s of shapes) for (const statement of s.imports) ensureImport(tree, s.file, statement);
+}
+
+async function assertKeys(tree) {
+  const shapes = await keyShapes(tree);
+  const expected = new Map();
+  for (const s of shapes) {
+    expected.set(s.file, (expected.get(s.file) ?? 0) + s.edits.length);
+    for (const e of s.edits) if (!e.done) throw new AnchorMissing(`${s.file}: ${s.key}: missing \`${e.line.trim()}\` in its place`);
+    for (const statement of s.imports) if (!s.text.includes(`\n${statement}\n`) && !s.text.startsWith(`${statement}\n`)) throw new AnchorMissing(`${s.file}: missing ${statement}`);
+  }
+  for (const [file, n] of expected) {
+    const found = tree.read(file).split("\n").filter((l) => l.includes(KEY_MARK)).length;
+    if (found !== n) throw new AnchorMissing(`${file}: ${found} lines carry the fork-key mark, not ${n}`);
+  }
 }
 
 export default {
@@ -197,6 +377,7 @@ ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefing
       tree.write(file, text);
     }
     for (const s of importsOf(file, tree)) ensureImport(tree, file, s);
+    await applyKeys(tree);
   },
   async assert(tree) {
     const file = target(tree);
@@ -217,5 +398,6 @@ ${i2}let meowLaunchLine = launchLine({ ${before}, context: meowContext, briefing
     for (const name of MODULE_NAMES) if (!moduleBound(text, name)) throw new AnchorMissing(`${file}: ${name} is not bound at module level where the context path uses it`);
     // its model clamp caps the prediction and refuses nothing (patch 52 checks the launch)
     if (!/^ *meowModel = clampSubagentChoice\(\{ model: meowModel \}, \{ maxModel: meowForced \? undefined : readSubagentSettings\(\)\.maxModel \}, \{ refuse: false \}\)\.model;$/m.test(text)) throw new AnchorMissing(`${file}: the context path's model clamp is missing, or may refuse`);
+    await assertKeys(tree);
   },
 };

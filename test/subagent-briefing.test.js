@@ -264,6 +264,14 @@ suite("chooseContextPath", () => {
     expect(chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model: "local-llm", parentModel: parent })).toBe("briefing");
   });
 
+  // the fork path keeps the parent's cache key (patch 53), so it must only ever run the parent's model
+  test("same model for registry ids is the same id", () => {
+    const pathOf = (model, parentModel) => chooseContextPath({ inheritContext: true, subagentType: "general-purpose", model, parentModel });
+    expect(pathOf("gpt-6.2-sol", "GPT-6.2-SOL")).toBe("fork");
+    expect(pathOf("gpt-6.2-sol", "claude-opus-5-5")).toBe("briefing");
+    expect(pathOf("claude-opus-5-5", "gpt-6.2-sol")).toBe("briefing");
+  });
+
   test("any other agent type gets a briefing", () => {
     expect(chooseContextPath({ subagentType: "Explore", inheritContext: true })).toBe("briefing");
     expect(chooseContextPath({ subagentType: "Explore", inheritContext: true, model: parent, parentModel: parent })).toBe("briefing");
