@@ -415,7 +415,13 @@ export function buildGeminiRequest(request, ctx) {
 // The response half (spec 7 "Stream", "Thought signatures", "Usage"; spec 11): Code Assist's SSE
 // stream into the seam's provider events, and Google's error replies into provider failures.
 
-export const GEMINI_SKIP_REASONS = Object.freeze(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]);
+// Safety, recitation and filter stops are skipped stops, never refusals (spec 11 "Skipped stops",
+// the owner's rule: none is shown before the 5th in a row). A finish reason Google adds later
+// that names one of them is skipped too, rather than retried and surfaced.
+export const GEMINI_SKIP_REASONS = Object.freeze([
+  "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
+]);
+const SKIP_LIKE = /SAFETY|RECITATION|PROHIBITED|BLOCKLIST|SPII/;
 
 const count = (n) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0);
 
@@ -647,7 +653,7 @@ export function geminiDecoder(ctx) {
   function stopOf(reason) {
     if (reason === "STOP") return { kind: hadCall ? "tool_use" : "end_turn" };
     if (reason === "MAX_TOKENS") return { kind: "max_tokens" };
-    if (GEMINI_SKIP_REASONS.includes(reason)) return { kind: "skip", reason };
+    if (GEMINI_SKIP_REASONS.includes(reason) || SKIP_LIKE.test(reason)) return { kind: "skip", reason };
     return { kind: "retry_once", reason };
   }
 

@@ -292,7 +292,7 @@ test("finish reasons", () => {
   expect(finish(decodeAll(sseOf([{ response: { promptFeedback: { blockReason: "OTHER" } } }]))).stop).toEqual({ kind: "skip", reason: "blockReason: OTHER" });
 });
 test("safety, recitation and filter stops are skipped stops, never refusals", () => {
-  expect(GEMINI_SKIP_REASONS).toEqual(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]);
+  expect(GEMINI_SKIP_REASONS).toEqual(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION"]);
   const reasons = [...GEMINI_SKIP_REASONS.map((r) => [{ response: { candidates: [{ content: { parts: [{ text: "partial" }] }, finishReason: r }] } }]),
     ...["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "OTHER", "BLOCK_REASON_UNSPECIFIED"].map((r) => [{ response: { promptFeedback: { blockReason: r }, usageMetadata: { promptTokenCount: 9 } } }])];
   for (const events of reasons) {
@@ -311,6 +311,12 @@ test("a blockReason is a skipped stop whenever no candidate has a finish reason"
   expect(blocked([{ content: { parts: [{ text: "" }] } }, { index: 1 }]).stop).toEqual({ kind: "skip", reason: "blockReason: SAFETY" });
   // A candidate's own finish reason comes first.
   expect(blocked([{ content: { parts: [{ text: "x" }] }, finishReason: "STOP" }]).stop).toEqual({ kind: "end_turn" });
+});
+test("image safety reasons and unknown reasons that name a safety stop are skipped, not retried", () => {   // ruling 123 m3
+  const stop = (r) => finish(decodeAll(sseOf([turn([{ text: "x" }], { finishReason: r })]))).stop;
+  for (const r of ["IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "AUDIO_SAFETY", "NEW_BLOCKLIST_HIT", "SPII_V2", "PROHIBITED_TOPIC", "CITATION_RECITATION"])
+    expect(stop(r)).toEqual({ kind: "skip", reason: r });
+  for (const r of ["IMAGE_OTHER", "NO_IMAGE", "TOO_MANY_TOOL_CALLS"]) expect(stop(r)).toEqual({ kind: "retry_once", reason: r });
 });
 test("a skipped stop after a call still finishes its blocks", () => {
   const ev = decodeAll(sseOf([turn([{ thoughtSignature: "S", functionCall: { id: "call_1", name: "Read", args: {} } }]), turn([{ text: "" }], { finishReason: "SAFETY" })]));
