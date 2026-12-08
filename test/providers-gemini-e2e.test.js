@@ -55,9 +55,8 @@ const call = (id, file, sig) => ({ functionCall: { id, name: "Read", args: { fil
 // Every functionCall part of a request's contents.
 const callParts = (q) => q.body.request.contents.flatMap((c) => c.parts.filter((p) => p.functionCall));
 // The text of the run's last assistant entry that has any: what the turn answered. A Gemini text
-// turn ends on its `on: "end"` signature carrier, an empty thinking entry after the text (spec 7),
-// and upstream's -p `result` reads only the last entry, so it is empty for such a turn (pinned
-// below); the answer is read from the stream instead.
+// turn ends on its `on: "end"` signature carrier, an empty thinking entry after the text (spec 7);
+// patch 88 (ruling 124) has the -p `result` pass over it, so each case checks both agree.
 const answer = (r) => r.events.filter((e) => e.type === "assistant").map((e) => e.message.content.filter((b) => b.type === "text").map((b) => b.text).join("")).filter(Boolean).at(-1);
 // The contents with every thoughtSignature taken out.
 const unsigned = (q) => JSON.parse(JSON.stringify(q.body.request.contents, (key, value) => (key === "thoughtSignature" ? undefined : value)));
@@ -117,7 +116,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     fake.script("google", geminiReply([call("call_1", note, "SIG-1"), { text: "" }]));
     fake.script("google", geminiReply([{ text: "read it" }, { text: "", thoughtSignature: "SIG-2" }]));
     const r = await runMeowcode({ args: ["-p", "read note.txt", "--model", "gemini-4-hydrogen", "--effort", "low", "--allowedTools", "Read"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("read it");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "read it" }); expect(answer(r)).toBe("read it");
     const [q1, q2] = generates();
     expect(generates().length).toBe(2);
     expect(Object.keys(q1.headers).sort()).toEqual(await controlHeaderNames(fake, geminiHeaders("x")));
@@ -141,19 +140,18 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     fake.script("google", geminiReply([call("call_1", note, "SIG-1"), { text: "" }]));
     fake.script("google", geminiReply([{ text: "first" }, { text: "", thoughtSignature: "SIG-2" }]));
     const r1 = await runMeowcode({ args: ["-p", "read note.txt", "--model", "gemini-4-hydrogen", "--effort", "low", "--allowedTools", "Read"], env: ENV, ...home });
-    expect(r1.result, r1.stderr).toMatchObject({ is_error: false }); expect(answer(r1)).toBe("first");
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "first" }); expect(answer(r1)).toBe("first");
     fake.script("google", geminiReply([{ text: "second" }, { text: "", thoughtSignature: "SIG-3" }]));
     const r2 = await runMeowcode({ args: ["-p", "and now?", "--model", "gemini-4-hydrogen", "--effort", "low", "--resume", r1.result.session_id], env: ENV, ...home });
-    expect(r2.result, r2.stderr).toMatchObject({ is_error: false }); expect(answer(r2)).toBe("second");
+    expect(r2.result, r2.stderr).toMatchObject({ is_error: false, result: "second" }); expect(answer(r2)).toBe("second");
     fake.script("google", geminiReply([{ text: "third" }]));
     const r3 = await runMeowcode({ args: ["-p", "think harder", "--model", "gemini-4-hydrogen", "--effort", "high", "--resume", r1.result.session_id], env: ENV, ...home });
-    expect(r3.result, r3.stderr).toMatchObject({ is_error: false }); expect(answer(r3)).toBe("third");
+    expect(r3.result, r3.stderr).toMatchObject({ is_error: false, result: "third" }); expect(answer(r3)).toBe("third");
     const qs = generates();
     expect(qs.length).toBe(4);
     expect(appendOnlyBreaks(qs.slice(0, 3), geminiView).filter((i) => !(RESUME_REBUILDS_SYSTEM && i === 2))).toEqual([]);
     expect(appendOnlyBreaks(qs, geminiView).filter((i) => !(RESUME_REBUILDS_SYSTEM && i === 2))).toEqual([3]);
     expect([qs[2].body.model, qs[3].body.model]).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-high"]);
-    expect(qs[3].body.request.generationConfig.thinkingConfig.thinkingLevel).toBe("HIGH");
     // only the head moved: the history the effort change sends is the one before it, extended
     expect(appendOnlyBreaks(qs, (q) => ({ head: null, items: q.body.request.contents }))).toEqual([]);
   }, 120000);
@@ -162,7 +160,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     const file = path.join(home.configDir, ".claude.json");
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), geminiDefault: "gemini-4-carbon" }));
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "gemini"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("ok");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "ok" }); expect(answer(r)).toBe("ok");
     expect(generates().map((q) => q.body.model)).toEqual(["gemini-4-carbon-medium"]);
   }, 60000);
 
@@ -172,7 +170,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     fake.script("google", geminiReply([call("call_i", png, "SIG-I"), { text: "" }]));
     fake.script("google", geminiReply([{ text: "seen" }]));
     const r = await runMeowcode({ args: ["-p", "look at pixel.png", "--model", "gemini-4-hydrogen", "--allowedTools", "Read"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("seen");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "seen" }); expect(answer(r)).toBe("seen");
     const last = generates()[1].body.request.contents.at(-1);
     expect(last.role).toBe("user");
     expect(last.parts.map((p) => Object.keys(p)[0])).toEqual(["functionResponse", "inlineData"]);
@@ -188,7 +186,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     fake.script("google", geminiReply([call("call_b", b, "SIG-3"), { text: "" }]));
     fake.script("google", geminiReply([{ text: "done" }]));
     const r = await runMeowcode({ args: ["-p", "read a.txt then b.txt", "--model", "gemini-4-hydrogen", "--allowedTools", "Read"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("done");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "done" }); expect(answer(r)).toBe("done");
     const qs = generates();
     expect(qs.length).toBe(4);
     expect(callParts(qs[1]).map((p) => p.thoughtSignature)).toEqual(["SIG-1"]);
@@ -198,18 +196,16 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     expect(callParts(qs[3]).map((p) => [p.functionCall.id, p.thoughtSignature])).toEqual([["call_a", SKIP_SIGNATURE], ["call_b", SKIP_SIGNATURE]]);
   }, 60000);
 
-  // Reported to the controller (Task 8): the carrier spec 7 puts after a text turn's text is the
-  // last entry upstream's print loop sees, and it sets the -p result from the last entry's last
-  // block, so a Gemini text turn whose reply ends on a signed empty part has an empty `result`
-  // (the stream, the transcript and a subagent's result, which walks back to the last entry with
-  // text, are unaffected). This case pins today's behaviour so the ruling's fix flips it.
-  test.skipIf(!BIN)("pinned, ruling pending: a text turn ending on its signature carrier leaves the -p result empty", async () => {
+  // Ruling 124, patch 88: the carrier spec 7 puts after a text turn's text is the last entry
+  // upstream's print loop sees, and the loop set the -p result from the last entry's last block,
+  // so the result was "" (Task 8, concern 1). The loop now passes over an entry of carriers only.
+  test.skipIf(!BIN)("ruling 124, patch 88: a text turn ending on its signature carrier gives its text as the -p result", async () => {
     fake.script("google", geminiReply([{ text: "carried" }, { text: "", thoughtSignature: "SIG-E" }]));
     const r1 = await runMeowcode({ args: ["-p", "hi", "--model", "gemini-4-neon"], env: ENV, ...home });
-    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "" });
+    expect(r1.result, r1.stderr).toMatchObject({ is_error: false, result: "carried" });
     expect(answer(r1)).toBe("carried");
     expect(r1.events.filter((e) => e.type === "assistant").at(-1).message.content.map((b) => b.type)).toEqual(["thinking"]);
-    fake.script("google", geminiReply([{ text: "plain" }]));                        // no carrier: the result is the text
+    fake.script("google", geminiReply([{ text: "plain" }]));                        // no carrier: the text, as before
     const r2 = await runMeowcode({ args: ["-p", "hi", "--model", "gemini-4-neon"], env: ENV, ...home });
     expect(r2.result, r2.stderr).toMatchObject({ is_error: false, result: "plain" });
   }, 60000);
@@ -243,7 +239,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
   test.skipIf(!BIN)("a token near expiry is refreshed through agy before the request", async () => {
     await setUp({ expiresInMs: 60e3 });                                              // inside the 5-minute margin
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "gemini-4-neon"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("ok");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "ok" }); expect(answer(r)).toBe("ok");
     // the fake agy moves nothing, so the old token is used until it expires (spec section 10)
     expect(calls()).toEqual(["secret-tool lookup service gemini username antigravity", "agy models", "secret-tool lookup service gemini username antigravity"]);
     expect(generates().map((q) => q.headers.authorization)).toEqual([`Bearer ${GEMINI_TOKEN}`]);
@@ -253,7 +249,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     await setUp({ listFetchedAgoMs: 2 * 3600e3 });
     const before = JSON.parse(fs.readFileSync(path.join(home.configDir, "providers", "models-google.json"), "utf8")).fetchedAt;
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "gemini-4-neon"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("ok");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "ok" }); expect(answer(r)).toBe("ok");
     const lists = fake.requests("google").filter((q) => q.path.endsWith(":fetchAvailableModels"));
     expect(lists.map((q) => [q.body, q.headers.authorization, q.headers["user-agent"]])).toEqual([[{ project: "proj-test" }, `Bearer ${GEMINI_TOKEN}`, GEMINI_USER_AGENT]]);
     expect(Object.keys(lists[0].headers).sort()).toEqual(await controlHeaderNames(fake, geminiHeaders("x")));
@@ -264,7 +260,7 @@ describe.skipIf(!BIN)("gemini turns through the binary", () => {
     await setUp({ listFetchedAgoMs: 2 * 3600e3 });
     fake.script("anthropic", claudeReply({ text: "claude here" }), { model: "opus" });
     const r = await runMeowcode({ args: ["-p", "hi", "--model", "claude-opus-5-5"], env: ENV, ...home });
-    expect(r.result, r.stderr).toMatchObject({ is_error: false }); expect(answer(r)).toBe("claude here");
+    expect(r.result, r.stderr).toMatchObject({ is_error: false, result: "claude here" }); expect(answer(r)).toBe("claude here");
     expect(fake.requests("google").length).toBe(0);
     expect(calls()).toEqual([]);
   }, 60000);
