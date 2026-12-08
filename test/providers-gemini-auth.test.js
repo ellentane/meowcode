@@ -89,7 +89,7 @@ test("each failure kind and its message", async () => {                         
   const cases = [
     [[{ missing: true }], "keyring_missing", "No Secret Service keyring is reachable (secret-tool is not installed (package libsecret)). Meowcode reads agy's login only from the keyring."],
     [[{ code: 1, stderr: "Cannot autolaunch D-Bus without X11 $DISPLAY\n" }], "keyring_missing", "No Secret Service keyring is reachable (Cannot autolaunch D-Bus without X11 $DISPLAY). Meowcode reads agy's login only from the keyring."],
-    [[{ code: 1, stdout: "", stderr: "" }], "agy_signed_out", "agy is not signed in: run `agy` in a terminal and sign in with your Google account, then run /gemini login."],
+    [[{ code: 1, stdout: "", stderr: "" }], "agy_signed_out", "Gemini couldn't read agy's login: agy is signed out or the keyring is locked. Unlock it, or sign in to agy again, then run /gemini login."],
     [[{ code: 1, stderr: "secret-tool: Cannot get secret of a locked object" }], "keyring_locked", "The keyring is locked. Unlock it (your desktop session's login keyring), then try again."],
     [[ok("not json")], "login_unreadable", "agy's keyring entry is not in a form Meowcode knows; agy may have changed it."],
     [[ok(item("gg-1", -60e3))], "agy_missing", "agy (the Antigravity CLI) is not installed or not on PATH. Install it, run `agy` once and sign in, then run /gemini login.", { agyOnPath: false }],

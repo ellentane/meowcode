@@ -36,7 +36,9 @@ export const AUTH_MESSAGES = Object.freeze({
   not_linked: () => "Gemini models need `/gemini login`",
   platform: () => "Gemini linking reads agy's login from the Secret Service keyring, which this version supports on Linux only.",
   agy_missing: () => "agy (the Antigravity CLI) is not installed or not on PATH. Install it, run `agy` once and sign in, then run /gemini login.",
-  agy_signed_out: () => "agy is not signed in: run `agy` in a terminal and sign in with your Google account, then run /gemini login.",
+  // A silent exit 1 from secret-tool: no item, or a locked keyring whose unlock prompt was dismissed
+  // (controller ruling 119), so the text names both.
+  agy_signed_out: () => "Gemini couldn't read agy's login: agy is signed out or the keyring is locked. Unlock it, or sign in to agy again, then run /gemini login.",
   keyring_locked: () => "The keyring is locked. Unlock it (your desktop session's login keyring), then try again.",
   keyring_missing: (detail) => `No Secret Service keyring is reachable (${detail}). Meowcode reads agy's login only from the keyring.`,
   login_unreadable: () => "agy's keyring entry is not in a form Meowcode knows; agy may have changed it.",
