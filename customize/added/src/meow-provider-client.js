@@ -13,6 +13,7 @@
 // and, once upstream has decided the session is interactive (patch 82 calls
 // startUpDecided), lists the account's models when the cached list is stale and the stored
 // token is still good.
+import { cacheKeyOf } from "./meow-cache-key-id.js";
 import { cacheMonitor } from "./meow-cache-monitor.js";
 import { registryEntry, reloadForeignList, setForeignLog, setForeignSettingsReader } from "./meow-models.js";
 import { REFRESH_AHEAD_S, activeRecord, createOpenAIAuth, isSignedIn, readStore, upgradeStoreFile } from "./meow-openai-auth.js";
@@ -26,7 +27,11 @@ import { setSubagentSettingsReader } from "./meow-subagent-guide.js";
 import { acquireFileLock } from "./settings/policy/managed-settings-policy.js";
 import { isCleanupDraining, logDebug, registerExitCleanup } from "./utils/filesystem/safe-path-io.js";
 import { getAxiosProxyOptions } from "./vendor/axios/axios.js";
-import { currentSessionId } from "./vendor/lodash/is-equal.js";
+
+// The id a request's cache key is made from lives in a module with no side effects, so the
+// upstream files that build agent contexts import it from there (meow-cache-key-id.js); it is
+// handed out here too, as before.
+export { cacheKeyOf };
 
 export const PLACEHOLDER_BASE_URL = "http://meowcode-provider.invalid";
 
@@ -68,15 +73,6 @@ function timeoutMs() {
 }
 
 const nonEmpty = (value) => typeof value === "string" && value !== "";
-
-// The id a request's provider cache key is made from: a fork that continues its parent's prefix
-// carries the parent's id as meowCacheKey (Plan 1c); otherwise the agent's own id (the main
-// loop's agentId is the session id, createMainAgentContext); otherwise the session id.
-export function cacheKeyOf(agentContext) {
-  if (nonEmpty(agentContext?.meowCacheKey)) return agentContext.meowCacheKey;
-  if (nonEmpty(agentContext?.agentId)) return agentContext.agentId;
-  return currentSessionId();
-}
 
 // The ctx createProviderFetch gets. cacheKey is a salted hash of cacheKeyOf's id
 // (meow-provider-cache-key.js), never the id the first-party API also receives, and it is the
