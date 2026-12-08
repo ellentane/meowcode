@@ -58,10 +58,10 @@ function ageText(seconds) {
 
 // The gpt alias keeps its target for the whole process (aliasTarget), even once a refresh drops
 // it from the list: /model gpt is then refused until a restart picks the target again.
-const RE_PICK = "restart Meowcode to re-pick";
+export const RE_PICK = "restart Meowcode to re-pick";
 // Ids compare without case (the registry keys them in lower case, a list may not); no rows at all
 // says nothing about the target.
-const dropped = (target, rows) =>
+export const dropped = (target, rows) =>
   typeof target === "string" && Array.isArray(rows) && rows.length > 0 && !rows.some((row) => typeof row?.id === "string" && row.id.toLowerCase() === target.toLowerCase());
 
 // store: the token file as readStore gives it (or null); now: ms; summary: cacheSummary();
@@ -281,7 +281,7 @@ export function runWork({ work, failure, onDone }) {
 
 // The one line /openai models and /openai logout show while they work. Esc does not stop the work,
 // it says so.
-function WorkPanel({ line, work, failure, onDone }) {
+export function WorkPanel({ line, work, failure, onDone }) {
   const [noted, setNoted] = useState(false);
   useEffect(() => {
     const run = runWork({ work, failure, onDone });

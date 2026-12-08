@@ -19,10 +19,12 @@ const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : 
 const ENGINE = "meowcode-engine.js";
 const present = !!SRC && fs.existsSync(`${SRC}/${ENGINE}`);
 
-// The engine without patch 81: its definition and both places it is named in upstream's lists.
+// The engine without patch 81: the two definitions and both places each is named in upstream's lists.
+// /gemini goes first (its definition sits behind /openai's), then /openai.
 function unpatchOpenai(text) {
-  const out = text.replace(/^var openaiCommand = \{\n(?:  [^\n]*\n)*\};\n/m, "").replaceAll("openaiCommand, ", "");
-  if (out.includes("openaiCommand")) throw new Error("the engine still holds some of patch 81 after taking it out");
+  const out = text.replace(/^var geminiCommand = \{\n(?:  [^\n]*\n)*\};\n/m, "").replaceAll("geminiCommand, ", "")
+    .replace(/^var openaiCommand = \{\n(?:  [^\n]*\n)*\};\n/m, "").replaceAll("openaiCommand, ", "");
+  if (out.includes("openaiCommand") || out.includes("geminiCommand")) throw new Error("the engine still holds some of patch 81 after taking it out");
   return out;
 }
 
@@ -64,17 +66,30 @@ describe.skipIf(!present)("/openai on the built tree", () => {
 
   test("registered right after /cat", () => roundTrip(patch, { src: SRC, files: [ENGINE], patchId: "openai-command", unpatch: unpatchOpenai }), 120000);
 
-  test("the patch's assert refuses an engine where /openai is missing or has moved off /cat", async () => {
+  test("/gemini is registered right after /openai, in the command list and the interactive set, as a local-jsx command that needs ink", () => {
+    const text = fs.readFileSync(path.join(SRC, ENGINE), "utf8");
+    expect(text.split("catCommand, openaiCommand, geminiCommand, ").length - 1).toBe(2);
+    expect(/^var geminiCommand = \{\n  type: "local-jsx",\n  name: "gemini",\n  description: "[^"\n]+",\n  argumentHint: "\[login\|status\|logout\|models\]",\n  requires: \{ ink: true \},\n  load: \(\) => import\("[^"\n]*commands\/gemini-command\.js"\)\n\};\n/m.test(text)).toBe(true);
+    expect(text.indexOf("\nvar openaiCommand = {")).toBeLessThan(text.indexOf("\nvar geminiCommand = {"));
+  });
+
+  test("the patch's assert refuses an engine where /openai or /gemini is missing or has moved off /cat", async () => {
     const { treeFrom, removeTrees } = await import("./support/patch-tree.js");
     const { AnchorMissing } = await import("../tools/fork/lib/patch.js");
     const text = fs.readFileSync(path.join(SRC, ENGINE), "utf8");
     const trees = [treeFrom(SRC, { [ENGINE]: unpatchOpenai(text) }), treeFrom(SRC, { [ENGINE]: text.replace("catCommand, openaiCommand, ", "openaiCommand, catCommand, ") })];
+    // /gemini alone missing (its definition, or its name in either list), or ahead of /openai
+    const geminiBlock = /^var geminiCommand = \{\n(?:  [^\n]*\n)*\};\n/m.exec(text)[0];
+    trees.push(treeFrom(SRC, { [ENGINE]: text.replace(geminiBlock, "") }));
+    trees.push(treeFrom(SRC, { [ENGINE]: text.replace("openaiCommand, geminiCommand, ", "openaiCommand, ") }));
+    trees.push(treeFrom(SRC, { [ENGINE]: text.replace("openaiCommand, geminiCommand, ", "geminiCommand, openaiCommand, ") }));
     // a second definition (a patch applied twice some other way) is refused too
     const block = /^var openaiCommand = \{\n(?:  [^\n]*\n)*\};\n/m.exec(text)[0];
     trees.push(treeFrom(SRC, { [ENGINE]: text.replace(block, block + block) }));
     try {
       for (const tree of trees) await expect(patch.assert(tree)).rejects.toBeInstanceOf(AnchorMissing);
       await expect(patch.assert(trees.at(-1))).rejects.toThrow(/defined 2 times/);
+      await expect(patch.assert(trees[2])).rejects.toThrow(/geminiCommand definition missing/);
     } finally { removeTrees(trees); }
   }, 120000);
 

@@ -2,6 +2,8 @@
 // see where that stands, sign out, list the plan's models. Registered the way patch 70 registers
 // /cat, in the built-in command list and the interactive-commands set, right after /cat. Its
 // sign-in panel is a local-jsx screen like /update's; the text subcommands answer through onDone.
+// /gemini (commands/gemini-command.js) goes in right after /openai, the same way: link agy's Google
+// login, its status, unlink, the account's models, behind a one-line waiting panel.
 import { functionContaining, specifier, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const NEEDLE = 'getCommandsForGroup("fleetFork")';
@@ -17,6 +19,18 @@ const DEF = (file) => `var openaiCommand = {
   load: () => import("${specifier(file, "commands/openai-command.js")}")
 };
 `;
+
+const GEMINI_DEF = (file) => `var geminiCommand = {
+  type: "local-jsx",
+  name: "gemini",
+  description: "Gemini on your Antigravity plan: link agy's login, status, unlink, models",
+  argumentHint: "[login|status|logout|models]",
+  requires: { ink: true },
+  load: () => import("${specifier(file, "commands/gemini-command.js")}")
+};
+`;
+// the names this patch puts after /cat, in order
+const NAMES = ["openaiCommand, ", "geminiCommand, "];
 
 function locate(text, fn) {
   const list = text.indexOf("return [", fn.bodyStart);
@@ -34,28 +48,43 @@ export default {
   async apply(tree) {
     const fn = await functionContaining(tree, NEEDLE);
     let text = tree.read(fn.file);
-    if (!text.includes("var openaiCommand = {")) {
+    const hasOpenai = text.includes("var openaiCommand = {"), hasGemini = text.includes("var geminiCommand = {");
+    if (!hasOpenai || !hasGemini) {
       const { l, s, inList, inSet } = locate(text, fn);
       if (!inList || !inSet) throw new AnchorMissing("/update, /subagents and /cat (patches 40, 67, 70) do not open the command list and the interactive set");
-      const set = s + inSet[0].length, list = l + inList[0].length;
-      text = text.slice(0, set) + "openaiCommand, " + text.slice(set);
-      text = text.slice(0, list) + "openaiCommand, " + text.slice(list);
-      // The definition goes in front of /cat's, not in front of the function: patches applied
-      // after this one (74 adds /route there) then land behind it, as they do when this patch is
+      // The names go in after /cat, openai then gemini; one already there stays where it is. The set
+      // (later in the file) is edited before the list, so the list's offset still holds.
+      const place = (at, prefix) => {
+        let p = at + prefix.length, out = "";
+        for (const name of NAMES) {
+          if (text.startsWith(name, p)) p += name.length;
+          else { out += name; }
+        }
+        return { p, out };
+      };
+      const inSetAt = place(s, inSet[0]), inListAt = place(l, inList[0]);
+      text = text.slice(0, inSetAt.p) + inSetAt.out + text.slice(inSetAt.p);
+      text = text.slice(0, inListAt.p) + inListAt.out + text.slice(inListAt.p);
+      // The definitions go in front of /cat's, not in front of the function: patches applied
+      // after this one (74 adds /route there) then land behind them, as they do when this patch is
       // not in the tree yet, so a patch's round trip rebuilds the same text.
       const catAt = text.indexOf("\nvar catCommand = {");
       if (catAt < 0) throw new AnchorMissing("catCommand's definition (patch 70) not found");
-      tree.write(fn.file, text.slice(0, catAt + 1) + DEF(fn.file) + text.slice(catAt + 1));
+      text = text.slice(0, catAt + 1) + (hasOpenai ? "" : DEF(fn.file)) + (hasGemini ? "" : GEMINI_DEF(fn.file)) + text.slice(catAt + 1);
+      tree.write(fn.file, text);
     }
   },
   async assert(tree) {
     const fn = await functionContaining(tree, NEEDLE);
     const text = tree.read(fn.file);
     if (!text.includes(DEF(fn.file))) throw new AnchorMissing("openaiCommand definition missing (or importing the command from the wrong path)");
-    const defs = text.split("var openaiCommand = {").length - 1;
-    if (defs !== 1) throw new AnchorMissing(`openaiCommand is defined ${defs} times, not once`);
+    if (!text.includes(GEMINI_DEF(fn.file))) throw new AnchorMissing("geminiCommand definition missing (or importing the command from the wrong path)");
+    for (const name of ["openaiCommand", "geminiCommand"]) {
+      const defs = text.split(`var ${name} = {`).length - 1;
+      if (defs !== 1) throw new AnchorMissing(`${name} is defined ${defs} times, not once`);
+    }
     const { l, s, inList, inSet } = locate(text, fn);
-    if (!inList || !text.startsWith("openaiCommand, ", l + inList[0].length)) throw new AnchorMissing("openaiCommand not in the command list after /cat");
-    if (!inSet || !text.startsWith("openaiCommand, ", s + inSet[0].length)) throw new AnchorMissing("openaiCommand not in the interactive commands set after /cat");
+    if (!inList || !text.startsWith(NAMES.join(""), l + inList[0].length)) throw new AnchorMissing("openaiCommand, geminiCommand not in the command list after /cat");
+    if (!inSet || !text.startsWith(NAMES.join(""), s + inSet[0].length)) throw new AnchorMissing("openaiCommand, geminiCommand not in the interactive commands set after /cat");
   },
 };
