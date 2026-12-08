@@ -13,7 +13,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, providerChange, legacyRecord, carriedRecords, heldCalls, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -648,7 +648,7 @@ suite("the launch clamp on a registry id", () => {
 // A resumed agent stays on the registry id it ran on (ruling 104, D2) and never crosses providers
 // (ruling 105): its sidecar records the model and its provider (modelRecord, patch 84's record
 // line), and the resume takes a registry id (resumedModel) and checks the provider of the model its
-// resolution gives (providerChange), never what the alias resolves to in the new process.
+// resolution gives (resumeChange), never what the alias resolves to in the new process.
 suite("a resumed agent's model", () => {
   beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
   afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
@@ -676,7 +676,7 @@ suite("a resumed agent's model", () => {
       for (const m of OUR_IDS) {
         const saved = sidecar(m);
         expect(resumedModel(saved)).toEqual({ provider: "native", id: m });
-        expect(providerChange(saved, "claude-opus-5-5")).toBeNull();
+        expect(resumeChange(saved, "claude-opus-5-5")).toBeNull();
       }
       expect(read.mock.calls.filter(([f]) => String(f).includes(`${configDir}`))).toEqual([]);
     } finally { read.mockRestore(); }
@@ -714,28 +714,29 @@ suite("a resumed agent's model", () => {
   test("a resume never lands on another provider's model (ruling 105)", () => {
     const ours = sidecar("claude-opus-5-5"), gpt = sidecar("gpt-6.2-sol");
     // our model, then a parent now on GPT (inherit), or a fallback to it: refused, naming both models
-    expect(providerChange(ours, "gpt-6.2-sol")).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
-    expect(providerChange(ours, "gpt")).toBe(CROSS("claude-opus-5-5", "gpt"));
+    expect(resumeChange(ours, "gpt-6.2-sol")?.message).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
+    expect(resumeChange(ours, "gpt-6.2-sol")?.kind).toBe("provider");                         // logged apart from a model change (m3)
+    expect(resumeChange(ours, "gpt")?.message).toBe(CROSS("claude-opus-5-5", "gpt"));
     // a GPT run (a fork of a GPT parent), then a parent now on one of ours
-    expect(providerChange(gpt, "claude-sonnet-5-5")).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
+    expect(resumeChange(gpt, "claude-sonnet-5-5")?.message).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
     // within one provider, upstream's resolution stands
-    expect(providerChange(ours, "claude-sonnet-5-5")).toBeNull();
-    expect(providerChange(ours, "haiku")).toBeNull();
-    expect(providerChange(gpt, "gpt-6.2-sol")).toBeNull();
+    expect(resumeChange(ours, "claude-sonnet-5-5")).toBeNull();
+    expect(resumeChange(ours, "haiku")).toBeNull();
+    expect(resumeChange(gpt, "gpt-6.2-sol")).toBeNull();
     // ruling 108: a registry id resumes on that id only, fork or not (here: a forced env model)
-    expect(providerChange(gpt, "gpt-6-luna")).toBe("it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead");
+    expect(resumeChange(gpt, "gpt-6-luna")).toEqual({ kind: "model", message: "it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead" });
     // ruling 107: a fork that ran on a registry id resumes on that id only; a fork of ours keeps upstream's resolution
     const MOVED = (ran, now) => `it ran on ${ran} and would now run on ${now}, its parent's model now; a resumed fork never switches model, so start a new agent instead`;
-    expect(providerChange(gpt, "gpt-6-luna", true)).toBe(MOVED("gpt-6.2-sol", "gpt-6-luna"));
-    expect(providerChange(gpt, "gpt-6.2-sol", true)).toBeNull();
-    expect(providerChange(gpt, " GPT-6.2-SOL ", true)).toBeNull();
-    expect(providerChange(gpt, "claude-sonnet-5-5", true)).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
-    expect(providerChange(ours, "claude-sonnet-5-5", true)).toBeNull();
-    expect(providerChange(ours, "gpt-6.2-sol", true)).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
-    expect(providerChange(gpt, "gpt-6-luna", "yes")).toBe(providerChange(gpt, "gpt-6-luna"));     // only a fork flag of true words it as a fork
+    expect(resumeChange(gpt, "gpt-6-luna", true)?.kind).toBe("model"); expect(resumeChange(gpt, "gpt-6-luna", true)?.message).toBe(MOVED("gpt-6.2-sol", "gpt-6-luna"));
+    expect(resumeChange(gpt, "gpt-6.2-sol", true)).toBeNull();
+    expect(resumeChange(gpt, " GPT-6.2-SOL ", true)).toBeNull();
+    expect(resumeChange(gpt, "claude-sonnet-5-5", true)?.message).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
+    expect(resumeChange(ours, "claude-sonnet-5-5", true)).toBeNull();
+    expect(resumeChange(ours, "gpt-6.2-sol", true)?.message).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
+    expect(resumeChange(gpt, "gpt-6-luna", "yes")).toEqual(resumeChange(gpt, "gpt-6-luna"));     // only a fork flag of true words it as a fork
     // no record (a legacy sidecar, or one this build can't read), or no model: nothing to check
-    for (const meta of [undefined, {}, { model: "gpt" }, { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }]) expect(providerChange(meta, "claude-opus-5-5"), JSON.stringify(meta)).toBeNull();
-    expect(providerChange(ours, undefined)).toBeNull();
+    for (const meta of [undefined, {}, { model: "gpt" }, { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }]) expect(resumeChange(meta, "claude-opus-5-5"), JSON.stringify(meta)).toBeNull();
+    expect(resumeChange(ours, undefined)).toBeNull();
   });
   test("a sidecar without a record, or one this build can't read, resolves as before (null)", () => {
     for (const meta of [undefined, null, {}, { model: "gpt" }, { model: "gpt", meowLaunch: { model: "gpt-6.2-sol" } }, { meowModel: null }, { meowModel: "gpt-6.2-sol" },

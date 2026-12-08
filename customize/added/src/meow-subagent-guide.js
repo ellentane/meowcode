@@ -288,7 +288,7 @@ function recordOf(meta) {
 //     before any request. An id no source owns any more (its list and the ledger both lost), or
 //     another provider owns now, is unlisted for the provider it ran on;
 //   - a model of ours: { provider: NATIVE_PROVIDER, id }, no pin: the resume resolves the model as
-//     upstream does, and providerChange keeps it to our models. Only where upstream has nothing to
+//     upstream does, and resumeChange keeps it to our models. Only where upstream has nothing to
 //     resolve it from (a sidecar with no `model`: the worktree cleanup's rewrite, or upstream's
 //     record of a resolved model switched off) does the resume take `id`, the model it ran on,
 //     rather than the parent's (ruling 108);
@@ -305,7 +305,9 @@ export function resumedModel(meta) {
   return refusal ? { provider: record.provider, refuse: refusal.message } : { provider: record.provider, model: record.id };
 }
 
-// Why a resume must not run on `model`, the model its resolution gave, or null. Ruling 105: a
+// Why a resume must not run on `model`, the model its resolution gave, or null: { kind, message },
+// `kind` "provider" for a provider crossing and "model" for another id of the provider (each logged
+// under its own code). Ruling 105: a
 // resume never crosses providers, so the sidecar's record must name `model`'s provider. Rulings 107
 // and 108: an agent that ran on a registry id resumes on that id only, whatever gave it another one
 // (a fork's parent now on a newer model of the same provider, or CLAUDE_CODE_SUBAGENT_MODEL_FORCE,
@@ -314,14 +316,15 @@ export function resumedModel(meta) {
 // keeps upstream's resolution within our models. A sidecar without a readable record (written
 // before the record existed) is not checked.
 const sameId = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-export function providerChange(meta, model, fork = false) {
+export function resumeChange(meta, model, fork = false) {
   const record = recordOf(meta);
   if (record === null || typeof model !== "string") return null;
-  if (runProvider(model) !== record.provider) return `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
+  if (runProvider(model) !== record.provider) return { kind: "provider", message: `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead` };
   if (record.provider !== NATIVE_PROVIDER && !sameId(model, record.id)) {
-    return fork === true
+    const message = fork === true
       ? `it ran on ${record.id} and would now run on ${model}, its parent's model now; a resumed fork never switches model, so start a new agent instead`
       : `it ran on ${record.id} and would now run on ${model}; a resumed agent never switches model, so start a new agent instead`;
+    return { kind: "model", message };
   }
   return null;
 }

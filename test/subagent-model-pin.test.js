@@ -109,7 +109,7 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     expect(args).toMatch(new RegExp(`^ +model: ${esc(model)},$`, "m"));
     expect(args.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^ +onModelRestricted: ${esc(HOLD)}.*\\)$`));
     expect(between.split("startAgentRun(").length).toBe(2);                      // no other resolution in between
-    const g = /^ *let meowCross = (\w+)\?\.isObserver \? null : providerChange\(\1, (\w+)\.model, (\w+)\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
+    const g = /^ *let meowCross = (\w+)\?\.isObserver \? null : resumeChange\(\1, (\w+)\.model, (\w+)\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", meowCross\.kind === "model" \? "subagent_resume_model_changed" : "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\.message\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
     expect(g && [g[1], g[2], g[3], g[4], g[5], g[6]]).toEqual([meta, facts, isFork, log, opts, release]);
     class ResumeAgentStateError extends Error {}
     // `resolve(model)` stands for upstream's resolution: the model it gives, and a restricted-model warning it may give
@@ -119,9 +119,9 @@ suite("a resumed agent stays on its registry model and its provider", () => {
 let ${facts} = (() => { let r = resolve(${model}); let warn = ${HOLD}() => calls.push(["warning", r.warning])); if (r.warning) warn(); return { model: r.model }; })();
 ${code(guardLine)}
 return ${model};`;
-      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "legacyRecord", "providerChange", "heldCalls", "logDebug", "ResumeAgentStateError", "start", "resolve", "calls", body);
+      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "legacyRecord", "resumeChange", "heldCalls", "logDebug", "ResumeAgentStateError", "start", "resolve", "calls", body);
       try {
-        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, guide.legacyRecord, guide.providerChange, guide.heldCalls, (t) => calls.push(["debug", t]), ResumeAgentStateError, start, resolve, calls), calls };
+        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, guide.legacyRecord, guide.resumeChange, guide.heldCalls, (t) => calls.push(["debug", t]), ResumeAgentStateError, start, resolve, calls), calls };
       } catch (e) {
         return { refused: e instanceof ResumeAgentStateError ? e.message : e, calls };
       }
@@ -167,7 +167,7 @@ return ${model};`;
     const run = resumeRun();
     // CLAUDE_CODE_SUBAGENT_MODEL_FORCE drops the tool model: the pinned gpt-6.2-sol resolves to the env's gpt-6-luna
     const forced = () => ({ model: "gpt-6-luna", warning: "w" });
-    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: forced })).toEqual({ refused: "it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead", calls: [["log", true, "subagent_launch", "subagent_resume_provider_changed"], ["release"]] });
+    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: forced })).toEqual({ refused: "it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead", calls: [["log", true, "subagent_launch", "subagent_resume_model_changed"], ["release"]] });
     // the forced model being the pinned one is no change
     expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: () => ({ model: "gpt-6.2-sol" }) })).toEqual({ model: "gpt-6.2-sol", calls: [] });
     // our models keep upstream's resolution within them, the forced env included
@@ -176,7 +176,7 @@ return ${model};`;
   test("a fork that ran on a registry id is refused on any other id of that provider (ruling 107)", () => {
     const run = resumeRun();
     const MOVED = (ran, now) => `it ran on ${ran} and would now run on ${now}, its parent's model now; a resumed fork never switches model, so start a new agent instead`;
-    const refused = (ran, now) => ({ refused: MOVED(ran, now), calls: [["log", true, "subagent_launch", "subagent_resume_provider_changed"], ["release"]] });
+    const refused = (ran, now) => ({ refused: MOVED(ran, now), calls: [["log", true, "subagent_launch", "subagent_resume_model_changed"], ["release"]] });
     // its GPT parent now on another listed GPT model, with a held warning that is never shown
     expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna", warning: "w" }) })).toEqual(refused("gpt-6.2-sol", "gpt-6-luna"));
     // the same with its recorded id no longer listed: still the model text, not a resume elsewhere
@@ -222,7 +222,7 @@ return ${model};`;
     expect(head).toMatch(new RegExp(`\\nasync function resumeInProcessTeammate\\(\\{\\n(?: +\\w+,\\n)*? +${esc(meta)},\\n(?: +\\w+,?\\n)*\\}\\) \\{\\n$`));
     // the guard: right before the model the resume hands on, resolved as the teammate's runner will
     expect(after(text, guardLine).split("\n")[0]).toBe(`  let requestedModel = typeof ${meta}.model === "string" ? ${meta}.model : undefined;`);
-    const g = /^ *let meowCross = providerChange\((\w+), resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, \1\.model, undefined, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: getEffectiveToolPermissionContext\(\3\)\.mode, setting: \3\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \3\.rootToolSurface\.mainLoopModel \}\) \}\)\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", "provider_changed"\); throw new TelemetrySafeError\(meowCross, "teammate resume refused: its provider changed"\); \} /.exec(guardLine);
+    const g = /^ *let meowCross = resumeChange\((\w+), resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, \1\.model, undefined, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: getEffectiveToolPermissionContext\(\3\)\.mode, setting: \3\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \3\.rootToolSurface\.mainLoopModel \}\) \}\)\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", meowCross\.kind === "model" \? "model_changed" : "provider_changed"\); throw new TelemetrySafeError\(meowCross\.message, meowCross\.kind === "model" \? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"\); \} /.exec(guardLine);
     expect(g?.[1]).toBe(meta);
     const [, , def, tuc] = g;
     const start = text.slice(text.indexOf(guardLine), text.indexOf("[resumeInProcessTeammate] spawn failed") + 20000);
@@ -232,10 +232,10 @@ return ${model};`;
     return (sidecarMeta, { leader = "claude-opus-5-5", definitionModel, resolve = (f, p, t) => t ?? f ?? p } = {}) => {
       const calls = [];
       const ctx = { rootToolSurface: { mainLoopModel: leader, getPlanModeSetting: () => undefined } };
-      const fn = new Function(meta, def, tuc, "resumedModel", "providerChange", "resolveSubagentModel", "getPlanModeModel", "getEffectiveToolPermissionContext", "logFeatureFailure", "TelemetrySafeError",
+      const fn = new Function(meta, def, tuc, "resumedModel", "resumeChange", "resolveSubagentModel", "getPlanModeModel", "getEffectiveToolPermissionContext", "logFeatureFailure", "TelemetrySafeError",
         `${code(line)}\n${code(guardLine)}\nreturn ${meta};`);
       try {
-        return { meta: fn(sidecarMeta, { model: definitionModel }, ctx, guide.resumedModel, guide.providerChange, resolve, ({ mainLoopModel }) => mainLoopModel, () => ({ mode: "default" }), (...a) => calls.push(a), TelemetrySafeError), calls };
+        return { meta: fn(sidecarMeta, { model: definitionModel }, ctx, guide.resumedModel, guide.resumeChange, resolve, ({ mainLoopModel }) => mainLoopModel, () => ({ mode: "default" }), (...a) => calls.push(a), TelemetrySafeError), calls };
       } catch (e) {
         return { refused: e instanceof TelemetrySafeError ? [e.message, e.telemetryMessage] : e, calls };
       }
@@ -254,7 +254,7 @@ return ${model};`;
     expect(run(ours, { leader: "gpt-6.2-sol" })).toEqual({ meta: { ...ours, model: "claude-sonnet-5-5" }, calls: [] });
     // a pinned teammate whose resolution gives another GPT id (a forced env model): refused (ruling 108)
     newProcess(ROWS);
-    expect(run(saved, { resolve: () => "gpt-6-luna" })).toEqual({ refused: ["it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead", "teammate resume refused: its provider changed"], calls: [["swarm_in_process_resume", "provider_changed"]] });
+    expect(run(saved, { resolve: () => "gpt-6-luna" })).toEqual({ refused: ["it ran on gpt-6.2-sol and would now run on gpt-6-luna; a resumed agent never switches model, so start a new agent instead", "teammate resume refused: its model changed"], calls: [["swarm_in_process_resume", "model_changed"]] });
     // no record: the sidecar as it was
     const old = { taskKind: "in_process_teammate", name: "helper", model: "gpt-6.2-sol" };
     expect(run(old)).toEqual({ meta: old, calls: [] });
@@ -281,7 +281,7 @@ return ${model};`;
       for (const key of keys) expect(marked(rel, key), `${rel} ${key}`).toHaveLength(1);
     }
     expect(read(RESUME).split(HOLD).length).toBe(2);
-    for (const [rel, names] of [[RESUME, ["resumedModel", "legacyRecord", "heldCalls", "providerChange"]], [SEND, ["resumedModel", "providerChange"]], [TRANSCRIPT, ["modelRecord", "carriedRecords"]]]) {
+    for (const [rel, names] of [[RESUME, ["resumedModel", "legacyRecord", "heldCalls", "resumeChange"]], [SEND, ["resumedModel", "resumeChange"]], [TRANSCRIPT, ["modelRecord", "carriedRecords"]]]) {
       for (const name of names) expect(read(rel), `${rel} ${name}`).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
     }
     expect(read(SEND)).toMatch(/^import \{ resolveSubagentModel \} from "[./]*meowcode-engine\.js";$/m);
@@ -290,7 +290,7 @@ return ${model};`;
 
   // the hold wraps upstream's own line, which removing marked lines can't undo: it is unwrapped,
   // then the marked lines and the imports only they used go
-  const OWN_IMPORTS = ["modelRecord", "carriedRecords", "resumedModel", "legacyRecord", "heldCalls", "providerChange", "resolveSubagentModel", "getPlanModeModel"];
+  const OWN_IMPORTS = ["modelRecord", "carriedRecords", "resumedModel", "legacyRecord", "heldCalls", "resumeChange", "resolveSubagentModel", "getPlanModeModel"];
   const unpatch = (text) => {
     let out = text.split("\n").map((l) => (l.includes(`onModelRestricted: ${HOLD}`) ? l.replace(HOLD, "").replace(/\)$/, "") : l)).filter((l) => !l.includes(`// meowcode: ${ID} `)).join("\n");
     for (const name of OWN_IMPORTS) {

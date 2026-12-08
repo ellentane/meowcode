@@ -34,12 +34,12 @@
 //             through heldCalls: a warning it gives is held until the provider is checked, so a
 //             refused resume never shows one;
 //   guard     right after that resolution: a model of another provider than the recorded one
-//             (providerChange) refuses the resume the same way, forks included (a fork whose
+//             (resumeChange) refuses the resume the same way, logged as subagent_resume_provider_changed, forks included (a fork whose
 //             parent moved provider would send its whole history uncached to another vendor);
 //             an agent that ran on a registry id is also refused on any other id (ruling 107: a
 //             fork's parent on a newer GPT model; ruling 108: any agent, as under
 //             CLAUDE_CODE_SUBAGENT_MODEL_FORCE, which drops the pinned model; a silent switch, and
-//             uncached); otherwise the held warnings are given;
+//             uncached), logged as subagent_resume_model_changed; otherwise the held warnings are given;
 //   teammate  an in-process teammate's resume (resumeInProcessTeammate) takes its model from the
 //             same sidecar's `model`, which patch 52 already writes as the resolved id for a model
 //             the teammate named (ruling 90), but not for one it inherited from its leader: a
@@ -52,7 +52,7 @@
 //             model as its frontmatter, the sidecar's model as its tool model); the resume never
 //             reaches the guard above (spawnResumedAgent runs only the spawn hooks), so before it
 //             goes on the teammate's model is resolved that way with upstream's resolveSubagentModel
-//             and checked with providerChange (a registry id against its recorded id too), refused
+//             and checked with resumeChange (a registry id against its recorded id too), refused
 //             like the teammate line.
 // A sidecar from before this patch has no record: its resume resolves the model as it always has.
 import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, specifier } from "../../tools/fork/lib/patch.js";
@@ -191,10 +191,10 @@ function resumeShape(tree) {
   const holdAt = resumeAt + run.index + run[0].length - `${rind}});\n`.length - lastLine.length;
   const hold = { at: holdAt, replace: lastLine.length, line: `${hind}onModelRestricted: ${HOLD}${handler})`, done: held };
   const guardAt = resumeAt + run.index + run[0].length;
-  const guard = insert(text, guardAt, `${rind}let meowCross = ${meta}?.isObserver ? null : providerChange(${meta}, ${facts}.model, ${isFork}); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
+  const guard = insert(text, guardAt, `${rind}let meowCross = ${meta}?.isObserver ? null : resumeChange(${meta}, ${facts}.model, ${isFork}); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", meowCross.kind === "model" ? "subagent_resume_model_changed" : "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross.message); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
   return {
     key: "resume", file, edits: [resume, hold, guard],
-    imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "providerChange")], names: ["ResumeAgentStateError", "logDebug"],
+    imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "resumeChange")], names: ["ResumeAgentStateError", "logDebug"],
   };
 }
 
@@ -223,12 +223,12 @@ async function teammateShape(tree) {
   const requested = new RegExp(`^( *)let \\w+ = typeof ${escapeRe(meta)}\\.model === "string" \\? ${escapeRe(meta)}\\.model : undefined;\\n`, "m").exec(body);
   if (!requested || requested.index > start.index) throw new AnchorMissing(`${where}: \`let <requested> = typeof ${meta}.model === "string" ? ${meta}.model : undefined;\` before the teammate starts`);
   const root = `${tuc}.rootToolSurface`;
-  const guardLine = `${requested[1]}let meowCross = providerChange(${meta}, resolveSubagentModel(${definition}?.model, ${root}.mainLoopModel, ${meta}.model, undefined, { inheritedModel: () => getPlanModeModel({ permissionMode: getEffectiveToolPermissionContext(${tuc}).mode, setting: ${root}.getPlanModeSetting?.(), mainLoopModel: ${root}.mainLoopModel }) })); if (meowCross !== null) { logFeatureFailure("swarm_in_process_resume", "provider_changed"); throw new TelemetrySafeError(meowCross, "teammate resume refused: its provider changed"); } ${mark("teammate-guard")}`;
+  const guardLine = `${requested[1]}let meowCross = resumeChange(${meta}, resolveSubagentModel(${definition}?.model, ${root}.mainLoopModel, ${meta}.model, undefined, { inheritedModel: () => getPlanModeModel({ permissionMode: getEffectiveToolPermissionContext(${tuc}).mode, setting: ${root}.getPlanModeSetting?.(), mainLoopModel: ${root}.mainLoopModel }) })); if (meowCross !== null) { logFeatureFailure("swarm_in_process_resume", meowCross.kind === "model" ? "model_changed" : "provider_changed"); throw new TelemetrySafeError(meowCross.message, meowCross.kind === "model" ? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"); } ${mark("teammate-guard")}`;
   const bodyAt = fn.start + params[0].length;
   return {
     key: "teammate", file,
     edits: [{ at: bodyAt, line, done }, before(text, bodyAt + requested.index, guardLine)],
-    imports: [imp(file, "resumedModel"), imp(file, "providerChange"),
+    imports: [imp(file, "resumedModel"), imp(file, "resumeChange"),
       `import { resolveSubagentModel } from "${specifier(file, fileWith(tree, "function resolveSubagentModel(frontmatterModel, ", "meowcode-engine.js"))}";`,
       `import { getPlanModeModel } from "${specifier(file, planModeFile(tree))}";`],
     names: ["TelemetrySafeError", "logFeatureFailure", "getEffectiveToolPermissionContext"],
