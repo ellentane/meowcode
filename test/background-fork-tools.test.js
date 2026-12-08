@@ -1,9 +1,11 @@
 import "./support/openai-env.js";
-// A background session on a registry model keeps the task tools of the session it copied (patch 86,
-// final review I3, ruling 110 (b)): upstream's task-tool switch (areTodoToolsEnabled) turns them on
-// for every background session, and a /fork with the agent view open on GPT then re-sent the whole
-// copied history uncached. The gate is checked where it sits in the built tree and the switch runs
-// as built, with the tree's own module and stand-ins for what it reads.
+// A background session on a registry model that continues a copied session keeps that session's
+// task tools (patch 86, final review I3, ruling 110 (b)): upstream's task-tool switch
+// (areTodoToolsEnabled) turns them on for every background session, and a /fork with the agent view
+// open on GPT then re-sent the whole copied history uncached. A fresh background session on GPT (a
+// new agent-view session, a background job) keeps upstream's rule (re-review n2, ruling 111). The
+// gate is checked where it sits in the built tree and the switch runs as built, with the tree's own
+// modules and stand-ins for what it reads.
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -24,6 +26,12 @@ const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
 // the tree's module, absent from a tree built before this fix (its cases then fail)
 const tools = fs.existsSync(path.join(SRC, "meow-background-tools.js")) ? await import(path.join(SRC, "meow-background-tools.js")) : {};
 const { _resetRegistry } = present ? await import(path.join(SRC, "meow-models.js")) : {};
+// the record a resume keeps of the session a copied session continues (patch 53)
+const keys = present ? await import(path.join(SRC, "meow-cache-key-id.js")) : {};
+const session = present ? (await import(path.join(SRC, "vendor/lodash/is-equal.js"))).currentSessionId : () => "";
+// this process's session continues another's conversation (a /fork's background session), or not
+const copied = () => keys.keyForkedSession(session(), "the-copied-session");
+const fresh = () => keys._resetSessionKeys();
 
 afterAll(() => removeTrees());
 
@@ -42,8 +50,8 @@ function switchAsBuilt() {
 }
 
 suite("a background session on a registry model keeps the copied session's task tools", () => {
-  beforeEach(() => { seedOpenAI(configDir); _resetRegistry(); });
-  afterEach(() => { cleanProviders(); _resetRegistry(); });
+  beforeEach(() => { seedOpenAI(configDir); _resetRegistry(); copied(); });
+  afterEach(() => { cleanProviders(); _resetRegistry(); fresh(); });
 
   test("the gate is the switch's first test, with the switch's own names", () => {
     const text = read(ENGINE);
@@ -55,13 +63,33 @@ suite("a background session on a registry model keeps the copied session's task 
     expect(text.slice(at + GATE.length + 1).split("\n").slice(0, 4)).toEqual(["    return true;", "  }", "  let mainLoopModel = getMainLoopCanonical();", "  if (mainLoopModel === undefined || isApplicationInferenceProfile(mainLoopModel) || supportsTodoToolsModel(mainLoopModel)) {"]);
   });
 
-  test("on a registry model the background session's tools follow the foreground rule, as the copied session's did", () => {
+  test("on a registry model a background session that continues a copied session gets the foreground rule, as the copied session did", () => {
     const run = switchAsBuilt();
     expect(run({ background: true, model: "gpt-6.2-sol" })).toBe(false);                    // the GPT session it copied had none
     expect(run({ background: false, model: "gpt-6.2-sol" })).toBe(false);                   // the foreground session: the same
     // the user's opt-in, or the env, gives them to both alike
     expect(run({ background: true, model: "gpt-6.2-sol", optIn: true })).toBe(true);
     expect(run({ background: true, model: "gpt-6.2-sol", env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: true } })).toBe(true);
+  });
+
+  test("n2: a fresh background session on a registry model keeps upstream's background rule", () => {
+    fresh();
+    const run = switchAsBuilt();
+    expect(run({ background: true, model: "gpt-6.2-sol" })).toBe(true);                     // a new agent-view session, a background job
+    expect(run({ background: true, model: "gpt" })).toBe(true);
+    expect(run({ background: false, model: "gpt-6.2-sol" })).toBe(false);                   // a foreground session is upstream's foreground rule
+    // the record is read on every call: the resume that copies the session makes it after the first read
+    copied();
+    expect(run({ background: true, model: "gpt-6.2-sol" })).toBe(false);
+    expect(keys.continuesAnotherSession()).toBe(true);
+    fresh();
+    expect(keys.continuesAnotherSession()).toBe(false);
+    // a session that resumes a conversation of its own is not a copy
+    keys.keyResumedSession([{ type: "assistant", sessionId: session() }]);
+    expect(run({ background: true, model: "gpt-6.2-sol" })).toBe(true);
+    // one whose conversation was sent in another session is
+    keys.keyResumedSession([{ type: "user", sessionId: "x" }, { type: "assistant", sessionId: session(), requestSessionId: "the-origin" }]);
+    expect(run({ background: true, model: "gpt-6.2-sol" })).toBe(false);
   });
 
   test("on a model of ours upstream's background rule holds exactly", () => {
@@ -91,6 +119,11 @@ suite("a background session on a registry model keeps the copied session's task 
     expect(backgroundTaskTools(() => "gpt")).toBe(false);                                   // the alias is a registry model too
     expect(backgroundTaskTools(() => "claude-opus-5-5")).toBe(true);
     expect(backgroundTaskTools(() => "fake-sol")).toBe(false);                              // any registry model
+    expect(backgroundTaskTools(() => "opus[1m]")).toBe(true);
+    // a session that started fresh: upstream's rule whatever the model, and the model is not read
+    fresh();
+    expect(backgroundTaskTools(() => "gpt-6.2-sol")).toBe(true);
+    expect(backgroundTaskTools(() => { throw new Error("not read"); })).toBe(true);
   });
 
   // the gate rewrites upstream's line: putting it back is undoing that rewrite and the import only it uses

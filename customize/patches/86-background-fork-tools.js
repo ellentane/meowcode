@@ -7,9 +7,11 @@
 // cache key. One line, the switch's first test, rewritten in place:
 //   gate   `if (<background>() || <optIn>()) {` becomes
 //          `if (<background>() && backgroundTaskTools(<mainLoopCanonical>) || <optIn>()) {`
-//          (meow-background-tools.js): while the session runs on a registry model the background
-//          rule gives way and the foreground rule decides, as it did for the copied session; on a
-//          model of ours nothing changes. The user's opt-in still turns the tools on.
+//          (meow-background-tools.js): while a session that continues a copied session runs on a
+//          registry model the background rule gives way and the foreground rule decides, as it did
+//          for the copied session; on a model of ours, and in a fresh background session (a new
+//          agent-view session, a background job), nothing changes (ruling 111). The user's opt-in
+//          still turns the tools on.
 // The line ends `// meowcode: background-fork-tools gate`; every name is read from the switch's own
 // shape: the background test (checked to be upstream's isBackgroundSession check), the opt-in, and
 // the main loop model reader the switch's next statement calls.
@@ -62,7 +64,7 @@ async function shape(tree) {
 
 export default {
   id: ID,
-  description: "a background session on a registry model keeps the task tools of the session it copied",
+  description: "a background session that continues a copied session on a registry model keeps that session's task tools",
   async apply(tree) {
     const s = await shape(tree);
     if (!s.done) tree.write(s.file, s.text.slice(0, s.lineStart) + s.line + s.text.slice(s.lineEnd));

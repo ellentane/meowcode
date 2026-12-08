@@ -47,6 +47,14 @@ export function keyForkedSession(sessionId, originId) {
   else sessionKeys.set(sessionId, key);
 }
 
+// Whether session `sessionId` continues another session's conversation under its own id: a
+// session --resume --fork-session started (the background session of /fork among them), a /branch,
+// or a later --resume of one, as keyForkedSession and keyResumedSession recorded it. A session
+// that started fresh, or that resumes a conversation of its own, does not.
+export function continuesAnotherSession(sessionId = currentSessionId()) {
+  return nonEmpty(sessionId) && sessionKeys.has(sessionId);
+}
+
 // The session an assistant message's request was sent in, as upstream reads it when it writes a
 // message of one session into another's transcript (tIt, transcript-storage-append-history.js):
 // requestSessionId, else /branch's forkedFrom, else the message's own sessionId.

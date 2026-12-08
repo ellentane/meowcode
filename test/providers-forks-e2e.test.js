@@ -238,13 +238,16 @@ function startTui({ args, env = {}, cwd, configDir }) {
 // Starts an interactive session on `home`, waits for its prompt, runs `drive(tui)` and quits.
 // HOME is the temp root: nothing reads the owner's home, and the build a background session
 // starts (meow-current.js: ~/.local/share/meowcode/meowcode-current) is the one under test.
-async function interactive(home, { args, env }, drive) {
-  setGlobalConfig(home, { customApiKeyResponses: { approved: [env.ANTHROPIC_API_KEY], rejected: [] } });
+function linkCurrent(home) {
   const link = path.join(home.root, ".local/share/meowcode/meowcode-current");
   if (!fs.existsSync(link)) {
     fs.mkdirSync(path.dirname(link), { recursive: true });
     fs.symlinkSync(BIN, link);
   }
+}
+async function interactive(home, { args, env }, drive) {
+  setGlobalConfig(home, { customApiKeyResponses: { approved: [env.ANTHROPIC_API_KEY], rejected: [] } });
+  linkCurrent(home);
   const tui = startTui({ args, env: { ...env, HOME: home.root }, ...home });
   try {
     await tui.waitFor((s) => /\/effort|shift\+tab to cycle/.test(s), "prompt");
@@ -452,6 +455,27 @@ describe.skipIf(!BIN)("part 1: a fork keys on its parent's GPT prompt cache", ()
     expect(announced, JSON.stringify(texts.map((t) => t.slice(0, 80)))).toBeDefined();
     for (const name of TASK_TOOLS) expect(announced.split("\n")).toContain(name);
     expect(oa.requests("responses")).toEqual([]);
+  }, 60000);
+
+  // n2 (re-review, ruling 111): only a background session that continues a copied session keeps
+  // that session's tool set. A fresh one on GPT (here `--bg` from a shell; a new agent-view session
+  // is the same) has no copied prefix to keep, and gets upstream's background rule: the task tools.
+  test.skipIf(!BIN)("a fresh GPT background session still gets the task tools", async () => {
+    oa.script(tagged("fresh-bg", text("FRESH_BG_OK")), { match: "say FRESHBG" });
+    setGlobalConfig(home, { customApiKeyResponses: { approved: [ENV.ANTHROPIC_API_KEY], rejected: [] } });
+    linkCurrent(home);
+    const proc = Bun.spawn([BIN, "--bg", "say FRESHBG", "--model", "gpt-6.2-sol"], {
+      cwd: home.cwd, env: { ...baseEnv(home.configDir), ...ENV, HOME: home.root }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect(status, `${out}\n${err}`).toBe(0);
+    const until = Date.now() + 30000;
+    while (tagOf(oa, "fresh-bg").length === 0 && Date.now() < until) await sleep(150);
+    const [q] = tagOf(oa, "fresh-bg");
+    expect(q, `${summary(oa)}\n${out}\n${err}`).toBeDefined();
+    expect(q.body.model).toBe("gpt-6.2-sol");
+    for (const name of TASK_TOOLS) expect(oaToolNames(q)).toContain(name);
+    expect(fake.requests("anthropic").filter((r) => /gpt/.test(r.body.model ?? ""))).toEqual([]);
   }, 60000);
 
   test.skipIf(!BIN)("a resumed GPT fork keeps the key it ran on, in process and from its sidecar", async () => {
