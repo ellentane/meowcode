@@ -242,12 +242,27 @@ test("thoughts only with a trailing signature: the thinking block alone, no carr
   expect(blocks(ev)).toEqual([{ type: "thinking", thinking: "t", signature: NO_SIGNATURE }]);
   expect(finish(ev).stop).toEqual({ kind: "end_turn" });
 });
-test("only the response's first signature is used", () => {
+test("one signature per response: the first call's own, and every later one is dropped", () => {
   const ev = decodeAll(sseOf([turn([{ thoughtSignature: "A", functionCall: { id: "call_1", name: "Read", args: {} } }, { thoughtSignature: "B", functionCall: { id: "call_2", name: "Read", args: {} } }]),
     turn([{ text: "", thoughtSignature: "C" }], { finishReason: "STOP" })]));
   expect(blocks(ev).map((b) => [b.type, b.signature])).toEqual([["thinking", encodeSignature({ on: "call", sig: "A" })], ["tool_use", undefined], ["tool_use", undefined]]);
+});
+test("a call's own signature wins over one held from text; no carrier follows a tool_use", () => {   // ruling 123 m1
   const held = decodeAll(sseOf([turn([{ text: "x", thoughtSignature: "A" }]), turn([{ thoughtSignature: "B", functionCall: { id: "call_1", name: "Read", args: {} } }], { finishReason: "STOP" })]));
-  expect(blocks(held).map((b) => [b.type, b.signature])).toEqual([["text", undefined], ["tool_use", undefined], ["thinking", encodeSignature({ on: "end", sig: "A" })]]);
+  expect(blocks(held).map((b) => [b.type, b.signature])).toEqual([["text", undefined], ["thinking", encodeSignature({ on: "call", sig: "B" })], ["tool_use", undefined]]);
+  // The probe: a thought, text signed A, a call signed B.
+  const probe = decodeAll(sseOf([turn([{ thought: true, text: "t" }]), turn([{ text: "x", thoughtSignature: "A" }]),
+    turn([{ thoughtSignature: "B", functionCall: { id: "call_1", name: "Read", args: {} } }], { finishReason: "STOP" })]));
+  const b = blocks(probe);
+  expect(b.map((x) => [x.type, x.signature])).toEqual([["thinking", NO_SIGNATURE], ["text", undefined], ["thinking", encodeSignature({ on: "call", sig: "B" })], ["tool_use", undefined]]);
+  expect(b.findIndex((x) => x.type === "tool_use")).toBe(b.length - 1);
+});
+test("a call without its own signature takes the held one as its carrier", () => {   // ruling 123 m1
+  const fromText = decodeAll(sseOf([turn([{ text: "x", thoughtSignature: "A" }]), turn([{ functionCall: { id: "call_1", name: "Read", args: {} } }], { finishReason: "STOP" })]));
+  expect(blocks(fromText).map((b) => [b.type, b.signature])).toEqual([["text", undefined], ["thinking", encodeSignature({ on: "call", sig: "A" })], ["tool_use", undefined]]);
+  // Held from a thought part: the open thinking block carries it.
+  const fromThought = decodeAll(sseOf([turn([{ thought: true, text: "t", thoughtSignature: "A" }]), turn([{ functionCall: { id: "call_1", name: "Read" } }, { text: "", thoughtSignature: "C" }], { finishReason: "STOP" })]));
+  expect(blocks(fromThought).map((b) => [b.type, b.signature])).toEqual([["thinking", encodeSignature({ on: "call", sig: "A" })], ["tool_use", undefined]]);
 });
 test("a call with no args gets {} and any part that is neither text nor call is passed over", () => {
   const ev = decodeAll(sseOf([turn([{ functionCall: { id: "call_1", name: "Read" } }, { executableCode: { code: "1" } }, { inlineData: { mimeType: "image/png", data: "AA" } }], { finishReason: "STOP" })]));

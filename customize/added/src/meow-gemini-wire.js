@@ -560,12 +560,14 @@ function sseReader(onData) {
 
 // Code Assist SSE -> provider events. Block indices are local to this response, counted from 0
 // in the order the blocks start. Google sends each part whole, so the only state that spans
-// chunks is the open thinking or text block, the signature (the response's first one, held when
-// it rides on a part that is not a call), and the last usage. The finish goes out as soon as a
+// chunks is the open thinking or text block, the held signature and the last usage. One
+// signature per response goes out, and the first call owns it: its own signature, else the one
+// held from an earlier part (dropped when the call brings its own). A response with no call puts
+// the held one in an `on: "end"` carrier, so no carrier ever follows a tool_use. The finish goes out as soon as a
 // finish reason arrives (the fetch reads no further); nothing is decoded after it or a failure.
 export function geminiDecoder(ctx) {
   const names = nameMapFor(ctx);
-  let next = 0, done = false, sigSeen = false, held = null, produced = false, hadCall = false, usage = null;
+  let next = 0, done = false, held = null, produced = false, hadCall = false, usage = null;
   let thinking = null, text = null; // the open block's index, or null
 
   const start = (block) => ({ type: "content_block_start", index: next++, content_block: block });
@@ -573,11 +575,12 @@ export function geminiDecoder(ctx) {
   const stop = (index) => ({ type: "content_block_stop", index });
   const thinkingBlock = () => ({ type: "thinking", thinking: "", signature: "" });
 
-  // The response's first signature only; every later one is dropped.
-  const take = (sig) => {
-    if (!isString(sig) || !sig || sigSeen) return null;
-    sigSeen = true;
-    return sig;
+  const sigOf = (part) => (isString(part.thoughtSignature) && part.thoughtSignature ? part.thoughtSignature : null);
+  // A signature on a part that is not a call: the first one is held until the first call or the
+  // finish; any after it, and any once a call has come, is dropped.
+  const hold = (part) => {
+    const sig = sigOf(part);
+    if (sig !== null && held === null && !hadCall) held = sig;
   };
   const closeThinking = (signature) => {
     if (thinking === null) return [];
@@ -593,8 +596,7 @@ export function geminiDecoder(ctx) {
   };
 
   function onThought(part) {
-    const sig = take(part.thoughtSignature);
-    if (sig !== null) held = sig;
+    hold(part);
     if (!isString(part.text) || !part.text) return [];
     const out = closeText();
     if (thinking === null) {
@@ -607,7 +609,9 @@ export function geminiDecoder(ctx) {
 
   function onCall(part) {
     const call = part.functionCall;
-    const sig = take(part.thoughtSignature);
+    // Only the first call carries a signature (in a parallel pair Google signs only the first).
+    const sig = hadCall ? null : sigOf(part) ?? held;
+    held = null;
     const out = closeText();
     if (sig !== null) {
       const carrier = encodeSignature({ on: "call", sig });
@@ -628,8 +632,7 @@ export function geminiDecoder(ctx) {
   }
 
   function onText(part) {
-    const sig = take(part.thoughtSignature);
-    if (sig !== null) held = sig;
+    hold(part);
     if (!isString(part.text) || !part.text) return [];
     const out = closeThinking(NO_SIGNATURE);
     if (text === null) {
@@ -651,7 +654,7 @@ export function geminiDecoder(ctx) {
   function finish(stopped) {
     done = true;
     const out = [...closeThinking(NO_SIGNATURE), ...closeText()];
-    if (held !== null && produced) {
+    if (held !== null && produced && !hadCall) {
       const opened = start(thinkingBlock());
       out.push(opened, delta(opened.index, { type: "signature_delta", signature: encodeSignature({ on: "end", sig: held }) }), stop(opened.index));
     }
