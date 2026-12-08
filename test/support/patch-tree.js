@@ -9,23 +9,18 @@
 // `afterAll(removeTrees)`. A watcher process removes the directory once the process ends, for a
 // run that crashed or was stopped (see provider-env.js for why no in-process hook can do it).
 import { expect } from "bun:test";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AnchorMissing, dropParses, escapeRe, openTree } from "../../tools/fork/lib/patch.js";
+import { removeWhenGone } from "./temp-dir.js";
 
 let base = null;
 const roots = [];
 function tempRoot() {
   if (!base) {
     base = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-patch-tree-"));
-    const reaper = 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; rm -rf "$2"';
-    try {
-      const child = spawn("sh", ["-c", reaper, "sh", String(process.pid), base], { detached: true, stdio: "ignore" });
-      child.on("error", () => {});
-      child.unref();
-    } catch {}
+    removeWhenGone(base);
   }
   const root = fs.mkdtempSync(path.join(base, "tree-"));
   roots.push(root);

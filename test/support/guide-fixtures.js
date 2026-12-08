@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LLMS_URL, OVERVIEW_URL } from "../../tools/fork/stages/guide.js";
+import { removeWhenGone } from "./temp-dir.js";
 
 const FIXTURES = new URL("../fixtures/guide-docs", import.meta.url).pathname;
 
@@ -18,9 +19,20 @@ export function fakeAsk() {
 
 export const HAIKU = { family: "haiku", id: "claude-haiku-5-5" };
 
-// every temp directory a test makes, removed once the test file is done
+// every temp directory a test makes, removed once the test file is done; they sit in one
+// directory of this process's, which a watcher removes when the process ends, so none outlives a
+// run whose afterAll never came (a `bun test --parallel` worker)
 const made = [];
-export const tmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); made.push(d); return d; };
+let base = null;
+export const tmp = (p) => {
+  if (base === null) {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-guide-tmp-"));
+    removeWhenGone(base);
+  }
+  const d = fs.mkdtempSync(path.join(base, p));
+  made.push(d);
+  return d;
+};
 afterAll(() => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 const git = (repo, ...args) => {

@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { CLIENT, MODELS_JSON, ROWS, V1_STORE, cleanProviders, configDir, dirLock, seedOpenAI } from "./support/openai-env.js";
 import { startFakeOpenAI } from "./support/fake-openai.js";
+import { removeWhenGone } from "./support/temp-dir.js";
 import { loadFixture, oaCompleted, oaIncomplete, oaStream, oaText } from "./support/openai-stream.js";
 import { MSG_URL, post, sseEvents, user } from "./support/fake-provider.js";
 import { openTree } from "../tools/fork/lib/patch.js";
@@ -35,8 +36,10 @@ Object.assign(process.env, { ANTHROPIC_API_KEY: "sk-ant-SEAMKEY", ANTHROPIC_AUTH
 let fake, clock, auth, f;
 const s = (ms) => Math.floor(ms / 1000);
 const send = (body = {}, init = {}) => f(MSG_URL, { ...post({ model: "gpt-6.2-sol", stream: true, messages: [user("hi")], ...body }), ...init });
+// removed after the file's tests, and by a watcher once the process ends, should afterAll never come
 const childConfig = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-openai-child-"));
 const childConfig2 = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-openai-child-"));
+for (const dir of [childConfig, childConfig2]) removeWhenGone(dir);
 
 beforeAll(async () => {
   fake = await startFakeOpenAI();

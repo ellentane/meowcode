@@ -131,9 +131,10 @@ const PY = (() => {
   return null;
 })();
 const HARNESS = new URL("../scripts/pty-harness.py", import.meta.url).pathname;
-async function runTui({ args, env = {}, cwd, configDir, seconds = 25, until = [] }) {
+// HOME is the case's temp root unless `env` names one, as runMeowcode has it.
+async function runTui({ args, env = {}, cwd, configDir, root, seconds = 25, until = [] }) {
   const argv = [PY, HARNESS, "--cols", "120", "--rows", "40", "--seconds", String(seconds), ...until.flatMap((t) => ["--until", t]), "--", BIN, ...args];
-  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...(root !== undefined && { HOME: root }), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [screen, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { screen, stderr, status, shown: until.every((t) => screen.includes(t)) };
 }

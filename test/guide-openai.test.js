@@ -3,7 +3,6 @@
 import "./support/provider-env.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   parseOpenAIPage, knowledgeCutoffOf, sectionText, adviceSource, readForeignModels, openaiAdvicePrompt, foreignEntryProblems,
@@ -61,7 +60,7 @@ test("foreign-models.json", () => {
     advice: { url: "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md", sections: ["Using GPT-6", "Limitations", "Update API and model parameters"] } });
 });
 test("a model's own page and advice override the provider's", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fm-")), file = path.join(dir, "f.json");
+  const dir = tmp("fm-"), file = path.join(dir, "f.json");
   fs.writeFileSync(file, JSON.stringify({ p: { alias: "a", plan: "P", page: "https://x/{id}.md", advice: { url: "https://x/g.md", sections: ["S"] },
     models: [{ id: "m1" }, { id: "m2", page: "https://y/{id}", advice: { url: "https://y/{id}-guide.md", sections: ["T"] } }] } }));
   const [m1, m2] = readForeignModels("p", file);

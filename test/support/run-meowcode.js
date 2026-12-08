@@ -2,7 +2,9 @@
 // Bun.spawn, never spawnSync: the fake provider answers from the test's own event loop, which a
 // blocking spawn would stall. The binary sees none of this process's Anthropic, Meowcode, proxy
 // or session variables (a test run inside a Meowcode session would otherwise leak its own), only
-// what the caller passes.
+// what the caller passes. Its HOME is the case's temp root (freshHome's `root`) unless the caller
+// passes one, so nothing it expands from ~ (a background session's launcher, a cache, a shell's
+// ~) reaches the real home.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,10 +35,10 @@ export function baseEnv(configDir) {
   return { ...env, CLAUDE_CONFIG_DIR: configDir, MEOWCODE_CAT: "off", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
 }
 
-export async function runMeowcode({ args, env = {}, cwd, configDir, timeoutMs = 30000 }) {
+export async function runMeowcode({ args, env = {}, cwd, configDir, root, timeoutMs = 30000 }) {
   if (!BIN) throw new Error("runMeowcode: MEOWCODE_BIN is not set");
   const argv = [BIN, ...(args.includes("-p") || args.includes("--print") ? [] : ["-p"]), ...args, "--output-format", "stream-json", "--verbose"];
-  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(argv, { cwd, env: { ...baseEnv(configDir), ...(root !== undefined && { HOME: root }), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
