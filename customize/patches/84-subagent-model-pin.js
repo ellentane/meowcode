@@ -24,7 +24,9 @@
 //             (resumedModel), which wins over the alias, the definition and the parent; one no
 //             longer listed refuses the resume with unlistedRefusal's text, before any request, the
 //             way upstream's own resume refusals are made there (the refusal logged, the lock
-//             released, ResumeAgentStateError). A model of ours keeps upstream's resolution;
+//             released, ResumeAgentStateError). A model of ours keeps upstream's resolution. A
+//             sidecar with the launch record but no model record (an earlier build wrote it) is
+//             logged and resumes as before;
 //   hold      the resume's model resolution (startAgentRun) gets its restricted-model warning
 //             through heldCalls: a warning it gives is held until the provider is checked, so a
 //             refused resume never shows one;
@@ -164,7 +166,7 @@ function resumeShape(tree) {
   if (!new RegExp(`^ +meta: ${escapeRe(meta)},$`, "m").test(fnText) || !new RegExp(`^ +isResumedFork: ${escapeRe(isFork)},$`, "m").test(fnText)) throw new AnchorMissing(`${where} no longer hands back \`meta: ${meta}\` and \`isResumedFork: ${isFork}\``);
   if (!new RegExp(`^ +requestedModel: ${escapeRe(model)},$`, "m").test(fnText)) throw new AnchorMissing(`${where} no longer hands back \`requestedModel: ${model}\``);
   const resumeAt = mm.index + mm[0].length;
-  const resumeLine = `${ind}let meowPin = ${meta}?.isObserver ? null : resumedModel(${meta}); if (!${isFork} && meowPin?.refuse !== undefined) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"); ${release}(); throw new ResumeAgentStateError(meowPin.refuse); } if (!${isFork} && meowPin?.model !== undefined) { ${model} = meowPin.model; } let meowHeld = []; ${mark("resume")}`;
+  const resumeLine = `${ind}let meowPin = ${meta}?.isObserver ? null : resumedModel(${meta}); if (meowPin === null && !${meta}?.isObserver && legacyRecord(${meta})) { logDebug("[meow-resume] the agent's sidecar has a launch record but no model record (an earlier build wrote it): its model resolves as before"); } if (!${isFork} && meowPin?.refuse !== undefined) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"); ${release}(); throw new ResumeAgentStateError(meowPin.refuse); } if (!${isFork} && meowPin?.model !== undefined) { ${model} = meowPin.model; } let meowHeld = []; ${mark("resume")}`;
   const resume = insert(text, resumeAt, resumeLine);
   // the resolution right after: the first startAgentRun past the model, for that model, its warning last
   const tail = text.slice(resumeAt);
@@ -184,7 +186,7 @@ function resumeShape(tree) {
   const guard = insert(text, guardAt, `${rind}let meowCross = ${meta}?.isObserver ? null : providerChange(${meta}, ${facts}.model); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
   return {
     key: "resume", file, edits: [resume, hold, guard],
-    imports: [imp(file, "resumedModel"), imp(file, "heldCalls"), imp(file, "providerChange")], names: ["ResumeAgentStateError"],
+    imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "providerChange")], names: ["ResumeAgentStateError", "logDebug"],
   };
 }
 

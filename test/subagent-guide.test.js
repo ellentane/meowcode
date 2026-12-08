@@ -13,7 +13,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, providerChange, carriedRecords, heldCalls, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, providerChange, legacyRecord, carriedRecords, heldCalls, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -733,6 +733,11 @@ suite("a resumed agent's model", () => {
       { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }, { meowModel: { id: "gpt-6.2-sol", provider: "constructor" } }, { meowModel: { id: "gpt-6.2-sol", provider: "__proto__" } }]) {
       expect(resumedModel(meta), JSON.stringify(meta)).toBeNull();
     }
+  });
+  test("a launch record without a model record is a legacy sidecar", () => {
+    expect(legacyRecord({ model: "gpt", meowLaunch: { model: "gpt-6.2-sol" } })).toBe(true);
+    expect(legacyRecord({ model: "gpt", meowLaunch: { model: "gpt-6.2-sol" }, ...modelRecord("gpt-6.2-sol") })).toBe(false);
+    for (const meta of [undefined, null, {}, { model: "gpt" }, "x"]) expect(legacyRecord(meta), JSON.stringify(meta)).toBe(false);
   });
   test("a sidecar rewrite carries the model record, the fork's cache key and the launch record as they are", () => {
     const meta = { agentType: "general-purpose", model: "gpt", parentAgentId: "p1", meowCacheKey: "sess-1", meowLaunch: { model: "gpt-6.2-sol", effort: "high", toolNames: [], today: "2026-12-08" }, ...modelRecord("gpt-6.2-sol") };

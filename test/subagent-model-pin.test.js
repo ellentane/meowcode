@@ -94,7 +94,7 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     const text = read(RESUME);
     const line = lineOf(RESUME, "resume");
     const guardLine = lineOf(RESUME, "guard");
-    const m = /^ *let meowPin = (\w+)\?\.isObserver \? null : resumedModel\(\1\); if \(!(\w+) && meowPin\?\.refuse !== undefined\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowPin\.refuse\); \} if \(!\2 && meowPin\?\.model !== undefined\) \{ (\w+) = meowPin\.model; \} let meowHeld = \[\]; /.exec(line);
+    const m = /^ *let meowPin = (\w+)\?\.isObserver \? null : resumedModel\(\1\); if \(meowPin === null && !\1\?\.isObserver && legacyRecord\(\1\)\) \{ logDebug\("[^"]*"\); \} if \(!(\w+) && meowPin\?\.refuse !== undefined\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_model_not_listed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowPin\.refuse\); \} if \(!\2 && meowPin\?\.model !== undefined\) \{ (\w+) = meowPin\.model; \} let meowHeld = \[\]; /.exec(line);
     expect(m).not.toBeNull();
     const [, meta, isFork, log, opts, release, model] = m;
     // right after the two lines that take the model from the sidecar, read with the same names
@@ -119,9 +119,9 @@ suite("a resumed agent stays on its registry model and its provider", () => {
 let ${facts} = (() => { let r = resolve(${model}); let warn = ${HOLD}() => calls.push(["warning", r.warning])); if (r.warning) warn(); return { model: r.model }; })();
 ${code(guardLine)}
 return ${model};`;
-      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "providerChange", "heldCalls", "ResumeAgentStateError", "start", "resolve", "calls", body);
+      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "legacyRecord", "providerChange", "heldCalls", "logDebug", "ResumeAgentStateError", "start", "resolve", "calls", body);
       try {
-        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, guide.providerChange, guide.heldCalls, ResumeAgentStateError, start, resolve, calls), calls };
+        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, guide.legacyRecord, guide.providerChange, guide.heldCalls, (t) => calls.push(["debug", t]), ResumeAgentStateError, start, resolve, calls), calls };
       } catch (e) {
         return { refused: e instanceof ResumeAgentStateError ? e.message : e, calls };
       }
@@ -162,13 +162,19 @@ return ${model};`;
     newProcess([ROWS[1]]);
     expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "inherit", calls: [] });
   });
-  test("an observer and a sidecar with no record resume as upstream does", () => {
+  test("an observer and a sidecar with no record resume as upstream does; a legacy one is logged", () => {
     const run = resumeRun();
     const saved = sidecar("gpt-6.2-sol");
     newProcess([ROWS[1]]);
     expect(run({ ...saved, isObserver: true }, { start: undefined, resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: undefined, calls: [] });
     // from before the record existed: the alias re-resolves and the provider is not checked, as before
     expect(run({ agentType: "general-purpose", model: "gpt" }, { start: "gpt", resolve: () => ({ model: "claude-opus-5-5" }) })).toEqual({ model: "gpt", calls: [] });
+    // one that has the launch record but no model record (the installed build's): resumed as before, and logged
+    const legacy = run({ agentType: "general-purpose", model: "gpt", meowLaunch: { model: "gpt-6.2-sol" } }, { start: "gpt", resolve: () => ({ model: "gpt-6-luna" }) });
+    expect(legacy.model).toBe("gpt");
+    expect(legacy.calls).toHaveLength(1);
+    expect(legacy.calls[0][0]).toBe("debug");
+    expect(legacy.calls[0][1]).toContain("launch record but no model record");
   });
 
   // the teammate lines run as built: the sidecar the resume goes on with, or its refusal
@@ -233,7 +239,7 @@ return ${model};`;
       for (const key of keys) expect(marked(rel, key), `${rel} ${key}`).toHaveLength(1);
     }
     expect(read(RESUME).split(HOLD).length).toBe(2);
-    for (const [rel, names] of [[RESUME, ["resumedModel", "heldCalls", "providerChange"]], [SEND, ["resumedModel", "providerChange"]], [TRANSCRIPT, ["modelRecord", "carriedRecords"]]]) {
+    for (const [rel, names] of [[RESUME, ["resumedModel", "legacyRecord", "heldCalls", "providerChange"]], [SEND, ["resumedModel", "providerChange"]], [TRANSCRIPT, ["modelRecord", "carriedRecords"]]]) {
       for (const name of names) expect(read(rel), `${rel} ${name}`).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
     }
     expect(read(SEND)).toMatch(/^import \{ resolveSubagentModel \} from "[./]*meowcode-engine\.js";$/m);
@@ -242,7 +248,7 @@ return ${model};`;
 
   // the hold wraps upstream's own line, which removing marked lines can't undo: it is unwrapped,
   // then the marked lines and the imports only they used go
-  const OWN_IMPORTS = ["modelRecord", "carriedRecords", "resumedModel", "heldCalls", "providerChange", "resolveSubagentModel", "getPlanModeModel"];
+  const OWN_IMPORTS = ["modelRecord", "carriedRecords", "resumedModel", "legacyRecord", "heldCalls", "providerChange", "resolveSubagentModel", "getPlanModeModel"];
   const unpatch = (text) => {
     let out = text.split("\n").map((l) => (l.includes(`onModelRestricted: ${HOLD}`) ? l.replace(HOLD, "").replace(/\)$/, "") : l)).filter((l) => !l.includes(`// meowcode: ${ID} `)).join("\n");
     for (const name of OWN_IMPORTS) {

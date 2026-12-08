@@ -311,6 +311,10 @@ export function providerChange(meta, model) {
   return `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
 }
 
+// A sidecar that has the launch record (meowLaunch, written since per-model paragraphs) but no
+// model record: written by a build from before the record, so its resume is legacy.
+export const legacyRecord = (meta) => !!meta && typeof meta === "object" && meta.meowLaunch !== undefined && meta.meowModel === undefined;
+
 // The records patches keep in an agent's sidecar, for a rewrite of the sidecar that would drop
 // them (the worktree cleanup rebuilds it from the launch's own fields): the model record, the fork's
 // cache key (patch 53) and the launch record (patch 55), each as it is.
