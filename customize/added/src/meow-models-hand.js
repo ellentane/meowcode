@@ -24,7 +24,7 @@ export const PROVIDERS = {
     plan: "Antigravity plan",
     login: "/gemini login",
     signedOut: "Gemini models need `/gemini login`",
-    signedOutAfterRefresh: "Signed out of Google: run `/gemini login`",
+    signedOutAfterRefresh: "Signed out of Google: sign in again in agy, then run `/gemini login`",
     idTag: "gg",
     planLine: null,
     manageUsageUrl: null,

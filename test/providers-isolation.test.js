@@ -12,14 +12,14 @@ import { baseEnv } from "./support/run-meowcode.js";
 const TEST_DIR = new URL(".", import.meta.url).pathname;
 const SRC_DIR = path.join(TEST_DIR, "..", "customize", "added", "src");
 
-const PROVIDER_WORDS = /openai-env|meow-router-session|fake-openai|seedOpenAI|meow-openai-|meow-models|meow-provider-|meow-cache-monitor|meow-subagent-guide|meow-subagent-footer|providersDir|tokenFile/;
+const PROVIDER_WORDS = /openai-env|meow-router-session|fake-openai|seedOpenAI|meow-openai-|meow-models|meow-provider-|meow-cache-monitor|meow-subagent-guide|meow-subagent-footer|providersDir|tokenFile|meow-gemini-|gemini-env|seedGoogle/;
 test("every test that touches providers imports the temp-config helper first", () => {
   const bad = [];
   for (const f of fs.readdirSync(TEST_DIR).filter((n) => n.endsWith(".test.js"))) {
     const text = fs.readFileSync(path.join(TEST_DIR, f), "utf8");
     if (!PROVIDER_WORDS.test(text)) continue;
     const first = /^import [^\n]*;$/m.exec(text)?.[0] ?? "";
-    if (!/^import (?:[^;]* from )?"\.\/support\/(?:provider|openai)-env\.js";$/.test(first)) bad.push(f);
+    if (!/^import (?:[^;]* from )?"\.\/support\/(?:provider|openai|gemini)-env\.js";$/.test(first)) bad.push(f);
   }
   expect(bad).toEqual([]);
 });

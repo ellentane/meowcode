@@ -1,0 +1,296 @@
+// The Google link (spec sections 9 to 11): agy's own login, read from the Secret Service keyring
+// with secret-tool and refreshed by running `agy models`, which makes agy refresh and store its
+// token. Meowcode never writes the keyring, never keeps or uses the refresh token, never logs the
+// token or agy's output, and links on Linux only. The link record, <config dir>/providers/
+// google.json, holds no token; its presence is what "signed in" means for Google.
+//
+// Every link problem rejects token() or refresh() with a GeminiAuthProblem, a ProviderAuthError
+// whose failure is terminal, so the provider fetch ends the request at once: no provider request,
+// no retry wait.
+//
+// Pure: it imports only the provider leaf module (meow-provider-errors.js), never meow-models.js,
+// which imports this module.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { ProviderAuthError, providersDir } from "./meow-provider-errors.js";
+
+export const KEYRING_ARGS = Object.freeze(["lookup", "service", "gemini", "username", "antigravity"]);
+export const KEYRING_TIMEOUT_MS = 10000;
+export const AGY_TIMEOUT_MS = 60000;
+export const REFRESH_MARGIN_MS = 300000;
+// Where a program resolves under a test mark when its override is unset: a path that cannot exist,
+// so a test never falls back to the real secret-tool or agy.
+export const MISSING_PROGRAM = Object.freeze({ "secret-tool": "/nonexistent/meowcode-fake-secret-tool", agy: "/nonexistent/meowcode-fake-agy" });
+
+const LINK_VERSION = 1;
+const LINK_FILE_NAME = "google.json";
+const DETAIL_MAX = 120;
+const KILL_GRACE_MS = 2000;
+const NOT_MOVED_LINE = "agy did not move the token's expiry; using the current token until it expires";
+
+// Spec section 9, "Link failures": the text a request ends with, and /gemini login's.
+export const AUTH_MESSAGES = Object.freeze({
+  not_linked: () => "Gemini models need `/gemini login`",
+  platform: () => "Gemini linking reads agy's login from the Secret Service keyring, which this version supports on Linux only.",
+  agy_missing: () => "agy (the Antigravity CLI) is not installed or not on PATH. Install it, run `agy` once and sign in, then run /gemini login.",
+  agy_signed_out: () => "agy is not signed in: run `agy` in a terminal and sign in with your Google account, then run /gemini login.",
+  keyring_locked: () => "The keyring is locked. Unlock it (your desktop session's login keyring), then try again.",
+  keyring_missing: (detail) => `No Secret Service keyring is reachable (${detail}). Meowcode reads agy's login only from the keyring.`,
+  login_unreadable: () => "agy's keyring entry is not in a form Meowcode knows; agy may have changed it.",
+  refresh_failed: (detail) => `\`agy models\` failed (${detail}), so the Google token was not refreshed. Run \`agy\` to check its sign-in.`,
+  refresh_stuck: (detail) => `agy ran but did not refresh the Google token (it expired at ${detail}). Run \`agy\` once to check its sign-in.`,
+});
+
+export class GeminiAuthProblem extends ProviderAuthError {
+  constructor(kind, detail) {
+    super({ kind: "terminal", code: kind, message: AUTH_MESSAGES[kind](detail) });
+    this.name = "GeminiAuthProblem";
+    this.kind = kind;
+  }
+}
+
+// ---- programs ------------------------------------------------------------------------------------
+
+// The program each logical name runs. Without a test mark, the real names on PATH, and the
+// overrides are ignored. With one (MEOWCODE_FAKE_PROVIDER, or MEOWCODE_TEST, which only the test
+// preload sets), MEOWCODE_SECRET_TOOL and MEOWCODE_AGY, or MISSING_PROGRAM's path for one unset.
+function programsNow(env = process.env) {
+  const marked = Boolean(env.MEOWCODE_FAKE_PROVIDER) || Boolean(env.MEOWCODE_TEST);
+  if (!marked) return { "secret-tool": "secret-tool", agy: "agy" };
+  return { "secret-tool": env.MEOWCODE_SECRET_TOOL || MISSING_PROGRAM["secret-tool"], agy: env.MEOWCODE_AGY || MISSING_PROGRAM.agy };
+}
+
+const result = (fields) => ({ code: null, stdout: "", stderr: "", timedOut: false, missing: false, ...fields });
+
+// Runs `program` with stdin closed. agy's output is discarded (spec section 10); secret-tool's is
+// read. At `timeoutMs` the child is sent SIGTERM (SIGKILL after a grace) and the call resolves at
+// once, never waiting on the pipes, which a grandchild may hold open. A program that is not there
+// resolves `missing`; one that cannot start for another reason resolves `spawnError` (its code).
+async function runProgram(program, args, { timeoutMs, quiet }) {
+  let proc;
+  try {
+    proc = Bun.spawn([program, ...args], { stdin: "ignore", stdout: quiet ? "ignore" : "pipe", stderr: quiet ? "ignore" : "pipe" });
+  } catch (e) {
+    if (e?.code === "ENOENT") return result({ missing: true });
+    return result({ spawnError: String(e?.code ?? e?.message ?? e).slice(0, DETAIL_MAX) });
+  }
+  const finished = Promise.all([
+    proc.exited,
+    quiet ? "" : new Response(proc.stdout).text(),
+    quiet ? "" : new Response(proc.stderr).text(),
+  ]);
+  finished.catch(() => {});
+  let timer;
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+  try {
+    const done = await Promise.race([finished, limit]);
+    if (done === null) {
+      try { proc.kill("SIGTERM"); } catch {}
+      const hard = setTimeout(() => { try { if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL"); } catch {} }, KILL_GRACE_MS);
+      hard.unref?.();
+      try { proc.unref(); } catch {}
+      return result({ timedOut: true });
+    }
+    const [code, stdout, stderr] = done;
+    return result({ code, stdout, stderr, signal: proc.signalCode ?? null });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// deps = { run(name, args, { timeoutMs }), which(name), now(), platform, log(line), programs }.
+// run and which take the logical name ("secret-tool" or "agy") and resolve it through `programs`,
+// which is read once, here.
+export function defaultGeminiDeps() {
+  const programs = programsNow();
+  return {
+    programs,
+    platform: process.platform,
+    now: Date.now,
+    log: () => {},
+    which: (name) => Bun.which(programs[name]) ?? null,
+    run: (name, args, { timeoutMs }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy" }),
+  };
+}
+
+// ---- the keyring and agy -------------------------------------------------------------------------
+
+const firstLine = (text) => String(text ?? "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, DETAIL_MAX) ?? "";
+const LOCKED_RE = /locked|unlock|dismiss/i;
+const NO_SERVICE_RE = /d-?bus|org\.freedesktop\.secrets|ServiceUnknown|\.service files/i;
+
+// Keeps token.access_token, token.expiry and id_token_email; nothing else of the item is kept.
+function parseLogin(stdout) {
+  let item;
+  try { item = JSON.parse(stdout); } catch { throw new GeminiAuthProblem("login_unreadable"); }
+  const token = item && typeof item === "object" && !Array.isArray(item) ? item.token : null;
+  const accessToken = token && typeof token === "object" ? token.access_token : null;
+  const expiresAt = token && typeof token.expiry === "string" ? Date.parse(token.expiry) : NaN;
+  if (typeof accessToken !== "string" || !accessToken || !Number.isFinite(expiresAt)) throw new GeminiAuthProblem("login_unreadable");
+  return { accessToken, expiresAt, email: typeof item.id_token_email === "string" && item.id_token_email ? item.id_token_email : null };
+}
+
+// agy's login from the keyring: { accessToken, expiresAt (ms), email }, or a GeminiAuthProblem.
+export async function readAgyLogin(deps) {
+  if (deps.platform !== "linux") throw new GeminiAuthProblem("platform");
+  const r = await deps.run("secret-tool", [...KEYRING_ARGS], { timeoutMs: KEYRING_TIMEOUT_MS });
+  if (r.missing) throw new GeminiAuthProblem("keyring_missing", "secret-tool is not installed (package libsecret)");
+  if (r.spawnError) throw new GeminiAuthProblem("keyring_missing", `secret-tool could not start: ${r.spawnError}`);
+  if (r.timedOut) throw new GeminiAuthProblem("keyring_locked");
+  if (r.code === 0) return parseLogin(r.stdout);
+  const stderr = String(r.stderr ?? "");
+  if (LOCKED_RE.test(stderr)) throw new GeminiAuthProblem("keyring_locked");
+  if (NO_SERVICE_RE.test(stderr)) throw new GeminiAuthProblem("keyring_missing", firstLine(stderr));
+  if (r.code === 1 && !String(r.stdout ?? "").trim() && !stderr.trim()) throw new GeminiAuthProblem("agy_signed_out");
+  throw new GeminiAuthProblem("keyring_missing", firstLine(stderr) || `secret-tool exit ${r.code}`);
+}
+
+// Runs `agy models`, which refreshes and stores agy's token. Resolves once it exits 0.
+export async function refreshThroughAgy(deps) {
+  if (!deps.which("agy")) throw new GeminiAuthProblem("agy_missing");
+  const r = await deps.run("agy", ["models"], { timeoutMs: AGY_TIMEOUT_MS });
+  if (r.missing) throw new GeminiAuthProblem("agy_missing");
+  if (r.spawnError) throw new GeminiAuthProblem("refresh_failed", `could not start: ${r.spawnError}`);
+  if (r.timedOut) throw new GeminiAuthProblem("refresh_failed", `timed out after ${Math.round(AGY_TIMEOUT_MS / 1000)} s`);
+  if (r.code !== 0) throw new GeminiAuthProblem("refresh_failed", r.code == null && r.signal ? `signal ${r.signal}` : `exit ${r.code}`);
+}
+
+// ---- the link record -----------------------------------------------------------------------------
+
+export const linkFile = () => path.join(providersDir(), LINK_FILE_NAME);
+
+const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// The record, or null when the file is missing, unreadable, not JSON or not version 1.
+export function readLink() {
+  try {
+    const record = JSON.parse(fs.readFileSync(linkFile(), "utf8"));
+    return isObject(record) && record.version === LINK_VERSION ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+// Owner-only and atomic: providers/ at 0700, a 0600 temp file beside the record, then a rename.
+export function writeLink(record) {
+  const dir = providersDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const file = linkFile();
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(record, null, 2), { mode: 0o600 });
+    fs.chmodSync(temp, 0o600);
+    fs.renameSync(temp, file);
+  } catch (e) {
+    try { fs.rmSync(temp, { force: true }); } catch {}
+    throw e;
+  }
+}
+
+export function removeLink() {
+  fs.rmSync(linkFile(), { force: true });
+}
+
+// ---- the auth ------------------------------------------------------------------------------------
+
+// The process's Google auth. login() keeps agy's login in memory until REFRESH_MARGIN_MS before its
+// expiry, then runs one `agy models` for every waiting caller and reads the keyring again. When agy
+// did not move the expiry, the old login is used until it expires, without running agy again for
+// it; at or past that expiry one more refresh runs, and an expiry still not moved is refresh_stuck.
+// forget() drops what is held (for /gemini login and logout), so a token never outlives its link.
+export function createGeminiAuth(deps = defaultGeminiDeps()) {
+  const say = (line) => { try { deps.log?.(line); } catch {} };
+  let memo = null;       // { accessToken, expiresAt, email }
+  let held = null;       // an expiry agy did not move, used until it passes
+  let generation = 0;    // forget() moves it on; work started before then keeps nothing
+  let loginFlight = null, refreshFlight = null, agyFlight = null;
+
+  const fresh = (login) => login.expiresAt - deps.now() > REFRESH_MARGIN_MS;
+  const keep = (gen, login, heldExpiry) => { if (gen === generation) { memo = login; held = heldExpiry; } };
+
+  // One flight per kind: callers that arrive while it runs share it; it clears itself only if it
+  // is still the current one (forget() may have dropped it).
+  function single(get, set, work) {
+    const current = get();
+    if (current) return current;
+    const flight = work().finally(() => { if (get() === flight) set(null); });
+    set(flight);
+    return flight;
+  }
+  const runAgy = () => single(() => agyFlight, (f) => { agyFlight = f; }, () => refreshThroughAgy(deps));
+
+  async function loadLogin() {
+    const gen = generation;
+    const before = await readAgyLogin(deps);
+    if (fresh(before)) { keep(gen, before, null); return before; }
+    await runAgy();
+    const after = await readAgyLogin(deps);
+    if (after.expiresAt > before.expiresAt) { keep(gen, after, null); return after; }
+    if (deps.now() < before.expiresAt) {
+      say(NOT_MOVED_LINE);
+      keep(gen, before, before.expiresAt);
+      return before;
+    }
+    throw new GeminiAuthProblem("refresh_stuck", new Date(before.expiresAt).toISOString());
+  }
+
+  async function login() {
+    if (memo && (fresh(memo) || (held !== null && memo.expiresAt === held && deps.now() < held))) return memo;
+    const { accessToken, expiresAt, email } = await single(() => loginFlight, (f) => { loginFlight = f; }, loadLogin);
+    return { accessToken, expiresAt, email };
+  }
+
+  async function refreshAfter401() {
+    const gen = generation;
+    const prev = memo;
+    await runAgy();
+    const after = await readAgyLogin(deps);
+    const moved = !prev || after.expiresAt > prev.expiresAt;
+    if (moved) keep(gen, after, null);
+    return moved;
+  }
+
+  return {
+    async token() {
+      if (!readLink()) return null;
+      return (await login()).accessToken;
+    },
+    // After a 401: one `agy models` whatever expiry is held, then the keyring. `observed` (the
+    // token that was refused) is not needed: agy decides what it refreshes.
+    refresh(_observed) {
+      return single(() => refreshFlight, (f) => { refreshFlight = f; }, refreshAfter401);
+    },
+    wire() {
+      const link = readLink();
+      return link ? { project: link.project } : {};
+    },
+    login,
+    signedIn: () => readLink() !== null,
+    forget() {
+      generation += 1;
+      memo = null; held = null;
+      loginFlight = null; refreshFlight = null; agyFlight = null;
+    },
+  };
+}
+
+// The process's default instance, built on first use.
+let defaultAuth = null;
+const instance = () => (defaultAuth ??= createGeminiAuth());
+export const geminiAuth = {
+  token: () => instance().token(),
+  refresh: (observed) => instance().refresh(observed),
+  wire: () => instance().wire(),
+  login: () => instance().login(),
+  signedIn: () => instance().signedIn(),
+  forget: () => { if (defaultAuth) defaultAuth.forget(); },
+};
+
+// Tests: drops the default instance, and with it the memoized login, any refresh in flight and the
+// held expiry.
+export function _resetGeminiAuth() {
+  if (defaultAuth) defaultAuth.forget();
+  defaultAuth = null;
+}

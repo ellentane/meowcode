@@ -14,7 +14,7 @@ const ADDED = path.join(new URL(".", import.meta.url).pathname, "..", "customize
 const SRC = process.env.MEOWCODE_SRC ? path.resolve(process.env.MEOWCODE_SRC) : ADDED;
 
 // Task 4 adds meow-gemini-models.js here.
-const FIRST = ["meow-openai-auth.js", "meow-models.js"];
+const FIRST = ["meow-openai-auth.js", "meow-gemini-auth.js", "meow-models.js"];
 
 test("the leaf module imports only node built-ins, and meow-openai-auth.js hands out the same class", () => {
   const text = fs.readFileSync(path.join(ADDED, "meow-provider-errors.js"), "utf8");
