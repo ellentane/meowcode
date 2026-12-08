@@ -170,7 +170,8 @@ export function googleListAgeMs(now) {
 // caller reloads the registry (reloadForeignList) after a write.
 export async function refreshGoogleList({ token, project, transport, now, force = false }) {
   const age = googleListAgeMs(now);
-  if (!force && age !== null && age < LIST_MAX_AGE_MS) return false;
+  // a cache stamped in the future (a clock set back) counts as stale, or it would block refreshes
+  if (!force && age !== null && age >= 0 && age < LIST_MAX_AGE_MS) return false;
   const rows = googleListedRows(await fetchAvailableModels(token, project, transport ? { transport } : {}));
   if (!rows.length && readGoogleList().length) return false;
   writeGoogleList(rows, now);

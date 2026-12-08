@@ -20,12 +20,14 @@ import { CONSERVATIVE, PROVIDERS } from "../customize/added/src/meow-models-hand
 import { foreignPickerRows, foreignValidation } from "../customize/added/src/meow-provider-choice.js";
 
 const LIST = fixture("fetchAvailableModels.json"), NOW = Date.parse("2026-12-01T10:00:00Z");
+// A case that forgets to pass its own transport fails here instead of reaching Google.
+const NO_NETWORK = async () => { throw new Error("a test reached for the network"); };
 
 beforeEach(() => {
-  _resetRegistry(); _resetGeminiAuth(); cleanProviders(); setForeignSettingsReader(null); setGeminiTransport(null);
+  _resetRegistry(); _resetGeminiAuth(); cleanProviders(); setForeignSettingsReader(null); setGeminiTransport(NO_NETWORK);
   delete process.env.MEOWCODE_GEMINI_BASE_URL;
 });
-afterEach(() => { cleanProviders(); setGeminiTransport(null); });
+afterEach(() => { cleanProviders(); setGeminiTransport(NO_NETWORK); });
 
 // ---- the model list -------------------------------------------------------------------------------
 
@@ -82,6 +84,28 @@ test("googleListedRows never throws on malformed parts", () => {
   expect(googleListedRows(body).map(r => r.id)).toEqual(["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]);
   expect(googleListedRows(body)[0]).toMatchObject({ effortLevels: ["medium", "high"], defaultEffort: "high" });
   for (const junk of [{ groupedModels: {}, models: [] }, { groupedModels: [], models: {} }, "x", 3]) expect(googleListedRows(junk)).toEqual([]);
+});
+
+test("a failed list write leaves the cache it had, and no temp file", () => {
+  // a directory of its own (the providers dir is chmod-ed back to 0700 on every write)
+  const dir = fs.mkdtempSync(path.join(configDir, "list-"));
+  const file = path.join(dir, "models-google.json");
+  writeGoogleList(googleListedRows(LIST), NOW, { file });
+  fs.chmodSync(dir, 0o500);
+  try {
+    expect(() => writeGoogleList([], NOW + 1, { file })).toThrow();
+  } finally { fs.chmodSync(dir, 0o700); }
+  expect(readGoogleCache(file).rows).toEqual(googleListedRows(LIST));
+  expect(fs.readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a cache stamped in the future is stale, so the refresh still runs", async () => {
+  writeGoogleList(googleListedRows(LIST), NOW + 3600000 * 5);
+  let calls = 0;
+  const transport = async () => { calls++; return new Response(JSON.stringify(LIST), { status: 200, headers: { "content-type": "application/json" } }); };
+  expect(await refreshGoogleList({ token: "t", project: "p", transport, now: NOW })).toBe(true);
+  expect(calls).toBe(1);
 });
 
 test("the list cache: written 0600 and atomically, read back, junk ignored, aged", () => {
@@ -157,10 +181,11 @@ test("a call goes to the overridden loopback base", async () => {
   expect(url).toBe("http://127.0.0.1:9/google/v1internal:fetchAvailableModels");
 });
 test("a call with no transport uses the installed one", async () => {
-  expect(geminiTransport()).toBe(globalThis.fetch);
+  setGeminiTransport(null); expect(geminiTransport()).toBe(globalThis.fetch);
   const seen = []; setGeminiTransport(async (url) => (seen.push(url), new Response("{}")));
   try { await fetchAvailableModels("t", "p"); expect(seen.length).toBe(1); } finally { setGeminiTransport(null); }
   expect(geminiTransport()).toBe(globalThis.fetch);
+  setGeminiTransport(NO_NETWORK);
 });
 test("agy's User-Agent, exactly, per platform", () => {
   expect([AGY_UA_VERSION, AGY_UA_CL]).toEqual(["1.5.21", "1033148117"]);
