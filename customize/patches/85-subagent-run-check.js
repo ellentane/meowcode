@@ -27,6 +27,18 @@
 //          inherits its model is not (re-review risk 2; ruling 12).
 // Patches 52 and 59 keep their clamps: a launch this check refuses never reaches them, so no run
 // is refused twice.
+// An observer the check refuses (re-review n1, ruling 111) is shown and stops there, in two more
+// lines:
+//   observer  in the observer's digest delivery (observer-agents.js), first in the catch that
+//             drops a failed batch with only a debug line: a SubagentRefusal is shown once per
+//             observer (noticeObserverRefusal, meow-subagent-guide.js) and pairs the observer as
+//             denied, with its buffer cleared, as upstream's own refusal there (its permission
+//             gate) does, so no later digest tries it again;
+//   marker    the observer's first run (observer-spawner.js spawnFirstRun) marked its sidecar as
+//             an observer's before startAgentRun, so each refused start left an orphan sidecar.
+//             The marker's line moves to right after startAgentRun, before the run's task is
+//             made. Nothing between reads the sidecar: startAgentRun is not handed the observer's
+//             id, and the statements between neither use the marker nor leave the function.
 // Every name a line uses is read from the shape around it; isModelAllowed is checked to be bound at
 // module level.
 import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
@@ -39,8 +51,13 @@ const NEEDLE = "= resolveSubagentModelLogged(";
 // the resume's preparation (patch 84's needle) and its run, which the check leaves to patch 84
 const RESUME_NEEDLE = '"observer_resume_sidecar_unconfirmed"';
 const RESUME_RUN_RE = /^ +run: \w+\.isResume \? "resume" : "rebuild",$/m;
+// the observer's digest delivery: its catch drops a failed batch
+const DELIVERY_NEEDLE = '"agent_observer_delivery", "delivery_failed"';
+// the function that marks an observer's sidecar
+const MARKER_NEEDLE = '"observer marker read-back failed"';
 
 const id = (n, name) => n?.type === "Identifier" && (name === undefined || n.name === name);
+const str = (n, value) => n?.type === "StringLiteral" && n.value === value;
 const NOT_CHILDREN = new Set(["loc", "extra", "leadingComments", "trailingComments", "innerComments"]);
 function nodesUnder(node) {
   const out = [];
@@ -64,8 +81,18 @@ const lineStartOf = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
 const lineEndOf = (text, at) => text.indexOf("\n", at);
 // a statement that sits on one of this patch's lines
 const isOurs = (text, n) => text.slice(n.start, lineEndOf(text, n.start)).includes(`// meowcode: ${ID} `);
+// the statement starts and ends its line(s), with at most a comment after it
+function ownLines(text, n, where, what) {
+  const start = lineStartOf(text, n.start);
+  if (text.slice(start, n.start).trim()) throw new AnchorMissing(`${where}: ${what} does not start a line`);
+  const end = lineEndOf(text, n.end) + 1;
+  if (text.slice(n.end, end - 1).replace(/\s*\/\/[^\n]*$/, "").trim()) throw new AnchorMissing(`${where}: ${what} does not end its line`);
+  return { start, end, ind: text.slice(start, n.start) };
+}
+const imports = (file, names) => names.map((name) => `import { ${name} } from "${specifier(file, MODULE)}";`);
 
-async function shape(tree) {
+// startAgentRun: the hold and check lines around its model resolution
+async function runShape(tree) {
   const fn = await functionContaining(tree, NEEDLE);
   const { file } = fn;
   const text = tree.read(file);
@@ -106,44 +133,136 @@ async function shape(tree) {
   if (!text.slice(node.start, node.end).includes(`${run} === "resume"`)) throw new AnchorMissing(`${where} no longer tells a resume by \`${run} === "resume"\``);
   const resumeFile = fileWith(tree, RESUME_NEEDLE, "agent/subagents/subagent-resume.js");
   if (!RESUME_RUN_RE.test(tree.read(resumeFile))) throw new AnchorMissing(`${resumeFile}: the resume's preparation no longer starts its run with \`run: <opts>.isResume ? "resume" : "rebuild",\``);
-  const start = lineStartOf(text, resolution.start);
-  const ind = text.slice(start, resolution.start);
-  if (ind.trim()) throw new AnchorMissing(`${where}: the resolution does not start a line`);
-  const end = lineEndOf(text, resolution.end) + 1;
-  if (text.slice(resolution.end, end - 1).replace(/\s*\/\/[^\n]*$/, "").trim()) throw new AnchorMissing(`${where}: the resolution does not end its line`);
+  const { start, end, ind } = ownLines(text, resolution, where, "the resolution");
   const hold = `${ind}let meowSwitches = []; let meowWarn = ${warn}; ${warn} = (...meowArgs) => { meowSwitches.push(meowArgs); }; ${mark("hold")}`;
   const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: [${requested}, ${defText}] }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
   return {
-    file, text, where,
+    file, text, where, name: fn.name,
     edits: [
       { key: "hold", at: start, line: hold, done: text.slice(Math.max(0, start - hold.length - 1), start) === `${hold}\n` },
       { key: "check", at: end, line: check, done: text.startsWith(`${check}\n`, end) },
     ],
-    imports: [`import { runRefusal } from "${specifier(file, MODULE)}";`, `import { SubagentRefusal } from "${specifier(file, MODULE)}";`],
+    imports: imports(file, ["runRefusal", "SubagentRefusal"]),
     names: ["isModelAllowed"],
   };
+}
+
+// the observer's digest delivery: the refusal line, first in the catch that drops a failed batch
+async function observerShape(tree) {
+  const fn = await functionContaining(tree, DELIVERY_NEEDLE);
+  const { file } = fn;
+  const text = tree.read(file);
+  const where = `${file}: ${fn.name} (holding ${JSON.stringify(DELIVERY_NEEDLE)})`;
+  const ast = await parseModule(tree, file);
+  const node = ast.program.body.find((n) => n.type === "FunctionDeclaration" && n.start === fn.start);
+  const all = node ? nodesUnder(node) : [];
+  // `} catch (<err>) { <log>("agent_observer_delivery", "delivery_failed"); logDebug(`... ${<pairing>.observerTaskId} ...`); return; }`
+  const failed = (n) => n?.type === "ExpressionStatement" && n.expression.type === "CallExpression" && str(n.expression.arguments[0], "agent_observer_delivery") && str(n.expression.arguments[1], "delivery_failed");
+  const tries = all.filter((n) => n.type === "TryStatement" && n.handler && failed(n.handler.body.body.find((m) => !isOurs(text, m))));
+  if (tries.length !== 1) throw new AnchorMissing(`${where}: ${tries.length} catches start with \`<log>("agent_observer_delivery", "delivery_failed")\`, not one`);
+  const handler = tries[0].handler;
+  if (!id(handler.param)) throw new AnchorMissing(`${where}: the catch takes no plain \`(<err>)\``);
+  const err = handler.param.name;
+  const own = handler.body.body.filter((m) => !isOurs(text, m));
+  if (own.length !== 3 || own[2].type !== "ReturnStatement" || own[2].argument) throw new AnchorMissing(`${where}: the catch is no longer log, debug line, \`return;\``);
+  // the pairing: what upstream's own refusal there (its permission gate's "deny") marks denied
+  const denied = all.filter((n) => n.type === "AssignmentExpression" && n.operator === "=" && n.left.type === "MemberExpression" && id(n.left.object) && id(n.left.property, "state") && str(n.right, "denied") && !isOurs(text, n));
+  if (denied.length !== 1) throw new AnchorMissing(`${where}: ${denied.length} \`<pairing>.state = "denied"\` in it, not one`);
+  const pairing = denied[0].left.object.name;
+  const fnText = text.slice(node.start, node.end);
+  if (!fnText.includes(`${pairing}.state = "denied";\n`) || !fnText.includes(`${pairing}.buffer.length = 0;\n`)) throw new AnchorMissing(`${where}: upstream's denial no longer reads \`${pairing}.state = "denied"; ${pairing}.buffer.length = 0;\``);
+  if (!text.slice(own[1].start, own[1].end).includes(`\${${pairing}.observerTaskId}`)) throw new AnchorMissing(`${where}: the catch's debug line does not name \`${pairing}.observerTaskId\``);
+  const first = handler.body.body[0];
+  const { start, ind } = ownLines(text, first, where, "the catch's first statement");
+  const line = `${ind}if (${err} instanceof SubagentRefusal) { noticeObserverRefusal(${pairing}, ${err}.message); ${pairing}.state = "denied"; ${pairing}.buffer.length = 0; return; } ${mark("observer")}`;
+  return {
+    file, text, where,
+    edits: [{ key: "observer", at: start, line, done: isOurs(text, first) && text.startsWith(`${line}\n`, start) }],
+    imports: imports(file, ["SubagentRefusal", "noticeObserverRefusal"]),
+    names: [],
+  };
+}
+
+// the observer's first run: its marker line moves from before startAgentRun to right after it
+async function markerShape(tree, startName) {
+  const fn = await functionContaining(tree, MARKER_NEEDLE);
+  const { file } = fn;
+  const marker = fn.name;
+  const text = tree.read(file);
+  const where = `${file}: the first run that calls ${marker} (holding ${JSON.stringify(MARKER_NEEDLE)})`;
+  const ast = await parseModule(tree, file);
+  const all = nodesUnder(ast.program);
+  const isMarker = (n) => n?.type === "ExpressionStatement" && n.expression.type === "AwaitExpression" && n.expression.argument.type === "CallExpression" && id(n.expression.argument.callee, marker);
+  const calls = all.filter(isMarker);
+  if (calls.length !== 1) throw new AnchorMissing(`${where}: ${calls.length} \`await ${marker}(...);\` statements, not one`);
+  const call = calls[0];
+  // the block both statements are in
+  const block = all.find((n) => n.type === "BlockStatement" && n.body.includes(call));
+  const body = block.body;
+  const runAt = body.findIndex((n) => n.type === "VariableDeclaration" && n.declarations.length === 1 && n.declarations[0].init?.type === "AwaitExpression" && n.declarations[0].init.argument.type === "CallExpression" && id(n.declarations[0].init.argument.callee, startName));
+  if (runAt < 0) throw new AnchorMissing(`${where}: no \`let <run> = await ${startName}({ ... });\` beside it`);
+  const startRun = body[runAt];
+  const callAt = body.indexOf(call);
+  const taskId = call.expression.argument.arguments[0];
+  if (!id(taskId)) throw new AnchorMissing(`${where}: ${marker} is not handed a plain task id first`);
+  const own = isOurs(text, call);
+  const callText = text.slice(call.start, call.end);
+  const { start: callStart, end: callEnd, ind } = ownLines(text, call, where, `the ${marker} call`);
+  const line = `${ind}${callText} ${mark("marker")}`;
+  const { end: runEnd } = ownLines(text, startRun, where, `the ${startName} call`);
+  if (own) {
+    if (callAt !== runAt + 1 || text.slice(callStart, callEnd) !== `${line}\n`) throw new AnchorMissing(`${where}: the moved marker line is not right after ${startName}, or no longer reads \`${line.trim()}\``);
+    return { file, text, where, edits: [{ key: "marker", at: callStart, line, done: true }], imports: [], names: [], marker };
+  }
+  if (callAt > runAt) throw new AnchorMissing(`${where}: ${marker} no longer runs before ${startName}`);
+  // nothing between reads the sidecar or leaves the function: startAgentRun is not handed the id,
+  // and no statement between names the id's marker, returns or yields
+  const between = body.slice(callAt + 1, runAt + 1);
+  for (const n of between.flatMap((m) => nodesUnder(m))) {
+    if (id(n, marker) || n.type === "ReturnStatement" || n.type === "YieldExpression") throw new AnchorMissing(`${where}: a statement between ${marker} and ${startName} uses the marker or leaves the function`);
+  }
+  if (nodesUnder(startRun).some((n) => id(n, taskId.name))) throw new AnchorMissing(`${where}: ${startName} is handed ${taskId.name}, the marked id`);
+  return {
+    file, text, where, marker,
+    edits: [
+      { key: "marker", at: runEnd, line, done: false },
+      { key: "marker-out", at: callStart, cut: callEnd - callStart, done: false },
+    ],
+    imports: [],
+    names: [],
+  };
+}
+
+async function shapes(tree) {
+  const run = await runShape(tree);
+  return [run, await observerShape(tree), await markerShape(tree, run.name)];
 }
 
 const occurrences = (text, needle) => text.split(needle).length - 1;
 
 export default {
   id: ID,
-  description: "every agent run is checked where it starts: no switch of provider, and no registry model it may not use",
+  description: "every agent run is checked where it starts: no switch of provider, no registry model it may not use, and a refused observer says so",
   async apply(tree) {
-    const s = await shape(tree);
-    let text = tree.read(s.file);
-    for (const e of [...s.edits].filter((x) => !x.done).sort((x, y) => y.at - x.at)) text = text.slice(0, e.at) + `${e.line}\n` + text.slice(e.at);
-    if (text !== s.text) tree.write(s.file, text);
-    for (const statement of s.imports) ensureImport(tree, s.file, statement);
+    for (const s of await shapes(tree)) {
+      let text = tree.read(s.file);
+      for (const e of [...s.edits].filter((x) => !x.done).sort((x, y) => y.at - x.at)) {
+        text = e.cut !== undefined ? text.slice(0, e.at) + text.slice(e.at + e.cut) : text.slice(0, e.at) + `${e.line}\n` + text.slice(e.at);
+      }
+      if (text !== s.text) tree.write(s.file, text);
+      for (const statement of s.imports) ensureImport(tree, s.file, statement);
+    }
   },
   async assert(tree) {
-    const s = await shape(tree);
-    for (const e of s.edits) {
-      if (occurrences(s.text, `${mark(e.key)}\n`) !== 1) throw new AnchorMissing(`${s.file}: the ${ID} ${e.key} line occurs ${occurrences(s.text, `${mark(e.key)}\n`)} times, not once`);
-      if (!e.done) throw new AnchorMissing(`${s.where}: the ${e.key} line is not in place, or no longer reads \`${e.line.trim()}\``);
+    for (const s of await shapes(tree)) {
+      const lines = s.edits.filter((e) => e.line !== undefined);
+      for (const e of lines) {
+        if (occurrences(s.text, `${mark(e.key)}\n`) !== 1) throw new AnchorMissing(`${s.file}: the ${ID} ${e.key} line occurs ${occurrences(s.text, `${mark(e.key)}\n`)} times, not once`);
+      }
+      for (const e of s.edits) if (!e.done) throw new AnchorMissing(`${s.where}: the ${e.key} line is not in place${e.line ? `, or no longer reads \`${e.line.trim()}\`` : ""}`);
+      for (const statement of s.imports) if (!s.text.includes(`\n${statement}\n`) && !s.text.startsWith(`${statement}\n`)) throw new AnchorMissing(`${s.file}: missing ${statement}`);
+      for (const name of s.names) if (!moduleBound(s.text, name)) throw new AnchorMissing(`${s.file}: ${name} is not bound at module level`);
+      if (s.text.split("\n").filter((l) => l.includes(`// meowcode: ${ID} `)).length !== lines.length) throw new AnchorMissing(`${s.file}: more lines than ${lines.length} carry the ${ID} mark`);
     }
-    for (const statement of s.imports) if (!s.text.includes(`\n${statement}\n`) && !s.text.startsWith(`${statement}\n`)) throw new AnchorMissing(`${s.file}: missing ${statement}`);
-    for (const name of s.names) if (!moduleBound(s.text, name)) throw new AnchorMissing(`${s.file}: ${name} is not bound at module level`);
-    if (s.text.split("\n").filter((l) => l.includes(`// meowcode: ${ID} `)).length !== s.edits.length) throw new AnchorMissing(`${s.file}: more lines than ${s.edits.length} carry the ${ID} mark`);
   },
 };

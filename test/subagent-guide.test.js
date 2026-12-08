@@ -583,6 +583,30 @@ suite("the launch clamp on a registry id", () => {
     settingsStand({ subagentProviders: [] });
     expect(runRefusal("gpt-7-new", { asked: ["gpt-7-new"] })).toBe(NO_PROVIDER);
   });
+  // Re-review n1: a refused observer says so, once
+  test("noticeObserverRefusal: once per observer and reason, through the arming context or as a provider notice", async () => {
+    const { noticeObserverRefusal, _resetObserverNotices } = guide;
+    const { takeProviderNotices } = await import(`${SRC}/meow-cache-monitor.js`);
+    _resetObserverNotices(); takeProviderNotices();
+    const shown = [];
+    const pairing = (type, ctx = { appendSystemMessage: (m) => shown.push(m) }) => ({ observerAgentType: type, armingToolUseContext: ctx });
+    expect(noticeObserverRefusal(pairing("watcher"), "no GPT")).toBe(true);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ type: "system", subtype: "informational", level: "warning", isMeta: false, content: "The watcher observer did not start: no GPT" });
+    expect(typeof shown[0].uuid).toBe("string");
+    expect(noticeObserverRefusal(pairing("watcher"), "no GPT")).toBe(false);                    // the same again: not shown
+    expect(noticeObserverRefusal(pairing("watcher"), "signed out")).toBe(true);                 // another reason is
+    expect(noticeObserverRefusal(pairing("auditor"), "no GPT")).toBe(true);                     // and another observer
+    expect(shown.map((m) => m.content)).toEqual(["The watcher observer did not start: no GPT", "The watcher observer did not start: signed out", "The auditor observer did not start: no GPT"]);
+    // a context with no appender: the provider notice, shown by the query loop
+    expect(noticeObserverRefusal(pairing("headless", {}), "no GPT")).toBe(true);
+    expect(takeProviderNotices().map((r) => [r.level, r.content])).toEqual([["warning", "The headless observer did not start: no GPT"]]);
+    // an appender that throws, or junk, never throws
+    expect(noticeObserverRefusal(pairing("broken", { appendSystemMessage: () => { throw new Error("x"); } }), "r")).toBe(false);
+    expect(noticeObserverRefusal(undefined, undefined)).toBe(true);
+    expect(takeProviderNotices().map((r) => r.content)).toEqual(["An observer did not start: undefined"]);
+    _resetObserverNotices();
+  });
   test("runRefusal gives the launch clamp's texts", () => {
     settingsStand({ subagentProviders: [] });
     let clamp;

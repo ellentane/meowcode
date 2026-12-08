@@ -4,8 +4,10 @@ import "./support/openai-env.js";
 // a teammate's turn and a rebuilt agent all start in, refuses a run whose model upstream's
 // resolution switched to another provider, and a registry model subagents may not use, before the
 // run's model facts are fetched, and a run that names a registry model with no committed docs facts
-// (re-review risk 2). The lines are checked where they sit in the built tree, and startAgentRun
-// runs as built, with the tree's own module and stand-ins for what it calls.
+// (re-review risk 2). An observer it refuses says so once and is paired as denied, and its sidecar
+// is marked only once its run may start (re-review n1). The lines are checked where they sit in the
+// built tree, and startAgentRun runs as built, with the tree's own module and stand-ins for what it
+// calls.
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -18,6 +20,8 @@ import { SRC } from "./support/upstream.js";
 const ID = "subagent-run-check";
 const TRANSCRIPT = "agent/remote/turn-stream-transcript.js";
 const RESUME = "agent/subagents/subagent-resume.js";
+const OBSERVERS = "agent/subagents/observer-agents.js";
+const SPAWNER = "agent/subagents/observer-spawner.js";
 const NO_FACTS = (name) => `${name} has no committed docs facts yet, so subagents can't use it.`;
 const NEW_ROW = { ...ROWS[0], id: "gpt-7-new", displayName: "GPT-7-New" };
 const PROVIDER_OFF = "OpenAI models are not allowed for subagents; Subagent providers in /config allows them.";
@@ -190,7 +194,91 @@ suite("every agent run is checked where it starts", () => {
     expect(await start({ run: "resume", model: "gpt-7-new" })).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
   });
 
+  // Re-review n1: a refused observer
+  const observerLine = () => {
+    const lines = read(OBSERVERS).split("\n").filter((l) => l.endsWith(`// meowcode: ${ID} observer`));
+    expect(lines).toHaveLength(1);
+    return lines[0];
+  };
+  test("n1: the observer line is first in the catch that drops a failed digest, with the delivery's own names", () => {
+    const text = read(OBSERVERS);
+    const line = observerLine();
+    const m = /^( +)if \((\w+) instanceof SubagentRefusal\) \{ noticeObserverRefusal\((\w+), \2\.message\); \3\.state = "denied"; \3\.buffer\.length = 0; return; \} /.exec(line);
+    expect(m).not.toBeNull();
+    const [, ind, err, pairing] = m;
+    const at = text.indexOf(`${line}\n`);
+    expect(text.slice(0, at).split("\n").at(-2)).toBe(`${ind.slice(2)}} catch (${err}) {`);
+    expect(text.slice(at + line.length + 1).split("\n").slice(0, 3)).toEqual([
+      `${ind}logFeatureFailure("agent_observer_delivery", "delivery_failed");`,
+      `${ind}logDebug(\`[agentObserver] delivery to \${${pairing}.observerTaskId} failed (batch dropped): \${getErrorMessage(${err})}\`);`,
+      `${ind}return;`,
+    ]);
+    // upstream's own refusal there pairs the observer as denied the same way
+    expect(text).toContain(`        ${pairing}.state = "denied";\n        ${pairing}.buffer.length = 0;\n        logFeatureCancelled("agent_observer_delivery", "gate_denied");\n`);
+    for (const name of ["SubagentRefusal", "noticeObserverRefusal"]) expect(text).toMatch(new RegExp(`^import \\{ ${name} \\} from "\\.\\./\\.\\./meow-subagent-guide\\.js";$`, "m"));
+  });
+  test("n1: run as built, a refusal is shown once and pairs the observer as denied; any other failure falls through to upstream's", () => {
+    const line = observerLine().trim();
+    const [, err, pairing] = /^if \((\w+) instanceof SubagentRefusal\) \{ noticeObserverRefusal\((\w+),/.exec(line);
+    guide._resetObserverNotices();
+    const shown = [];
+    const make = () => ({ observerAgentType: "watcher", state: "armed", buffer: [1, 2], armingToolUseContext: { appendSystemMessage: (m) => shown.push(m) } });
+    const run = new Function(err, pairing, "SubagentRefusal", "noticeObserverRefusal", `${line}\nreturn "upstream";`);
+    const p1 = make();
+    expect(run(new guide.SubagentRefusal(PROVIDER_OFF), p1, guide.SubagentRefusal, guide.noticeObserverRefusal)).toBeUndefined();
+    expect([p1.state, p1.buffer]).toEqual(["denied", []]);
+    expect(shown.map((m) => [m.type, m.subtype, m.level, m.content])).toEqual([["system", "informational", "warning", `The watcher observer did not start: ${PROVIDER_OFF}`]]);
+    // the same observer refused again for the same reason (a new pairing) is not shown again
+    const p2 = make();
+    run(new guide.SubagentRefusal(PROVIDER_OFF), p2, guide.SubagentRefusal, guide.noticeObserverRefusal);
+    expect([p2.state, shown.length]).toEqual(["denied", 1]);
+    // anything else is upstream's: the batch dropped, the pairing still armed
+    const p3 = make();
+    expect(run(new Error("network"), p3, guide.SubagentRefusal, guide.noticeObserverRefusal)).toBe("upstream");
+    expect([p3.state, p3.buffer, shown.length]).toEqual(["armed", [1, 2], 1]);
+    guide._resetObserverNotices();
+  });
+  test("n1: the observer's sidecar is marked right after startAgentRun, so a refused start leaves none", () => {
+    const text = read(SPAWNER);
+    const lines = text.split("\n").filter((l) => l.endsWith(`// meowcode: ${ID} marker`));
+    expect(lines).toEqual(["    await markAgentAsObserver(observerTaskId, observerDefinition, toolUseContext.storageV5); // meowcode: subagent-run-check marker"]);
+    // the one call, after the run's start and before its task is made
+    expect(text.split("markAgentAsObserver(").length - 1).toBe(2); // the definition and the call
+    const at = text.indexOf(lines[0]);
+    const before = text.slice(0, at);
+    const start = before.lastIndexOf("    let u = await startAgentRun({\n");
+    expect(start).toBeGreaterThan(before.lastIndexOf("  async spawnFirstRun({"));
+    expect(before.slice(start)).toMatch(/^ {4}let u = await startAgentRun\(\{\n(?: {6}[^\n]*\n)+ {4}\}\);\n$/);
+    expect(before.slice(start)).not.toContain("observerTaskId");
+    expect(text.slice(at + lines[0].length + 1).split("\n")[0]).toBe("    let f = u.model;");
+  });
+
+  // the observer's marker line moved: taking the patch out puts it back where upstream had it,
+  // before the run's task registry is read; every other line is dropped, with the imports only it used
+  const unpatchText = (text, rel) => {
+    const marked = new RegExp(`// meowcode: ${ID}(?: |$)`);
+    let lines = text.split("\n");
+    if (rel === SPAWNER) {
+      const i = lines.findIndex((l) => marked.test(l));
+      const original = lines[i].replace(` // meowcode: ${ID} marker`, "");
+      lines.splice(i, 1);
+      const j = lines.findIndex((l, k) => l === "    let {" && lines[k + 1] === "      taskRegistry");
+      lines.splice(j, 0, original);
+      return lines.join("\n");
+    }
+    const kept = lines.filter((l) => !marked.test(l));
+    const keptText = kept.join("\n");
+    const uses = (name, t) => t.match(new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g"))?.length ?? 0;
+    return kept.filter((l) => {
+      const m = /^import \{ ([\w$]+) \} from "[^"]+";$/.exec(l);
+      return !(m && uses(m[1], text) > 1 && uses(m[1], keptText) === 1);
+    }).join("\n");
+  };
   test("patch 85 puts its lines back exactly, and a second apply changes nothing", async () => {
-    await roundTrip(patch, { src: SRC, files: [TRANSCRIPT, RESUME], patchId: ID });
+    // the unpatched spawner is upstream's: the marker before the task registry is read
+    const back = unpatchText(read(SPAWNER), SPAWNER).split("\n");
+    const i = back.indexOf("    await markAgentAsObserver(observerTaskId, observerDefinition, toolUseContext.storageV5);");
+    expect(back.slice(i - 3, i + 2)).toEqual(["    let session = toolUseContext.session.withProject({", "      cwd: getSafeCwd()", "    });", back[i], "    let {"]);
+    await roundTrip(patch, { src: SRC, files: [TRANSCRIPT, RESUME, OBSERVERS, SPAWNER], patchId: ID, unpatch: unpatchText });
   }, 180000);
 });
