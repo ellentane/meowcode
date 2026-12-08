@@ -71,34 +71,59 @@ const result = (fields) => ({ code: null, stdout: "", stderr: "", timedOut: fals
 // The grace timer does not hold the process open, so an exit before it fires sends the SIGKILL
 // from the exit hook instead: no helper of a timed-out program outlives this process.
 const owedKill = new Set();
+// secret-tool groups still running. One may be waiting on the desktop's unlock prompt, so the exit
+// hook sends it SIGTERM: the prompt does not outlive Meowcode. agy is left to finish: it may be
+// storing the token it just refreshed.
+const running = new Set();
 let exitHooked = false;
 function signalGroup(pgid, signal) {
   try { process.kill(-pgid, signal); } catch {}   // ESRCH: the group is gone already
 }
+// The hook runs on process.exit and on a natural end. Meowcode's SIGINT and SIGTERM handlers
+// (upstream's shutdown manager) end in process.exit, so a death by either signal runs it too; a
+// SIGKILL, or a signal with no handler (SIGHUP outside the background daemon), does not.
+function hookExit() {
+  if (exitHooked) return;
+  exitHooked = true;
+  process.on("exit", () => {
+    for (const g of running) signalGroup(g, "SIGTERM");
+    running.clear();
+    for (const g of owedKill) signalGroup(g, "SIGKILL");
+    owedKill.clear();
+  });
+}
 function endGroup(pgid) {
+  // a pid of 0 or 1 would signal this process's own group or every process this user may signal
+  if (!Number.isInteger(pgid) || pgid <= 1) return;
   signalGroup(pgid, "SIGTERM");
   owedKill.add(pgid);
-  if (!exitHooked) {
-    exitHooked = true;
-    process.on("exit", () => { for (const g of owedKill) signalGroup(g, "SIGKILL"); owedKill.clear(); });
-  }
+  hookExit();
   const hard = setTimeout(() => { owedKill.delete(pgid); signalGroup(pgid, "SIGKILL"); }, KILL_GRACE_MS);
   hard.unref?.();
 }
+
+// Tests: how many secret-tool groups are still tracked as running.
+export const _runningGroups = () => running.size;
 
 // Runs `program` with stdin closed, as the leader of its own process group. agy's output is
 // discarded (spec section 10); secret-tool's is read. At `timeoutMs` the whole group is sent
 // SIGTERM, and SIGKILL after KILL_GRACE_MS whether or not it is still there, so a helper the
 // program started goes too; the call resolves at once, never waiting on the pipes, which such a
 // helper may hold open. A program that is not there resolves `missing`; one that cannot start for
-// another reason resolves `spawnError` (its code).
-async function runProgram(program, args, { timeoutMs, quiet }) {
+// another reason resolves `spawnError` (its code). With `endOnExit`, the group is tracked while it
+// runs and sent SIGTERM should this process exit first.
+async function runProgram(program, args, { timeoutMs, quiet, endOnExit = false }) {
   let proc;
   try {
     proc = Bun.spawn([program, ...args], { detached: true, stdin: "ignore", stdout: quiet ? "ignore" : "pipe", stderr: quiet ? "ignore" : "pipe" });
   } catch (e) {
     if (e?.code === "ENOENT") return result({ missing: true });
     return result({ spawnError: String(e?.code ?? e?.message ?? e).slice(0, DETAIL_MAX) });
+  }
+  const tracked = endOnExit && Number.isInteger(proc.pid) && proc.pid > 1;
+  if (tracked) {
+    running.add(proc.pid);
+    hookExit();
   }
   const finished = Promise.all([
     proc.exited,
@@ -119,6 +144,7 @@ async function runProgram(program, args, { timeoutMs, quiet }) {
     return result({ code, stdout, stderr, signal: proc.signalCode ?? null });
   } finally {
     clearTimeout(timer);
+    if (tracked) running.delete(proc.pid);
   }
 }
 
@@ -133,7 +159,7 @@ export function defaultGeminiDeps() {
     now: Date.now,
     log: () => {},
     which: (name) => Bun.which(programs[name]) ?? null,
-    run: (name, args, { timeoutMs }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy" }),
+    run: (name, args, { timeoutMs }) => runProgram(programs[name], args, { timeoutMs, quiet: name === "agy", endOnExit: name === "secret-tool" }),
   };
 }
 

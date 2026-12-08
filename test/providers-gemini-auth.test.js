@@ -340,3 +340,36 @@ test("a process that exits before the grace ends still kills a timed-out group o
     expect(alive(helper)).toBe(false);
   } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
 });
+
+// Controller ruling 120: a secret-tool still running when the process exits (waiting on an unlock
+// prompt) is ended with its group, so the prompt does not outlive Meowcode.
+test("a process that exits while secret-tool runs ends its group on the way out", async () => {
+  const { file, helperPid } = stubbornScript("secret-tool");
+  const pidFile = path.join(path.dirname(file), "helper.pid");
+  // the script itself traps nothing: SIGTERM to the group ends it and its sleeping child
+  fs.writeFileSync(file, `#!/bin/sh\n(exec sleep 30) &\necho $! > '${pidFile}'\nsleep 30\n`, { mode: 0o755 });
+  const mod = new URL("../customize/added/src/meow-gemini-auth.js", import.meta.url).pathname;
+  const code = `const m = await import(${JSON.stringify(mod)}); m.defaultGeminiDeps().run("secret-tool", ["lookup"], { timeoutMs: 30000 });
+const fs = await import("node:fs"); while (!fs.existsSync(${JSON.stringify(pidFile)})) await Bun.sleep(20); console.log("started"); process.exit(0);`;
+  try {
+    const proc = Bun.spawn(["bun", "-e", code], { env: { ...process.env, MEOWCODE_SECRET_TOOL: file }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [out, err, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect([status, out.trim()], err).toEqual([0, "started"]);
+    const helper = helperPid();
+    const until = Date.now() + 2000;
+    while (alive(helper) && Date.now() < until) await Bun.sleep(50);
+    expect(alive(helper)).toBe(false);
+  } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+});
+test("a secret-tool that finished is not signalled at exit", async () => {
+  const script = tempScript("secret-tool", "#!/bin/sh\necho '{}'\n");
+  const mod = new URL("../customize/added/src/meow-gemini-auth.js", import.meta.url).pathname;
+  // after the run, the pid is gone from the tracked set: a kill of it at exit would throw nothing
+  // visible, so the child reports the set's size through the test hook instead
+  const code = `const m = await import(${JSON.stringify(mod)}); await m.defaultGeminiDeps().run("secret-tool", ["lookup"], { timeoutMs: 5000 }); console.log(m._runningGroups()); process.exit(0);`;
+  try {
+    const proc = Bun.spawn(["bun", "-e", code], { env: { ...process.env, MEOWCODE_SECRET_TOOL: script }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [out, err, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect([status, out.trim()], err).toEqual([0, "0"]);
+  } finally { fs.rmSync(path.dirname(script), { recursive: true, force: true }); }
+});
