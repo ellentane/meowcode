@@ -13,11 +13,12 @@
 // tree at all; a tree without the router fails.
 // Registry ids (the fake provider, GPT) are read through the tree's registry, so the temp-config
 // helper comes first.
-import "./support/openai-env.js";
-import { afterEach, describe, expect, test } from "bun:test";
+import { configDir } from "./support/openai-env.js";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { link } from "./upstream-link.js";
+import { freshCatalog } from "./support/upstream.js";
 import { effortSlice, runEffortSlice } from "../customize/patches/54-fork-effort.js";
 import { loopCode, routerLocals, runLoopBlock, usageCode } from "../customize/patches/74-effort-router.js";
 
@@ -601,6 +602,24 @@ suite("the router's level on the wire", () => {
 });
 
 suite("registry ids on the wire", () => {
+  // The tree's registry (and upstream's catalog index built from it) is cached per process, and
+  // `bun test` runs every file in one: a file that ran first may have built it without the fake
+  // provider, or under another config dir. Each case sets the env it needs and rebuilds both, and
+  // puts the env back and drops them again after, so the next file builds its own.
+  let saved;
+  beforeEach(async () => {
+    saved = { fake: process.env.MEOWCODE_FAKE_PROVIDER, config: process.env.CLAUDE_CONFIG_DIR };
+    process.env.MEOWCODE_FAKE_PROVIDER = saved.fake || "http://127.0.0.1:9";
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    await freshCatalog();
+  });
+  afterEach(async () => {
+    for (const [k, v] of [["MEOWCODE_FAKE_PROVIDER", saved.fake], ["CLAUDE_CONFIG_DIR", saved.config]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await freshCatalog();
+  });
   const SOL = "fake-sol"; // effortPerRequest: true
   const LUNA = "fake-luna"; // effortPerRequest: false
   const GPT = "gpt-6.2-sol"; // effortPerRequest: false (every gpt-* id is openai's)
