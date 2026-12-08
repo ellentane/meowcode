@@ -321,3 +321,14 @@ test("user messages that give nothing after a model turn fold it into a continue
   expect(build({ system: [textBlock("SYS")], messages: [assistantText("a"), user("")] }).json.request.contents)
     .toEqual([{ role: "user", parts: [{ text: SYSTEM_OPEN + "SYS" + SYSTEM_CLOSE }, { text: "continue from: a" }] }]);
 });
+test("a model with no registry entry is an error, never an undefined wire id", () => {   // ruling 122
+  // A gemini- id the list lacks still gets the registry's conservative entry; only a model no
+  // provider owns has none.
+  for (const model of ["no-such-model", undefined]) {
+    const ctx = { ...CTX, model, entry: undefined, report: freshReport() };
+    let message = "";
+    try { buildGeminiRequest({ model, messages: [user("x")] }, ctx); } catch (err) { message = err.message; }
+    expect(message).toBe(`meow-gemini-wire: no registry entry for "${String(model)}", so no request can be built for it`);
+    expect(message).not.toMatch(/model:/); // upstream reads "model:" as a model-access refusal (spec 11)
+  }
+});

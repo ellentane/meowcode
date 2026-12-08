@@ -356,7 +356,9 @@ function toContents(messages, { entry, replay, report, nameOf }) {
 export function buildGeminiRequest(request, ctx) {
   const r = isObject(request) ? request : {};
   const c = isObject(ctx) ? ctx : {};
-  const entry = isObject(c.entry) ? c.entry : registryEntry(c.model) ?? {};
+  const entry = isObject(c.entry) ? c.entry : registryEntry(c.model);
+  // Without an entry there is no wire id and no output limit to send.
+  if (!isObject(entry)) throw new Error(`meow-gemini-wire: no registry entry for "${String(c.model)}", so no request can be built for it`);
   const messages = (Array.isArray(r.messages) ? r.messages : []).filter(isObject);
   const tools = (Array.isArray(r.tools) ? r.tools : []).filter(isObject);
 
