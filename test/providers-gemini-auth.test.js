@@ -202,6 +202,14 @@ test("writeLink is durable: the file's fsync, the rename, then the directory's f
   expect(events).toEqual(["fsync file", "rename to google.json", `fsync dir ${fd}`]);
   expect(readLink()).toEqual(LINK);
 });
+test("writeLink keeps only the link record's fields, in their order", () => {
+  const { email, ...rest } = LINK;
+  writeLink({ accessToken: "gg-secret", ...rest, email, refresh_token: "gg-refresh", extra: { a: 1 } });
+  const text = fs.readFileSync(linkFile(), "utf8");
+  expect(text).not.toMatch(/gg-secret|gg-refresh|extra/);
+  expect(Object.keys(JSON.parse(text))).toEqual(Object.keys(LINK));
+  expect(readLink()).toEqual(LINK);
+});
 test("signedIn() follows the link record and runs nothing", () => {
   const d = deps([]); const a = createGeminiAuth(d);
   expect(a.signedIn()).toBe(false); writeLink(LINK); expect(a.signedIn()).toBe(true);

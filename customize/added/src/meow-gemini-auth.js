@@ -25,6 +25,8 @@ export const MISSING_PROGRAM = Object.freeze({ "secret-tool": "/nonexistent/meow
 
 const LINK_VERSION = 1;
 const LINK_FILE_NAME = "google.json";
+// The link record's fields, in the order they are written (spec section 9); nothing else is kept.
+const LINK_FIELDS = Object.freeze(["version", "source", "email", "project", "tier", "linkedAt", "noticeShownAt"]);
 const DETAIL_MAX = 120;
 const KILL_GRACE_MS = 2000;
 const NOT_MOVED_LINE = "agy did not move the token's expiry; using the current token until it expires";
@@ -173,8 +175,10 @@ export function readLink() {
 }
 
 // Owner-only, atomic and durable: providers/ at 0700, a 0600 temp file beside the record, fsync,
-// rename, then an fsync of the directory, as the OpenAI token file is written.
+// rename, then an fsync of the directory, as the OpenAI token file is written. Only LINK_FIELDS
+// are written, so no token or other stray field a caller passes ever reaches the disk.
 export function writeLink(record) {
+  const kept = Object.fromEntries(LINK_FIELDS.map((key) => [key, record?.[key]]));
   const dir = providersDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
@@ -183,7 +187,7 @@ export function writeLink(record) {
   let fd;
   try {
     fd = fs.openSync(temp, "wx", 0o600);
-    fs.writeSync(fd, `${JSON.stringify(record, null, 2)}\n`);
+    fs.writeSync(fd, `${JSON.stringify(kept, null, 2)}\n`);
     fs.fchmodSync(fd, 0o600);
     fs.fsyncSync(fd);
     fs.closeSync(fd); fd = undefined;
