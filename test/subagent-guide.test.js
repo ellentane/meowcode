@@ -651,10 +651,50 @@ suite("the launch clamp's call sites", () => {
   test("every effort clamp site passes the model", () => {                   // Review Focus 4, against the built tree
     const sites = [...at(AGENT_TOOL_FILE).matchAll(/clampSubagentChoice\(\{ (?:model: \w+, )?effort: /g), ...at(WORKFLOW_FILE).matchAll(/clampSubagentChoice\(\{ (?:model: \w+, )?effort: /g),
       ...at(SENDMESSAGE_FILE).matchAll(/clampSubagentChoice\(\{ (?:model: [\w.]+, )?effort: /g)];
-    expect(sites.length).toBe(5); for (const m of sites) expect(m[0]).toMatch(/\{ model: /);
+    expect(sites.length).toBe(6); for (const m of sites) expect(m[0]).toMatch(/\{ model: /);
     // and none of them refuses: the launch's model clamp has checked the model
     const calls = [at(AGENT_TOOL_FILE), at(WORKFLOW_FILE), at(SENDMESSAGE_FILE)].flatMap((t) => t.split("\n").filter((l) => /clampSubagentChoice\(\{ model: [\w.]+, effort: /.test(l)));
-    expect(calls).toHaveLength(5); for (const l of calls) expect(l).toContain("{ refuse: false })");
+    expect(calls).toHaveLength(6); for (const l of calls) expect(l).toContain("{ refuse: false })");
+  });
+  // Ruling 104, D1: upstream's run config fits an effort the model lacks before the clamp sees it, so the
+  // launch line's notes are those of the effort asked for, as a teammate's are; the effort sent is unchanged
+  test("the launch line notes the effort asked for, not the one run config already fitted (D1)", () => {
+    const tool = at(AGENT_TOOL_FILE);
+    const asked = /^( *)let meowEffortAsked = (\w+) \? undefined : (\w+)\.effort;$/m.exec(tool);
+    expect(asked).not.toBeNull();
+    // read once the run config has given the agent definition (unfitted: VAr fits only subagentEffort), before the clamp
+    const pick = tool.search(new RegExp(`^ *${asked[3]} = \\w+\\?\\.agentDefinition \\?\\? ${asked[3]};$`, "m"));
+    const clampAt = tool.indexOf("let meowEffortClamp = ");
+    expect(pick).toBeGreaterThan(0); expect(pick).toBeLessThan(asked.index); expect(asked.index).toBeLessThan(clampAt);
+    const block = /^( *)if \(meowEffortAsked !== undefined[^\n]*\{\n(?:\1 [^\n]*\n)*?\1\}\n/m.exec(tool.slice(clampAt));
+    expect(block).not.toBeNull();
+    // the effort sent comes after it, from the clamp it may replace
+    expect(tool.slice(clampAt + block.index + block[0].length)).toMatch(/^ *let meowEffort = meowEffortClamp\.effort;\n/);
+    const model = /clampSubagentChoice\(\{ model: (\w+), effort: meowEffortAsked \}/.exec(block[0])[1];
+    const run = (askedEffort, inEffort, resolved, { cap, envLevel } = {}) => {
+      const caps = { maxEffort: cap };
+      const first = envLevel !== undefined ? { effort: inEffort, notes: [] } : clampSubagentChoice({ model: resolved, effort: inEffort }, caps, { refuse: false });
+      return new Function("meowEffortAsked", "meowEffortIn", "meowEffortClamp", "getEffortLevelFromEnvironment", "clampSubagentChoice", "meowCaps", model, `${block[0]}return meowEffortClamp;`)(
+        askedEffort, inEffort, first, () => envLevel, clampSubagentChoice, caps, resolved);
+    };
+    seedOpenAI(configDir, { rows: [{ ...ROWS[0], effortLevels: ["low", "medium", "high"], defaultEffort: "medium" }] }); _resetRegistry();
+    // xhigh asked on a model whose levels stop at high, which run config already sent as high: the teammate's note and level
+    const teammate = clampSubagentChoice({ model: "gpt-6.2-sol", effort: "xhigh" }, {}, { refuse: false });
+    expect(teammate).toEqual({ model: "gpt-6.2-sol", effort: "high", notes: ["effort xhigh is not one of GPT-6.2-Sol's levels"] });
+    expect(run("xhigh", "high", "gpt-6.2-sol")).toEqual(teammate);
+    // the alias, as the tool's input names it, is the same model
+    expect(run("xhigh", "high", "gpt-6.2-sol").notes).toEqual(clampSubagentChoice({ model: "gpt", effort: "xhigh" }, {}, { refuse: false }).notes);
+    // under the user's cap, as a teammate's: the cap from the level asked for
+    expect(run("xhigh", "high", "gpt-6.2-sol", { cap: "medium" })).toEqual({ model: "gpt-6.2-sol", effort: "medium", notes: ["effort capped from xhigh"] });
+    // nothing fitted, nothing changes
+    expect(run("high", "high", "gpt-6.2-sol")).toEqual({ model: "gpt-6.2-sol", effort: "high", notes: [] });
+    expect(run(undefined, "medium", "gpt-6.2-sol")).toEqual({ model: "gpt-6.2-sol", effort: "medium", notes: [] });
+    // CLAUDE_CODE_EFFORT_LEVEL decides the effort: no note
+    expect(run("xhigh", "high", "gpt-6.2-sol", { envLevel: "high" })).toEqual({ effort: "high", notes: [] });
+    // a level the asked effort's clamp would not send is never described: the notes stay the run config effort's
+    _resetRegistry(); cleanProviders();
+    expect(run("xhigh", "high", "claude-haiku-5-5")).toEqual({ model: "claude-haiku-5-5", effort: "high", notes: [] });
+    expect(run("max", "high", "claude-opus-5-5")).toEqual({ model: "claude-opus-5-5", effort: "high", notes: [] });
   });
   test("every model clamp of a launch passes the allowlist answer and whether it inherits (B3)", () => {
     const tool = at(AGENT_TOOL_FILE), flow = at(WORKFLOW_FILE);

@@ -267,12 +267,13 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     expect(launched).toContain(`model: ${SOL.id} · effort: high`);
   }, 60000);
 
-  // Defect: the Agent tool's main path drops the fitting note. Upstream's run config
-  // (run-agent-spawn-hook.js VAr: getModelEffortLevel) lowers xhigh to high before the clamp in
-  // agent-tool.js sees it, so the clamp has nothing to fit and writes no note. The teammate path
-  // keeps it (the fix round 2 teammate case below).
-  test.failing("a GPT subagent's launch line says xhigh is not one of its model's levels", async () => {
+  // Ruling 104, D1 (was test.failing): upstream's run config (run-agent-spawn-hook.js VAr:
+  // getModelEffortLevel) lowers xhigh to high before the clamp in agent-tool.js sees it, so patch 52
+  // takes the note from the effort asked for, as the teammate path does (the fix round 2 teammate
+  // case below), and still sends high.
+  test.skipIf(!BIN)("a GPT subagent's launch line says xhigh is not one of its model's levels", async () => {
     const launched = await fittedLaunch();
+    expect(oa.requests("responses").map((q) => [q.body.model, q.body.reasoning.effort])).toEqual([[SOL.id, "high"]]);
     expect(JSON.stringify(fake.requests("anthropic").at(-1).body.messages)).toContain(`effort xhigh is not one of ${SOL.displayName}'s levels`);
     expect(launched).toContain(`model: ${SOL.id} · effort: high (effort xhigh is not one of ${SOL.displayName}'s levels) · context: fresh`);
   }, 60000);

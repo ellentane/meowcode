@@ -8,6 +8,10 @@
 //     region), so what the task records is what runs; the launch line shows the family alias;
 //   - the effort that run config resolved goes through it too (max -> xhigh, then
 //     subagentMaxEffort), and is written back to the agent definition and the runner's effort;
+//     run config has already fitted an effort the model lacks to its levels (getModelEffortLevel),
+//     so the launch line's notes are those of the effort the launch asked for (the tool's, else the
+//     definition's) when its clamp gives the same level, as a teammate's are; the effort sent is
+//     the one run config resolved, clamped;
 //   - the clamped model and the resolved effort are put on the task (`task.model`, `task.effort`)
 //     of both the background and the foreground task creators, which gain an `effort` argument;
 //   - `launchLine(...)` rides on the launch result (`data.launchLine`) and is appended on its own
@@ -263,11 +267,21 @@ ${i}}
         // 2. the effort, once the run config has resolved it, and the launch line
         .replace(EFFORT_RE, (m, i1, eff, forkFlag, i2) => `${m}${i2}${MARK}
 ${i2}let meowEffortIn = ${runConfig}?.subagentEffort ?? ${eff};
+${i2}// the effort the launch asked for (the tool's, else the definition's), before the run config fitted it to the model
+${i2}let meowEffortAsked = ${forkFlag} ? undefined : ${selected}.effort;
 ${i2}if (meowEffortIn === undefined && !${isRemote} && ${runConfig} === undefined) {
 ${i2}  // a fork gets no run config by default and inherits the session's effort: resolve it the way resolveSubagentRunConfig does
 ${i2}  meowEffortIn = getModelEffortLevel(${resolved}, resolveSessionEffort(${tuc}.getAppState(), ${resolved}), ${selected}.effort ?? getPermissionLayerEffort(${tuc}.permissionLayers));
 ${i2}}
 ${i2}let meowEffortClamp = getEffortLevelFromEnvironment() !== undefined ? { effort: meowEffortIn, notes: [] } : clampSubagentChoice({ model: ${resolved}, effort: meowEffortIn }, { maxEffort: meowCaps.maxEffort }, { refuse: false });
+${i2}// the run config already lowered an effort the model lacks (getModelEffortLevel), so the clamp above had nothing to
+${i2}// say: the notes are those of the effort asked for, as a teammate's are, when that gives the same level
+${i2}if (meowEffortAsked !== undefined && meowEffortAsked !== meowEffortIn && getEffortLevelFromEnvironment() === undefined) {
+${i2}  let meowAskedClamp = clampSubagentChoice({ model: ${resolved}, effort: meowEffortAsked }, { maxEffort: meowCaps.maxEffort }, { refuse: false });
+${i2}  if (meowAskedClamp.effort === meowEffortClamp.effort) {
+${i2}    meowEffortClamp = meowAskedClamp;
+${i2}  }
+${i2}}
 ${i2}let meowEffort = meowEffortClamp.effort;
 ${i2}if (meowEffort !== meowEffortIn) {
 ${i2}  ${selected} = {
@@ -331,7 +345,9 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     if (!/^ *let meowRequested = \(\w+\.spawnedByWorkflowRunId !== undefined \? getWorkflowSubagentModelOverride\(\) : undefined\) \?\? \(env\.CLAUDE_CODE_SUBAGENT_MODEL_FORCE \? (\w+) === "inherit" \? "inherit" : env\.CLAUDE_CODE_SUBAGENT_MODEL : \1 \?\? \w+\.model \?\? env\.CLAUDE_CODE_SUBAGENT_MODEL\);\n *let meowModelClamp = /m.test(text)) throw new AnchorMissing(`${file}: the model clamp is not told the model asked for`);
     // every effort clamp gets the resolved model and refuses nothing: the main one and the teammate's two
     if (!new RegExp(`^ *let meowEffortClamp = [^\\n]*clampSubagentChoice\\(\\{ model: ${modelClamp[1]}, effort: meowEffortIn \\}, \\{ maxEffort: meowCaps\\.maxEffort \\}, \\{ refuse: false \\}\\);$`, "m").test(text)) throw new AnchorMissing(`${file}: the effort clamp is missing, or is not given the resolved model`);
-    if ((text.match(/clampSubagentChoice\(\{ (?:model: \w+, )?effort: /g) ?? []).length !== 3 || (text.match(/clampSubagentChoice\(\{ model: \w+, effort: [^\n]*\}, \{ maxEffort: \w+\.maxEffort \}, \{ refuse: false \}\)/g) ?? []).length !== 3) throw new AnchorMissing(`${file}: not every effort clamp is given the model and refuses nothing`);
+    if ((text.match(/clampSubagentChoice\(\{ (?:model: \w+, )?effort: /g) ?? []).length !== 4 || (text.match(/clampSubagentChoice\(\{ model: \w+, effort: [^\n]*\}, \{ maxEffort: \w+\.maxEffort \}, \{ refuse: false \}\)/g) ?? []).length !== 4) throw new AnchorMissing(`${file}: not every effort clamp is given the model and refuses nothing`);
+    // the launch line's notes are the asked effort's when its clamp gives the level the run config's does
+    if (!new RegExp(`^ *let meowEffortAsked = \\w+ \\? undefined : \\w+\\.effort;\\n(?:[^\\n]*\\n)*? *let meowEffortClamp = [^\\n]*\\n(?: *//[^\\n]*\\n)* *if \\(meowEffortAsked !== undefined && meowEffortAsked !== meowEffortIn && getEffortLevelFromEnvironment\\(\\) === undefined\\) \\{\\n *let meowAskedClamp = clampSubagentChoice\\(\\{ model: ${modelClamp[1]}, effort: meowEffortAsked \\}, \\{ maxEffort: meowCaps\\.maxEffort \\}, \\{ refuse: false \\}\\);\\n *if \\(meowAskedClamp\\.effort === meowEffortClamp\\.effort\\) \\{\\n *meowEffortClamp = meowAskedClamp;\\n *\\}\\n *\\}\\n *let meowEffort = meowEffortClamp\\.effort;\\n`, "m").test(text)) throw new AnchorMissing(`${file}: the launch line's effort note is not the effort asked for`);
     if ((text.match(/effort: meowEffort,\n/g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the task effort is not passed to both task creators`);
     for (const name of [BG_CREATOR, FG_CREATOR]) {
       const call = CALL_BODY_RE(name).exec(text);
