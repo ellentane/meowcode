@@ -3,13 +3,17 @@
 // its launch asked for it ("model":"gpt", or none for an inheriting one), and a resume in a new
 // process resolved that again: the gpt alias went to the new process's target, so a later list
 // that dropped or reordered the agent's model moved it to another GPT model, uncached and unsaid.
-// Three lines, each ending `// meowcode: subagent-model-pin <key>`:
+// Four lines, each ending `// meowcode: subagent-model-pin <key>`:
 //   record    the runner's sidecar write (runAgentQuery's persistAgentMetadata, which every run
 //             makes: a launch, a resume's continuation, a workflow agent, a teammate) records the
 //             registry id the run runs on and its provider (modelRecord, meow-subagent-guide.js:
 //             `meowModel: { id, provider }`, nothing for a model of ours), right before its
 //             `requestShape`. A continuation writes it again from the model it runs on, so it
 //             survives every resume;
+//   worktree  the worktree cleanup (clearWorktreeFromAgentMetadata) rebuilds the sidecar from the
+//             launch's own fields, where the model is the one asked for: it carries the model
+//             record, patch 53's fork cache key and patch 55's launch record over, beside its
+//             parentAgentId carry (carriedRecords);
 //   resume    the resume's preparation (the function that rebuilds a stopped agent for SendMessage
 //             and the other resume routes), right where it has taken the model to hand the runner
 //             from the sidecar: a resume that is not a fork's (a fork inherits its parent's loop
@@ -37,6 +41,10 @@ const META_NEEDLE = "persistAgentMetadata(";
 const META_RE = /^( *)persistAgentMetadata\(\w+, \w+, \{\n( *)agentType: \w+\.agentType,\n/gm;
 // the resume's model: `let <stored> = typeof <meta>?.model === "string" && !<deprecated>(<alias>(<meta>.model)) ? <meta>.model : undefined;`
 // then `let <model> = <meta>?.isObserver ? undefined : <isFork> ? "inherit" : <stored>;`
+// the worktree cleanup's rewrite, and its parentAgentId carry
+const WORKTREE_NEEDLE = 'createUnreadableSidecarHandler("clearWorktreeFromAgentMetadata")';
+const WORKTREE_META_RE = /^ *let (\w+) = await loadAgentMetadata\(/m;
+const CARRY_RE = (meta) => new RegExp(`^( *)\\.\\.\\.\\(${escapeRe(meta)}\\?\\.parentAgentId && \\{\\n *parentAgentId: ${escapeRe(meta)}\\.parentAgentId\\n *\\}\\),\\n`, "m");
 const RESUME_NEEDLE = '"observer_resume_sidecar_unconfirmed"';
 const RESUME_MODEL_RE = /^( *)let (\w+) = typeof (\w+)\?\.model === "string" && ![\w$]+\([\w$]+\(\3\.model\)\) \? \3\.model : undefined;\n\1let (\w+) = \3\?\.isObserver \? undefined : (\w+) \? "inherit" : \2;\n/gm;
 // upstream's refusal there: `<log>(<opts>.logsRefusals, "subagent_launch", "..."); <release>(); throw new ResumeAgentStateError(`
@@ -90,6 +98,24 @@ function recordShape(tree) {
   };
 }
 
+// worktree: the cleanup's rewrite of the sidecar keeps the records
+async function worktreeShape(tree) {
+  const fn = await functionContaining(tree, WORKTREE_NEEDLE);
+  const { file } = fn;
+  const text = tree.read(file);
+  const fnText = text.slice(fn.start, fn.end);
+  const where = `${file}: ${fn.name} (holding ${WORKTREE_NEEDLE})`;
+  const meta = WORKTREE_META_RE.exec(fnText)?.[1];
+  const carry = meta && CARRY_RE(meta).exec(fnText);
+  if (!carry) throw new AnchorMissing(`${where} no longer reads \`let <meta> = await loadAgentMetadata(...)\` and carries \`...(<meta>?.parentAgentId && { parentAgentId: <meta>.parentAgentId }),\``);
+  const at = fn.start + carry.index + carry[0].length;
+  const line = `${carry[1]}...carriedRecords(${meta}), ${mark("worktree")}`;
+  return {
+    key: "worktree", file, at, line, done: text.startsWith(`${line}\n`, at),
+    imports: [`import { carriedRecords } from "${specifier(file, MODULE)}";`], names: [],
+  };
+}
+
 // resume: the resume's preparation hands the runner the recorded id, or refuses
 function resumeShape(tree) {
   const file = fileWith(tree, RESUME_NEEDLE, "agent/subagents/subagent-resume.js");
@@ -138,7 +164,7 @@ async function teammateShape(tree) {
 }
 
 async function shapes(tree) {
-  return [recordShape(tree), resumeShape(tree), await teammateShape(tree)];
+  return [recordShape(tree), await worktreeShape(tree), resumeShape(tree), await teammateShape(tree)];
 }
 
 export default {

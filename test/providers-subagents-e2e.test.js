@@ -426,11 +426,11 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
 
   // Modelled on the two ledger cases in providers-openai-e2e.test.js: a gpt subagent ran on the
   // alias's target; a later list changes; the parent resumes that agent with SendMessage in a
-  // resumed session. `edit(meta)` may change the agent's sidecar between the runs. Returns the
-  // resumed run's OpenAI requests and the parent's requests.
-  async function resumeGptAgentAfter(rows, edit = null) {
+  // resumed session. `edit(meta)` may change the agent's sidecar between the runs; `input` adds to
+  // the Agent call's. Returns the resumed run's OpenAI requests and the parent's requests.
+  async function resumeGptAgentAfter(rows, { edit = null, input = {} } = {}) {
     oa.script({ events: oaStream(oaText("FIRST_OK"), oaCompleted()) });
-    const r1 = await claudeParent({ id: "toolu_01L", name: "Agent", input: { subagent_type: "general-purpose", model: "gpt", description: "ask", prompt: brief("FIRST_OK"), run_in_background: false } });
+    const r1 = await claudeParent({ id: "toolu_01L", name: "Agent", input: { subagent_type: "general-purpose", model: "gpt", description: "ask", prompt: brief("FIRST_OK"), run_in_background: false, ...input } });
     expect(r1.result?.result, r1.stderr).toBe("parent done");
     expect(oa.requests("responses").map((q) => q.body.model)).toEqual([SOL.id]);
     const agentId = agentIdIn(toolResultIn(fake.requests("anthropic"), "toolu_01L").text);
@@ -439,6 +439,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const metaFile = sidecarFile(home, agentId);
     const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
     expect([meta.model, meta.meowModel]).toEqual(["gpt", { id: SOL.id, provider: "openai" }]);
+    const before = meta;
     if (edit) fs.writeFileSync(metaFile, JSON.stringify(edit(meta)));
     writeModelCache(CLIENT, rows, { nowS: Math.floor(Date.now() / 1000), file: modelsFile(home) });
     fake.reset();
@@ -449,7 +450,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
     expect(r2.result?.is_error, r2.stderr).toBe(false);
     expect(fake.requests("anthropic").every((q) => q.body.model === "claude-opus-5-5")).toBe(true);
-    return { sub: oa.requests("responses"), parent: fake.requests("anthropic"), sent: toolResultIn(fake.requests("anthropic"), "toolu_01L2"), agentId, metaFile };
+    return { sub: oa.requests("responses"), parent: fake.requests("anthropic"), sent: toolResultIn(fake.requests("anthropic"), "toolu_01L2"), agentId, metaFile, before };
   }
 
   // Ruling 104, D2 (was test.failing): the resume takes the id the sidecar recorded (patch 84), so a
@@ -474,10 +475,22 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
   // A sidecar from before patch 84 has no record: its resume resolves the call's alias as it always
   // has (the brief keeps that behaviour), so the new first model runs.
   test.skipIf(!BIN)("a sidecar written before the model record resumes as before: the alias re-resolves", async () => {
-    const { sub, metaFile } = await resumeGptAgentAfter([LUNA, SOL], ({ meowModel, ...rest }) => rest);
+    const { sub, metaFile } = await resumeGptAgentAfter([LUNA, SOL], { edit: ({ meowModel, ...rest }) => rest });
     expect(sub.map((q) => q.body.model)).toEqual([LUNA.id]);
     // and from then on it has the record of the model it now runs on
     expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).meowModel).toEqual({ id: LUNA.id, provider: "openai" });
+  }, 90000);
+
+  // Fix round 1 (critical): the worktree cleanup rebuilds the sidecar from the launch's fields, where
+  // the model is the "gpt" asked for; it keeps the model record, so the resume stays on the id.
+  test.skipIf(!BIN)("a worktree agent's sidecar keeps its model record through the cleanup, and its resume stays on the id", async () => {
+    const git = (...args) => Bun.spawnSync(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: home.cwd, env: { ...baseEnv(home.configDir), HOME: home.root } });
+    expect(git("init", "-q").exitCode).toBe(0);
+    expect(git("commit", "-q", "--allow-empty", "-m", "base").exitCode).toBe(0);
+    const { sub, metaFile, before } = await resumeGptAgentAfter([LUNA, SOL], { input: { isolation: "worktree" } });
+    expect(before.worktreeCleanlyRemoved).toBe(true);                         // the cleanup rewrote the sidecar
+    expect(sub.map((q) => q.body.model)).toEqual([SOL.id]);
+    expect(JSON.parse(fs.readFileSync(metaFile, "utf8")).meowModel).toEqual({ id: SOL.id, provider: "openai" });
   }, 90000);
 
   // ---- Teammates, in the TUI ----

@@ -283,6 +283,18 @@ export function resumedModel(meta) {
   return refusal ? { refuse: refusal.message } : { model: record.id };
 }
 
+// The records patches keep in an agent's sidecar, for a rewrite of the sidecar that would drop
+// them (the worktree cleanup rebuilds it from the launch's own fields): the model record, the fork's
+// cache key (patch 53) and the launch record (patch 55), each as it is.
+export function carriedRecords(meta) {
+  if (!meta || typeof meta !== "object") return {};
+  return {
+    ...(meta.meowModel && typeof meta.meowModel === "object" && { meowModel: meta.meowModel }),
+    ...(typeof meta.meowCacheKey === "string" && { meowCacheKey: meta.meowCacheKey }),
+    ...(meta.meowLaunch && typeof meta.meowLaunch === "object" && { meowLaunch: meta.meowLaunch }),
+  };
+}
+
 // The paragraphs go to the subagent's system prompt (a string, or the array of sections the
 // background launch builds) after everything else, as one block. None means no change at all.
 export function promptWithParagraphs(prompt, paragraphs) {

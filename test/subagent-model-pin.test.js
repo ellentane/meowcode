@@ -1,6 +1,6 @@
 import "./support/openai-env.js";
 // A resumed agent stays on the registry model it ran on (patch 84, controller ruling 104 D2): the
-// runner's sidecar records the id, and the resume of a subagent (SendMessage and the other resume
+// runner's sidecar records the id, the worktree cleanup's rewrite of the sidecar keeps it, and the resume of a subagent (SendMessage and the other resume
 // routes) and of an in-process teammate takes it, or refuses with the not-listed text, before any
 // request. The lines are checked where they sit in the built tree and run as built, with the
 // tree's own resumedModel.
@@ -56,6 +56,30 @@ suite("a resumed agent stays on its registry model", () => {
     // nothing spread after it can name the model differently: the launch record and upstream's extra metadata carry no meowModel
     expect(text.slice(text.indexOf(line), end)).toMatch(/^ *\.\.\.extraMetadata,\n *\.\.\.meowSidecar /m);
     expect(text).toMatch(/^import \{ modelRecord \} from "[./]*meow-subagent-guide\.js";$/m);
+  });
+
+  // the worktree cleanup's rewrite of the sidecar, run as built: what it writes from the old sidecar
+  test("the worktree cleanup keeps the model record, the fork's cache key and the launch record (fix round 1)", () => {
+    const text = read(TRANSCRIPT);
+    const line = lineOf(TRANSCRIPT, "worktree");
+    const [, meta] = /^ *\.\.\.carriedRecords\((\w+)\), /.exec(line);
+    const fnAt = text.lastIndexOf("\nasync function clearWorktreeFromAgentMetadata(", text.indexOf(line));
+    const fn = text.slice(fnAt, text.indexOf("\n}\n", fnAt));
+    expect(fn).toContain(line);
+    expect(fn).toMatch(new RegExp(`let ${esc(meta)} = await loadAgentMetadata\\(`));
+    // right after its parentAgentId carry, inside the object it writes from spawnMetadata
+    expect(text.slice(0, text.indexOf(line)).split("\n").slice(-4, -1).join("\n")).toMatch(new RegExp(`\\.\\.\\.\\(${esc(meta)}\\?\\.parentAgentId && \\{\\n *parentAgentId: ${esc(meta)}\\.parentAgentId\\n *\\}\\),$`));
+    expect(fn).toMatch(/await \w+\(agentId, \{\n *\.\.\.spawnMetadata,\n/);
+    expect(text).toMatch(/^import \{ carriedRecords \} from "[./]*meow-subagent-guide\.js";$/m);
+    // the rewrite as built: the launch's fields (its model is the one asked for), then the carries
+    const literal = fn.slice(fn.indexOf("{\n    ...spawnMetadata,"), fn.indexOf("worktreeCleanlyRemoved: true") + "worktreeCleanlyRemoved: true\n  }".length);
+    const rewrite = new Function("spawnMetadata", meta, "restoredCwd", "ae2", "carriedRecords", `return ${literal};`);
+    const old = { agentType: "general-purpose", model: "gpt", parentAgentId: "p1", meowCacheKey: "sess-1", meowLaunch: { model: "gpt-6.2-sol", effort: "low", toolNames: [], today: "2026-12-08" }, ...guide.modelRecord("gpt-6.2-sol") };
+    const written = rewrite({ agentType: "general-purpose", model: "gpt", description: "ask" }, old, undefined, () => false, guide.carriedRecords);
+    expect(written).toEqual({ agentType: "general-purpose", model: "gpt", description: "ask", parentAgentId: "p1", meowModel: { id: "gpt-6.2-sol", provider: "openai" }, meowCacheKey: "sess-1", meowLaunch: old.meowLaunch, worktreeCleanlyRemoved: true });
+    // and its resume stays on the id, not on the alias's new target
+    newProcess([ROWS[1], ROWS[0]]);
+    expect(guide.resumedModel(written)).toEqual({ model: "gpt-6.2-sol" });
   });
 
   // the resume line run as built: the sidecar's model the resume would hand the runner, given the recorded one
@@ -140,11 +164,12 @@ suite("a resumed agent stays on its registry model", () => {
   });
 
   test("each file has exactly its line, and the module is imported from the guide", () => {
-    for (const [rel, key] of [[TRANSCRIPT, "record"], [RESUME, "resume"], [SEND, "teammate"]]) {
-      expect(read(rel).split("\n").filter((l) => l.includes(`// meowcode: ${ID} `)), rel).toHaveLength(1);
-      expect(marked(rel, key), rel).toHaveLength(1);
+    for (const [rel, keys] of [[TRANSCRIPT, ["record", "worktree"]], [RESUME, ["resume"]], [SEND, ["teammate"]]]) {
+      expect(read(rel).split("\n").filter((l) => l.includes(`// meowcode: ${ID} `)), rel).toHaveLength(keys.length);
+      for (const key of keys) expect(marked(rel, key), `${rel} ${key}`).toHaveLength(1);
     }
     for (const rel of [RESUME, SEND]) expect(read(rel), rel).toMatch(/^import \{ resumedModel \} from "[./]*meow-subagent-guide\.js";$/m);
+    expect(read(TRANSCRIPT)).toMatch(/^import \{ carriedRecords \} from "[./]*meow-subagent-guide\.js";$/m);
   });
 
   test("patch 84 puts its lines back exactly, and a second apply changes nothing", async () => {
