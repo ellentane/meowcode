@@ -95,21 +95,27 @@ export const _resetNotice = () => {
 
 // The context the permission check goes on with. `context` is the tool use context the check
 // received (enriched by it), `effective` upstream's reader of the tool permission context a check
-// uses (getEffectiveToolPermissionContext). Returns `context` itself unless its call was made by a
-// registry model, the session would decide it in auto mode, and yolo is turned on; then a copy
-// marked with YOLO_KEY, which upstream's rewrite turns into bypass mode for this check alone.
-// Never throws: any failure keeps `context`.
+// uses (getEffectiveToolPermissionContext). Decided afresh every time, from the context without
+// any mark it may already carry: a copy marked with YOLO_KEY when its call was made by a registry
+// model, the session would decide it in auto mode, and yolo is turned on (upstream's rewrite turns
+// that into bypass mode for this check alone); else the context unmarked. An unmarked context
+// whose call no registry model made comes back as the very same object. Never throws: a failure
+// gives the context unmarked.
 export function autoAsYolo(context, effective, read = READERS) {
+  let base = context;
   try {
-    if (!actsForeign(context) || context[YOLO_KEY] === true) return context;
-    const view = effective(context);
-    if (view?.mode !== "auto" || view.isBypassPermissionsModeAvailable !== true) return context;
-    if (!yoloTurnedOn(yoloFacts(view, read))) return context;
-    const marked = { ...context, [YOLO_KEY]: true };
-    if (effective(marked)?.mode !== "bypassPermissions") return context;
+    if (context !== null && typeof context === "object" && context[YOLO_KEY] !== undefined) base = { ...context, [YOLO_KEY]: false };
+    if (!actsForeign(base)) return base;
+    const view = effective(base);
+    if (view?.mode !== "auto" || view.isBypassPermissionsModeAvailable !== true) return base;
+    if (!yoloTurnedOn(yoloFacts(view, read))) return base;
+    const marked = { ...base, [YOLO_KEY]: true };
+    if (effective(marked)?.mode !== "bypassPermissions") return base;
     notice();
     return marked;
   } catch {
-    return context;
+    // base is the unmarked copy once one was made; a context that cannot even be copied (a
+    // throwing getter: upstream's check already spread it to build it, so none gets here) as it is
+    return base;
   }
 }

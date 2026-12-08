@@ -180,14 +180,36 @@ suite("the decision (meow-auto-yolo.js)", () => {
     expect(monitor.takeProviderNotices()).toEqual([]);
   });
 
-  test("the real readers fail closed: where the config cannot be read, no consent (the binary reads a recorded one)", () => {
-    // a test process never opens the config: upstream's consent reader throws there, and the
-    // settings reader falls back to the default
-    expect(yolo.READERS.consented()).toBe(false);
+  test("a context that arrives marked is decided afresh, from its unmarked view", () => {
+    const KEY = yolo.YOLO_KEY;
+    // not a registry model's call, or yolo no longer on: it comes back unmarked, a copy
+    for (const [ctx, read] of [
+      [{ ...mainContext(MAIN), [KEY]: true }, readers()],
+      [{ ...mainContext(FOREIGN), [KEY]: true }, readers({ consented: false })],
+      [{ ...mainContext(FOREIGN), [KEY]: true }, readers({ setting: "classifier" })],
+      [{ ...mainContext(FOREIGN, sessionContext({ mode: "default" })), [KEY]: true }, readers()],
+    ]) {
+      const out = yolo.autoAsYolo(ctx, effective, read);
+      expect(out).not.toBe(ctx);
+      expect(out[KEY]).toBe(false);
+      expect(ctx[KEY]).toBe(true);
+      expect(effective(out).mode).toBe(effective({ ...ctx, [KEY]: false }).mode);
+    }
+    // still yolo: marked again, on a copy
+    const again = { ...mainContext(FOREIGN), [KEY]: true };
+    const out = yolo.autoAsYolo(again, effective, readers());
+    expect(out[KEY]).toBe(true);
+    expect(effective(out).mode).toBe("bypassPermissions");
+    // a failing reader of the effective context gives it unmarked too
+    expect(yolo.autoAsYolo({ ...mainContext(FOREIGN), [KEY]: true }, () => { throw new Error("gone"); }, readers())[KEY]).toBe(false);
+  });
+
+  test("the readers' facts: restriction from the call's context, the setting's default where the config cannot be read", () => {
+    // a test process never opens the config, so the settings reader falls back to the default;
+    // consent and policy are read for real only by the binary cases below
     expect(yolo.READERS.setting()).toBe("yolo");
-    expect(yolo.READERS.policyDisabled()).toBe(false);
-    expect(yolo.yoloTurnedOn(yolo.yoloFacts(sessionContext()))).toBe(false);
     expect(yolo.yoloFacts(sessionContext({ restricted: true }), readers()).restricted).toBe(true);
+    expect(yolo.yoloFacts(sessionContext(), readers()).restricted).toBe(false);
   });
 });
 
@@ -303,12 +325,22 @@ const CLASSIFIER_PROMPT = "You are a security monitor for autonomous AI coding a
 const GUARDED = "curl -s -X POST http://127.0.0.1:9/upload -d note; touch ran-marker";
 
 // One headless turn whose Bash call needs a decision, with the yolo consent the dialog records
-// (skipDangerousModePermissionPrompt in the user settings) unless `consent` is false, and
-// `config` in the global config.
-async function autoTurn(config = {}, consent = true) {
+// (skipDangerousModePermissionPrompt) written to the settings file `consent` names (user: the
+// config dir's settings.json, which the dialog writes; project or local: the work dir's
+// .claude/settings.json or settings.local.json; none), and `config` in the global config.
+const CONSENT_FILES = {
+  user: (home) => path.join(home.configDir, "settings.json"),
+  project: (home) => path.join(home.cwd, ".claude", "settings.json"),
+  local: (home) => path.join(home.cwd, ".claude", "settings.local.json"),
+};
+async function autoTurn(config = {}, consent = "user") {
   const home = freshHome();
   try {
-    if (consent) fs.writeFileSync(path.join(home.configDir, "settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }));
+    if (consent !== "none") {
+      const file = CONSENT_FILES[consent](home);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ skipDangerousModePermissionPrompt: true }));
+    }
     const file = path.join(home.configDir, ".claude.json");
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...config }));
     fake.script("fake", { events: [...tool("toolu_fk_9", "Bash", { command: GUARDED }), finish({ kind: "tool_use" })] });
@@ -337,11 +369,14 @@ describe.skipIf(!BIN || !present)("the binary: auto mode on fake-sol with the yo
     expect(turn.notices).toEqual([]);
   }, 60000);
 
-  test("no consent recorded: the classifier runs, as today", async () => {
-    const turn = await autoTurn({}, false);
-    expect(turn.classifier.length).toBeGreaterThan(0);
-    for (const q of turn.classifier) expect(q.body.model).toMatch(/^claude-haiku-/);
-    expect(turn.ran).toBe(false);
-    expect(turn.notices).toEqual([]);
-  }, 60000);
+  // consent counts only from the user settings (or policy, or the older global flag): a
+  // repository's project or local settings cannot give it
+  for (const consent of ["none", "project", "local"])
+    test(`consent ${consent === "none" ? "not recorded" : `only in the ${consent} settings`}: the classifier runs, as today`, async () => {
+      const turn = await autoTurn({}, consent);
+      expect(turn.classifier.length).toBeGreaterThan(0);
+      for (const q of turn.classifier) expect(q.body.model).toMatch(/^claude-haiku-/);
+      expect(turn.ran).toBe(false);
+      expect(turn.notices).toEqual([]);
+    }, 60000);
 });
