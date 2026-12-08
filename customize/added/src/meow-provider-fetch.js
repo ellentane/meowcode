@@ -371,6 +371,11 @@ function createReply({ messageId, model, write }) {
     get emitted() { return content.length > 0; },
     get size() { return content.length; },
     get hasTool() { return content.some((block) => block.type === "tool_use"); },
+    // Whether the blocks written since `size` continued the reply: some text, or a tool call.
+    // Thinking alone (a Gemini signature carrier included) does not.
+    continuedSince(size) {
+      return content.slice(size).some((block) => (block.type === "text" && block.text !== "") || block.type === "tool_use");
+    },
     start() {
       write({ type: "message_start", message: {
         id: messageId, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: zeroUsage(),
@@ -775,7 +780,9 @@ export function createProviderFetch(ctx, deps = {}) {
           reply.finish("tool_use");
           return DONE;
         }
-        state.counted = reply.size > cp.size ? 0 : state.counted + 1;
+        // Only a response that continued the reply resets the count: one that stops again
+        // having added nothing, or only thinking, counts toward the 5th in a row (owner's rule).
+        state.counted = reply.continuedSince(cp.size) ? 0 : state.counted + 1;
         if (state.counted >= MAX_COUNTED_STOPS || state.followUps >= MAX_FOLLOW_UPS) {
           return marked({ kind: "terminal", message: `${info.name} stopped the reply: ${stop.reason ?? stop.kind}` });
         }

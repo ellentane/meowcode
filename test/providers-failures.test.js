@@ -8,7 +8,7 @@ import {
 } from "../customize/added/src/meow-provider-fetch.js";
 import { fakeAuth, fakeTranslator } from "../customize/added/src/meow-fake-wire.js";
 import {
-  MSG_URL, fail, finish, open, post, sseEvents, startFakeProvider, text, tool, usage, user,
+  MSG_URL, fail, finish, open, post, sseEvents, startFakeProvider, text, thinking, tool, usage, user,
 } from "./support/fake-provider.js";
 
 const CTX = { provider: "fake", model: "fake-sol", cacheKey: "c1" };
@@ -140,6 +140,25 @@ test("the 5th counted stop in a row gives up; output resets the count", async ()
   for (let i = 0; i < 4; i++) skip();
   fake.script("fake", { events: [...text("done"), finish({ kind: "end_turn" })] });
   expect((await sseEvents(await send({ stream: true }))).find(e => e.type === "message_delta").delta.stop_reason).toBe("end_turn");
+});
+test("a skipped stop that added only thinking does not reset the count: the 5th surfaces", async () => {   // ruling 123 m5
+  fake.script("fake", { events: [...text("start"), finish({ kind: "skip", reason: "safety" })] });
+  for (let i = 0; i < 5; i++) fake.script("fake", { events: [...thinking(`plan ${i}`, `sig-${i}`), finish({ kind: "skip", reason: "safety" })] });
+  const events = await sseEvents(await send({ stream: true }));
+  expect(fake.requests("fake").length).toBe(6);
+  expect(events.at(-1)).toEqual(markedErrorBody("fake", { kind: "terminal", message: "Fake provider stopped the reply: safety" }));
+  // Empty text is no continuation either.
+  fake.reset();
+  for (let i = 0; i < 5; i++) fake.script("fake", { events: [...thinking("t", "s"), ...text(""), finish({ kind: "skip", reason: "safety" })] });
+  expect((await sseEvents(await send({ stream: true }))).at(-1)).toEqual(markedErrorBody("fake", { kind: "terminal", message: "Fake provider stopped the reply: safety" }));
+  expect(fake.requests("fake").length).toBe(5);
+  // Real text after thinking is.
+  fake.reset();
+  for (let i = 0; i < 4; i++) fake.script("fake", { events: [...thinking("t", "s"), ...text(""), finish({ kind: "skip", reason: "safety" })] });
+  fake.script("fake", { events: [...thinking("t", "s"), ...text("on"), finish({ kind: "skip", reason: "safety" })] });
+  for (let i = 0; i < 4; i++) fake.script("fake", { events: [finish({ kind: "skip", reason: "safety" })] });
+  fake.script("fake", { events: [...text("done"), finish({ kind: "end_turn" })] });
+  expect((await sseEvents(await send({ stream: true }))).find((e) => e.type === "message_delta").delta.stop_reason).toBe("end_turn");
 });
 test("follow-ups are capped at 20 per request", async () => {
   for (let i = 0; i < 21; i++) fake.script("fake", { events: [...text("x"), finish({ kind: "skip", reason: "safety" })] });
