@@ -561,6 +561,32 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     expect(JSON.parse(toolResultIn(parent, "toolu_01F2").text)).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: ${CROSS(SOL.id, "claude-opus-5-5")}` });
   }, 90000);
 
+  // Ruling 107: a GPT fork resumes on the GPT model it ran on only. Its parent's session resumed on
+  // another listed GPT model would move it silently (and uncached), so the resume is refused before
+  // any request for the fork.
+  test.skipIf(!BIN)("ruling 107: a GPT fork is refused when its resumed parent is on another GPT model", async () => {
+    oa.script({ events: oaStream(oaCall({ callId: "call_fk", name: "Agent", args: { subagent_type: "general-purpose", inherit_context: true, description: "fork", prompt: `say FORK8. ${brief("FORK8_OK")}`, run_in_background: false } }), oaCompleted()) }, { match: PARENT_PROMPT });
+    oa.script({ events: oaStream(oaText("FORK8_OK"), oaCompleted()) }, { match: "say FORK8" });
+    oa.script({ events: oaStream(oaText("parent done"), oaCompleted()) });
+    const r1 = await runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", SOL.id], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r1.result?.result, r1.stderr).toBe("parent done");
+    const output = callOutputIn(oa.requests("responses"), "call_fk");
+    expect(output).toContain("context: fork");
+    const agentId = agentIdIn(output);
+    expect(JSON.parse(fs.readFileSync(sidecarFile(home, agentId), "utf8")).meowModel).toEqual({ id: SOL.id, provider: "openai" });
+    fake.reset();
+    oa.reset();
+    oa.script({ events: oaStream(oaCall({ callId: "call_sm", name: "SendMessage", args: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } }), oaCompleted()) });
+    oa.script({ events: oaStream(oaText("parent done"), oaCompleted()) });
+    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", LUNA.id], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r2.result?.is_error, r2.stderr).toBe(false);
+    expect(fake.requests("anthropic")).toEqual([]);
+    const requests = oa.requests("responses");
+    expect(requests.every(isParent)).toBe(true);                                 // no request for the fork, on either GPT model
+    expect(requests.map((q) => q.body.model)).toEqual(requests.map(() => LUNA.id));
+    expect(JSON.parse(callOutputIn(requests, "call_sm"))).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: it ran on ${SOL.id} and would now run on ${LUNA.id}, its parent's model now; a resumed fork never switches model, so start a new agent instead` });
+  }, 90000);
+
   // ---- Teammates, in the TUI ----
 
   describe.skipIf(!PY)("teammates in an interactive session", () => {

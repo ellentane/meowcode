@@ -723,6 +723,15 @@ suite("a resumed agent's model", () => {
     expect(providerChange(ours, "haiku")).toBeNull();
     expect(providerChange(gpt, "gpt-6-luna")).toBeNull();
     expect(providerChange(gpt, "gpt-6.2-sol")).toBeNull();
+    // ruling 107: a fork that ran on a registry id resumes on that id only; a fork of ours keeps upstream's resolution
+    const MOVED = (ran, now) => `it ran on ${ran} and would now run on ${now}, its parent's model now; a resumed fork never switches model, so start a new agent instead`;
+    expect(providerChange(gpt, "gpt-6-luna", true)).toBe(MOVED("gpt-6.2-sol", "gpt-6-luna"));
+    expect(providerChange(gpt, "gpt-6.2-sol", true)).toBeNull();
+    expect(providerChange(gpt, " GPT-6.2-SOL ", true)).toBeNull();
+    expect(providerChange(gpt, "claude-sonnet-5-5", true)).toBe(CROSS("gpt-6.2-sol", "claude-sonnet-5-5"));
+    expect(providerChange(ours, "claude-sonnet-5-5", true)).toBeNull();
+    expect(providerChange(ours, "gpt-6.2-sol", true)).toBe(CROSS("claude-opus-5-5", "gpt-6.2-sol"));
+    expect(providerChange(gpt, "gpt-6-luna", "yes")).toBeNull();               // only a fork flag of true
     // no record (a legacy sidecar, or one this build can't read), or no model: nothing to check
     for (const meta of [undefined, {}, { model: "gpt" }, { meowModel: { id: "gpt-6.2-sol", provider: "nobody" } }]) expect(providerChange(meta, "claude-opus-5-5"), JSON.stringify(meta)).toBeNull();
     expect(providerChange(ours, undefined)).toBeNull();

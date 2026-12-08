@@ -33,7 +33,9 @@
 //   guard     right after that resolution: a model of another provider than the recorded one
 //             (providerChange) refuses the resume the same way, forks included (a fork whose
 //             parent moved provider would send its whole history uncached to another vendor);
-//             otherwise the held warnings are given;
+//             a fork that ran on a registry id is also refused on any other id (ruling 107: its
+//             parent's newer GPT model is a silent switch, and uncached); otherwise the held
+//             warnings are given;
 //   teammate  an in-process teammate's resume (resumeInProcessTeammate) takes its model from the
 //             same sidecar's `model`, which patch 52 already writes as the resolved id for a model
 //             the teammate named (ruling 90), but not for one it inherited from its leader: a
@@ -183,7 +185,7 @@ function resumeShape(tree) {
   const holdAt = resumeAt + run.index + run[0].length - `${rind}});\n`.length - lastLine.length;
   const hold = { at: holdAt, replace: lastLine.length, line: `${hind}onModelRestricted: ${HOLD}${handler})`, done: held };
   const guardAt = resumeAt + run.index + run[0].length;
-  const guard = insert(text, guardAt, `${rind}let meowCross = ${meta}?.isObserver ? null : providerChange(${meta}, ${facts}.model); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
+  const guard = insert(text, guardAt, `${rind}let meowCross = ${meta}?.isObserver ? null : providerChange(${meta}, ${facts}.model, ${isFork}); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
   return {
     key: "resume", file, edits: [resume, hold, guard],
     imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "providerChange")], names: ["ResumeAgentStateError", "logDebug"],

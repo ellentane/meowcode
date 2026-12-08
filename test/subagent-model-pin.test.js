@@ -109,8 +109,8 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     expect(args).toMatch(new RegExp(`^ +model: ${esc(model)},$`, "m"));
     expect(args.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^ +onModelRestricted: ${esc(HOLD)}.*\\)$`));
     expect(between.split("startAgentRun(").length).toBe(2);                      // no other resolution in between
-    const g = /^ *let meowCross = (\w+)\?\.isObserver \? null : providerChange\(\1, (\w+)\.model\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
-    expect(g && [g[1], g[2], g[3], g[4], g[5]]).toEqual([meta, facts, log, opts, release]);
+    const g = /^ *let meowCross = (\w+)\?\.isObserver \? null : providerChange\(\1, (\w+)\.model, (\w+)\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
+    expect(g && [g[1], g[2], g[3], g[4], g[5], g[6]]).toEqual([meta, facts, isFork, log, opts, release]);
     class ResumeAgentStateError extends Error {}
     // `resolve(model)` stands for upstream's resolution: the model it gives, and a restricted-model warning it may give
     return (sidecarMeta, { fork = false, start, resolve = (x) => ({ model: x }) } = {}) => {
@@ -156,11 +156,24 @@ return ${model};`;
     const run = resumeRun();
     expect(run(sidecar("claude-opus-5-5", { model: "opus" }), { start: "opus", resolve: () => ({ model: "claude-sonnet-5-5", warning: "opus -> sonnet" }) }))
       .toEqual({ model: "opus", calls: [["warning", "opus -> sonnet"]] });
-    // a fork of a GPT parent now on another GPT model: the same provider
-    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "inherit", calls: [] });
-    // a fork keeps "inherit" even when its recorded id is no longer listed: only the provider is checked
+    // a fork of a GPT parent still on its model: it resumes on it
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6.2-sol" }) })).toEqual({ model: "inherit", calls: [] });
+    // a fork of one of our models whose parent moved to another of ours: upstream's resolution stands (ruling 105)
+    expect(run(sidecar("claude-opus-5-5", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "claude-sonnet-5-5", warning: "w" }) })).toEqual({ model: "inherit", calls: [["warning", "w"]] });
+    // a subagent that is no fork on another GPT model (its pin would not give one, but the guard asks only of forks)
+    expect(run(sidecar("gpt-6.2-sol"), { start: "gpt", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "gpt-6.2-sol", calls: [] });
+  });
+  test("a fork that ran on a registry id is refused on any other id of that provider (ruling 107)", () => {
+    const run = resumeRun();
+    const MOVED = (ran, now) => `it ran on ${ran} and would now run on ${now}, its parent's model now; a resumed fork never switches model, so start a new agent instead`;
+    const refused = (ran, now) => ({ refused: MOVED(ran, now), calls: [["log", true, "subagent_launch", "subagent_resume_provider_changed"], ["release"]] });
+    // its GPT parent now on another listed GPT model, with a held warning that is never shown
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna", warning: "w" }) })).toEqual(refused("gpt-6.2-sol", "gpt-6-luna"));
+    // the same with its recorded id no longer listed: still the model text, not a resume elsewhere
     newProcess([ROWS[1]]);
-    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual({ model: "inherit", calls: [] });
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "gpt-6-luna" }) })).toEqual(refused("gpt-6.2-sol", "gpt-6-luna"));
+    // the id as written differently is the same id
+    expect(run(sidecar("gpt-6.2-sol", { model: undefined }), { fork: true, start: "inherit", resolve: () => ({ model: "GPT-6.2-Sol" }) })).toEqual({ model: "inherit", calls: [] });
   });
   test("an observer and a sidecar with no record resume as upstream does; a legacy one is logged", () => {
     const run = resumeRun();

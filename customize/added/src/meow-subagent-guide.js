@@ -302,13 +302,19 @@ export function resumedModel(meta) {
   return refusal ? { provider: record.provider, refuse: refusal.message } : { provider: record.provider, model: record.id };
 }
 
-// Why a resume must not run on `model`, the model its resolution gave (ruling 105: a resume never
-// crosses providers), or null: the sidecar's record names another provider than `model`'s. A
-// sidecar without a readable record (written before the record existed) is not checked.
-export function providerChange(meta, model) {
+// Why a resume must not run on `model`, the model its resolution gave, or null. Ruling 105: a
+// resume never crosses providers, so the sidecar's record must name `model`'s provider. Ruling 107:
+// a fork (`fork`) that ran on a registry id resumes on that id only, since its parent's newer model
+// of the same provider would be a silent switch and an uncached re-send of the history it shares; a
+// fork that ran on one of our models keeps upstream's resolution. A sidecar without a readable
+// record (written before the record existed) is not checked.
+const sameId = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+export function providerChange(meta, model, fork = false) {
   const record = recordOf(meta);
-  if (record === null || typeof model !== "string" || runProvider(model) === record.provider) return null;
-  return `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
+  if (record === null || typeof model !== "string") return null;
+  if (runProvider(model) !== record.provider) return `it ran on ${record.id} and would now run on ${model}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
+  if (fork === true && record.provider !== NATIVE_PROVIDER && !sameId(model, record.id)) return `it ran on ${record.id} and would now run on ${model}, its parent's model now; a resumed fork never switches model, so start a new agent instead`;
+  return null;
 }
 
 // A sidecar that has the launch record (meowLaunch, written since per-model paragraphs) but no
