@@ -320,7 +320,11 @@ session or of a new subagent is paid in full, the tool list included, and so is 
 after a compaction. A mid-session `/effort` change costs one uncached request, which is why the
 effort router stays off for GPT. If the cache misses twice in a row Meowcode says so once; `bun fork
 smoke providers` runs a live check, by hand, that compares Meowcode's cache rate with Codex's on the
-same task.
+same task. `--provider openai|google` runs one section only, `--bin <path>` tests a given build
+instead of the installed one, and `--tree <dir>` names that build's source tree (the Google
+section reads its quota line from it). The Google section runs a tool turn, an image, a resume, a
+compaction, an `xhigh` request and a cache comparison with `agy`, through a relay that caps its
+requests and uncached tokens.
 
 Tokens live in `providers/openai.json` in the config directory (mode 0600) and are refreshed on
 their own; a GPT model that is not signed in stops with "GPT models need `/openai login`", and
