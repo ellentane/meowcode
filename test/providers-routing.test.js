@@ -53,7 +53,7 @@ Object.assign(process.env, {
 // every file holding getModelProvider(, and the engine
 const ROUTING_FILES = ["meowcode-engine.js", "services/api/cloud/cloud-provider-cache.js", "services/api/model-catalog/baked-model-catalog.js",
   "sessions/computer-use-session.js", "chunk-dds7xhsh.js", "app/meowcode.js", "agent/remote/turn-stream-transcript.js",
-  "agent/models/permission-effort-config.js", "sessions/identity.js"];
+  "agent/models/permission-effort-config.js", "sessions/identity.js", "agent/messaging/queued-prompt-host-hooks.js"];
 
 // A Response's SSE events as they arrive, pings left out: the SDK's stream iterator, standing in.
 async function* nonPingEvents(res) {
@@ -112,7 +112,7 @@ suite("patch 75: provider routing", () => {
     const t = treeFrom(SRC, ROUTING_FILES);
     await patch.assert(t);
     t.write("extra.js", "getModelProvider(x);\n");
-    await expect(patch.assert(t)).rejects.toThrow(/occurs 56 times, not 55/);
+    await expect(patch.assert(t)).rejects.toThrow(/occurs 66 times, not 65/);
   });
 
   test("the assert requires the dynamic model-config fetch to stay off", async () => {

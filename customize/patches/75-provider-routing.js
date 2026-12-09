@@ -20,7 +20,7 @@ const MARK = `// meowcode: ${ID} client`;
 const NEEDLE = "[API:request] Creating client, ANTHROPIC_CUSTOM_HEADERS present: ";
 // Written in two parts so this file never holds the call text it counts.
 const PROVIDER_CALL = "getModelProvider" + "(";
-export const GET_MODEL_PROVIDER_CALLS = 55;
+export const GET_MODEL_PROVIDER_CALLS = 65;
 const AUTH_STEPS = ["refreshOAuthTokensWithResult(", "applyAuthTokenHeader(", "createApiFetch("];
 const KNOWN_BLOCKS = "KNOWN_CONTENT_BLOCK_TYPES = [";
 const DYNAMIC_CONFIG = "function isDynamicModelConfigFetchEnabled()";

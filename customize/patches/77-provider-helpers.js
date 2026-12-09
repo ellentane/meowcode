@@ -33,6 +33,10 @@
 //   small-fast-model    ANTHROPIC_SMALL_FAST_MODEL ignores a registry id
 //   forks               prompt_suggestion, resume_cache_warm, auto_dream and away_summary return
 //                       nothing, before their first request (foreignForkOff in meow-models.js)
+//   server-review       the API-side review of a finished subagent's work (2.1.337) skips a
+//                       registry model's work as upstream skips another provider's ("partner_model"),
+//                       before its count_tokens probe: the local classifier reviews it instead, on a
+//                       first-party model, and a probe answered locally never turns the review off
 // Each is one inserted line ending `// meowcode: provider-helpers <key>`, anchored by the shape of
 // the statement it goes before or after; every name in it is read from that shape.
 import { AnchorMissing, ensureImport, fileWith, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
@@ -57,6 +61,8 @@ const MAIN_MODEL_NEEDLE = "\nfunction getMainLoopModel() {\n";
 const GATE_NEEDLE = 'localClassifierSite: "gate",';
 // a delegated session's classifier model: the first allowed check model not cooling down
 const DELEGATED_NEEDLE = ">= MODEL_NOT_SERVED_COOLDOWN_MS";
+// the API-side review of a subagent's work, by the reason it gives for another provider's model
+const REVIEW_NEEDLE = '"partner_model"';
 const ACTING = "meow-acting-model.js";
 const ACTING_KEY = "meowActingModel"; // ACTING_KEY in meow-acting-model.js
 
@@ -76,6 +82,7 @@ const IMPORTS = {
   "classifier-setting": [["foreignProviderOf", "meow-models.js"]],
   "small-fast-model": [["foreignProviderOf", "meow-models.js"]],
   forks: [["foreignForkOff", "meow-models.js"]],
+  "server-review": [["foreignProviderOf", "meow-models.js"]],
 };
 
 // WebSearch's model-choice arrow: `() => { let <z> = getFeatureValue(...); return { useHaiku:
@@ -271,6 +278,29 @@ async function forksShape(tree) {
   return shape;
 }
 
+// The subagent review's provider test, `if (<provider>(<model>) !== "firstParty") { return
+// <skip>("partner_model"); }` (in its try block): the line goes right before it.
+async function serverReviewShape(tree) {
+  const fn = await declarationOf(tree, REVIEW_NEEDLE);
+  const { node, text, where } = fn;
+  const hits = nodesUnder(node.body, (n) => FUNCTIONS.has(n.type)).filter((n) => {
+    if (n.type !== "IfStatement" || n.alternate || n.test.type !== "BinaryExpression" || n.test.operator !== "!==") return false;
+    const { left, right } = n.test;
+    const ret = n.consequent.type === "BlockStatement" && n.consequent.body.length === 1 ? n.consequent.body[0] : null;
+    const skip = ret?.type === "ReturnStatement" ? ret.argument : null;
+    return left.type === "CallExpression" && left.callee.type === "Identifier" && left.arguments.length === 1 && id(left.arguments[0])
+      && right.type === "StringLiteral" && right.value === "firstParty"
+      && skip?.type === "CallExpression" && skip.callee.type === "Identifier" && skip.arguments.length === 1 && skip.arguments[0].type === "StringLiteral" && skip.arguments[0].value === "partner_model";
+  });
+  if (hits.length !== 1) throw new AnchorMissing(`${where}: ${hits.length} statements read \`if (<provider>(<model>) !== "firstParty") { return <skip>("partner_model"); }\`, not one`);
+  const [test] = hits;
+  const model = test.test.left.arguments[0].name;
+  const skip = test.consequent.body[0].argument.callee.name;
+  const { lineStart, indent } = lineAt(text, test.start, where);
+  const full = `${indent}if (foreignProviderOf(${model})) return ${skip}("partner_model"); ${mark("server-review")}\n`;
+  return { key: "server-review", file: fn.file, text, where, edit: { at: lineStart, insert: full }, done: text.slice(lineStart - full.length, lineStart) === full, present: present(text, node, "server-review") };
+}
+
 async function roleShape(tree) {
   const fn = await declarationOf(tree, ROLE_NEEDLE);
   const params = fn.node.params.map(plainParam);
@@ -455,7 +485,7 @@ async function shapes(tree) {
   const gate = gateShape(check);
   return [
     webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(check, role.refiner), gate, await scopeShape(tree, gate),
-    await smallFastShape(tree), await localCheckShape(tree), ...(await delegatedShapes(tree)),
+    await smallFastShape(tree), await localCheckShape(tree), ...(await delegatedShapes(tree)), await serverReviewShape(tree),
   ];
 }
 

@@ -311,7 +311,8 @@ suite("a delegated session never checks on a registry model (patch 77)", () => {
 });
 
 suite("patch 77's acting and delegated lines: names from the shape", () => {
-  const FILES = [ENGINE, ROLE_FILE, CPC, "agent/tasks/task-registry.js", "app/meowcode.js"];
+  // the review module holds patch 77's server-review line (2.1.337), which the apply reads with the rest
+  const FILES = [ENGINE, ROLE_FILE, CPC, "agent/tasks/task-registry.js", "app/meowcode.js", "agent/remote/turn-stream-transcript.js"];
 
   test("each line names what its shape reads, whatever upstream calls it", async () => {
     const tree = treeFrom(SRC, FILES);
@@ -332,8 +333,10 @@ suite("patch 77's acting and delegated lines: names from the shape", () => {
     const any = /^if \(([\w$]+)\(\) && /.exec(insertedLine(builtRole, "delegated-any"))[1];
     const dm = /^if \([\w$]+\(\)\) ([\w$]+) = classifierDefault/.exec(insertedLine(builtRole, "delegated-default"))[1];
     const m = /^if \(foreignProviderOf\(([\w$]+)\)\)/.exec(insertedLine(builtRole, "delegated-check"))[1];
-    const pickAt = role.indexOf(`let ${dm} = getDefaultModel();`, role.lastIndexOf("\nfunction ", role.indexOf(DELEGATED_NEEDLE)));
-    let r = role.slice(0, pickAt) + role.slice(pickAt).replace(`let ${dm} = getDefaultModel();`, "let zDm = getDefaultModel();").replace(`, ${dm}, `, ", zDm, ");
+    // the pick function's own default, every use of it (the declaration, the checks and the array it ends on)
+    const pickAt = role.lastIndexOf("\nfunction ", role.indexOf(DELEGATED_NEEDLE)), pickEnd = role.indexOf("\n}\n", pickAt) + 3;
+    expect(role.slice(pickAt, pickEnd)).toContain(`let ${dm} = getDefaultModel();`);
+    let r = role.slice(0, pickAt) + role.slice(pickAt, pickEnd).replace(new RegExp(`(?<![\\w$.])${dm.replace(/\$/g, "\\$")}(?![\\w$])`, "g"), "zDm") + role.slice(pickEnd);
     // within the function each holds (by its name in the built file)
     const within = (text, start, from, to) => text.slice(0, start) + text.slice(start).replace(from, to);
     const selAt = r.lastIndexOf("\nfunction ", r.indexOf(`&& isModelSelectable(${m});`));

@@ -11,7 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import patch, { webSearchChoice } from "../customize/patches/77-provider-helpers.js";
 import { claudeReply, finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
-import { roundTrip } from "./support/patch-tree.js";
+import { AnchorMissing } from "../tools/fork/lib/patch.js";
+import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 import { CPC, ENGINE, SRC, engineLink, freshCatalog, linked } from "./support/upstream.js";
 
@@ -20,7 +21,8 @@ const suite = present ? describe : describe.skip;
 
 const TASKS_FILE = "agent/tasks/task-registry.js";
 const ROLE_FILE = "get-server-classifier-role.js";
-const HELPER_FILES = [TASKS_FILE, "app/meowcode.js", ENGINE, CPC, ROLE_FILE];
+const REVIEW_FILE = "agent/remote/turn-stream-transcript.js";
+const HELPER_FILES = [TASKS_FILE, "app/meowcode.js", ENGINE, CPC, ROLE_FILE, REVIEW_FILE];
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
 const { foreignProviderOf, foreignForkOff } = present ? await import(path.join(SRC, "meow-models.js")) : {};
 
@@ -183,6 +185,39 @@ suite("provider helpers (patch 77)", () => {
     expect(run("fake-sol")).toEqual([false, false]);
     expect(run("claude-opus-5-5")).toEqual([true, true]);
   });
+
+  test("the API-side review of a subagent's work is skipped for a registry model; a Claude model reaches upstream's own test", () => {
+    const text = read(REVIEW_FILE), line = insertedLine(text, "server-review");
+    const [, model, skip] = /^if \(foreignProviderOf\(([\w$]+)\)\) return ([\w$]+)\("partner_model"\);/.exec(line);
+    // the model's and the skip function's names are the shape's own
+    const run = (m) => new Function("foreignProviderOf", skip, model, `${line}\nreturn "ran";`)(foreignProviderOf, (reason) => ({ skipped: reason }), m);
+    expect(run("fake-sol")).toEqual({ skipped: "partner_model" });
+    expect(run("claude-opus-5-5")).toBe("ran");
+    // it sits right before upstream's own provider test, whose skip it repeats
+    const after = text.slice(text.indexOf(line) + line.length).trimStart();
+    const next = /^if \((?:[\w$]+)\(([\w$]+)\) !== "firstParty"\) \{\s*return ([\w$]+)\("partner_model"\);/.exec(after);
+    expect(next?.slice(1)).toEqual([model, skip]);
+  });
+
+  test("the assert refuses a tree without the server-review line, or with it changed", async () => {
+    const files = Object.fromEntries(HELPER_FILES.map((rel) => [rel, read(rel)]));
+    const text = files[REVIEW_FILE], line = insertedLine(text, "server-review");
+    const trees = [];
+    try {
+      const refused = (changed) => {
+        const tree = treeFrom(SRC, { ...files, [REVIEW_FILE]: changed });
+        trees.push(tree);
+        return patch.assert(tree).then(() => null, (e) => e);
+      };
+      for (const changed of [text.replace(`${line}\n`, ""), text.replace(line, line.replace("foreignProviderOf(", "!foreignProviderOf("))]) {
+        const err = await refused(changed);
+        expect(err).toBeInstanceOf(AnchorMissing); expect(String(err.message)).toContain("server-review");
+      }
+      expect(await refused(text)).toBeNull();
+    } finally {
+      removeTrees(trees);
+    }
+  }, 120000);
 
   describe.skipIf(!BIN)("auto mode on fake-sol: the classifier runs on Claude Haiku and its verdict decides", () => {
     test("no verdict: the action is blocked", async () => {
