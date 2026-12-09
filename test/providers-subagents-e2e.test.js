@@ -97,7 +97,9 @@ function notificationResult(requests, toolUseId) {
 }
 // The first user message's text: the parent's own prompt, or a subagent's brief.
 const firstUserText = (q) => JSON.stringify(q.body.messages?.[0]?.content ?? q.body.input?.find((i) => i.role === "user")?.content ?? "");
-const isParent = (q) => firstUserText(q).includes(PARENT_PROMPT);
+// the TUI's session-title request (2.1.337) quotes the prompt inside `<session>`: a helper call, not the parent
+const isTitle = (q) => firstUserText(q).includes(JSON.stringify("<session>\n").slice(0, -1));
+const isParent = (q) => firstUserText(q).includes(PARENT_PROMPT) && !isTitle(q);
 
 const setGlobalConfig = (home, patch) => {
   const file = path.join(home.configDir, ".claude.json");
@@ -698,10 +700,14 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     const TEAM_ENV = { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1" };
     // The TUI asks once about a custom API key; the test key is approved up front.
     const approveKey = () => setGlobalConfig(home, { customApiKeyResponses: { approved: ["sk-ant-SEAMKEY"], rejected: [] } });
+    // From 2.1.337 the TUI asks for the session's title with the first prompt inside `<session>`,
+    // so its reply is scripted first: a reply matched on the prompt would otherwise answer the title.
+    const scriptTitle = () => fake.script("anthropic", claudeReply({ text: '{"title":"Delegate"}' }), { match: "<session>\n" });
     // A Claude leader's session: the leader's first reply spawns the teammate `name`, its next says
     // SPAWNED; anything after that (the teammate's idle message) gets the fake's "ok".
     async function leader(input, { model = "sonnet", id = "claude-sonnet-5-5", env = {}, until = ["SPAWNED"] } = {}) {
       approveKey();
+      scriptTitle();
       fake.script("anthropic", claudeReply({ tool: { id: "toolu_01TM", name: "Agent", input: { name: "helper", description: "ask", prompt: brief("TEAM_OK"), ...input } } }), { model, match: PARENT_PROMPT });
       fake.script("anthropic", claudeReply({ text: "SPAWNED" }), { model });
       const r = await runTui({ args: ["--model", id, "--permission-mode", "default", PARENT_PROMPT], env: { ...ENV, ...TEAM_ENV, ...env }, ...home, until });
@@ -719,7 +725,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
       expect(spawned.isError).toBe(false);
       expect(spawned.text).toContain(`model: ${SOL.id} · effort: inherited · context: fresh`);
       expect(oa.requests("responses").map((q) => q.body.model)).toEqual([SOL.id]);
-      expect(fake.requests("anthropic").every(isParent)).toBe(true); // the leader's model never ran the teammate
+      expect(fake.requests("anthropic").filter((q) => !isTitle(q)).every(isParent)).toBe(true); // the leader's model never ran the teammate
       expect(anthropicOffer(leaderRequests()[0])).toEqual(ALL_OFFER); // ruling 88, interactive start
     }, 60000);
 
@@ -729,7 +735,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
       await leader({ subagent_type: "mate", model: "gpt" });
       expect(toolResultIn(leaderRequests(), "toolu_01TM")).toEqual({ text: NOT_ALLOWED(SOL.displayName), isError: true });
       expect(oa.requests("responses")).toEqual([]);
-      expect(fake.requests("anthropic").every(isParent)).toBe(true);
+      expect(fake.requests("anthropic").filter((q) => !isTitle(q)).every(isParent)).toBe(true);
       expect(anthropicOffer(leaderRequests()[0])).toEqual(ALL_OFFER); // the allowlist does not change the offer
     }, 60000);
 
@@ -738,6 +744,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
     // texts agree with one another whichever way the start-up went.
     async function firstInteractiveRequest() {
       approveKey();
+      scriptTitle();
       fake.script("anthropic", claudeReply({ text: "READY" }), { match: PARENT_PROMPT });
       const r = await runTui({ args: ["--model", "claude-sonnet-5-5", "--permission-mode", "default", PARENT_PROMPT], env: { ...ENV, ...TEAM_ENV }, ...home, until: ["READY"] });
       expect(r.shown, `${r.screen}\n${r.stderr}`).toBe(true);
@@ -764,7 +771,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
       await leader({ subagent_type: "mate" }, { env: { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: SOL.id } });
       expect(toolResultIn(leaderRequests(), "toolu_01TM")).toEqual({ text: PROVIDER_OFF, isError: true });
       expect(oa.requests("responses")).toEqual([]);
-      expect(fake.requests("anthropic").every(isParent)).toBe(true);
+      expect(fake.requests("anthropic").filter((q) => !isTitle(q)).every(isParent)).toBe(true);
     }, 60000);
 
     test.skipIf(!BIN)("fix round 2: with OpenAI allowed, that teammate runs on the GPT model with xhigh fitted to high", async () => {
@@ -777,7 +784,7 @@ describe.skipIf(!BIN)("subagents across providers through the binary", () => {
       expect(spawned.isError).toBe(false);
       expect(spawned.text).toContain(`effort xhigh is not one of ${SOL.displayName}'s levels`);
       expect(oa.requests("responses").map((q) => [q.body.model, q.body.reasoning.effort])).toEqual([[SOL.id, "high"]]);
-      expect(fake.requests("anthropic").every(isParent)).toBe(true);
+      expect(fake.requests("anthropic").filter((q) => !isTitle(q)).every(isParent)).toBe(true);
     }, 60000);
 
     // Ruling 105, a teammate: it inherited its leader's model of ours, which upstream records as its
