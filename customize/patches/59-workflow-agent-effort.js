@@ -78,7 +78,9 @@ const moduleBound = (text, name) =>
 
 const engineFile = (tree) => fileWith(tree, "agent() opts.bashCommandClamp can bind nothing", "agent/workflows/workflow-execution-engine.js");
 // the module resolving a subagent's model for the runner (the env model of a workflow run included)
-const runnerFile = (tree) => fileWith(tree, "(getExploreAgentModel(", "agent/remote/turn-stream-transcript.js");
+// (by the option only that resolution is handed, as patch 85 finds startAgentRun: the Agent tool's
+// module also calls getExploreAgentModel, so that call alone names no one module)
+const runnerFile = (tree) => fileWith(tree, "leavesAutoModeUnchecked: ", "agent/remote/turn-stream-transcript.js");
 const parserFile = (tree) => fileWith(tree, "meta.description must be a non-empty string", "agent/workflows/workflow-script-parser.js");
 const refFile = (tree) => fileWith(tree, "# Workflow authoring reference", "agent/workflows/workflow-guidance.js");
 const progressFile = (tree) => fileWith(tree, 'details.push("\\u2026running");', "ui/components/workflows/workflow-phase-progress.js");
