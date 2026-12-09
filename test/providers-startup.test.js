@@ -46,6 +46,15 @@ test("the names come from the shape, not from the release", async () => {
   expect(tree.read(FILE)).toContain("  Zx(!q7);\n  startUpDecided(!q7); // meowcode: provider-startup decided\n");
 });
 
+test("a record call through a local (2.1.337) gets the line after it", async () => {
+  const tree = treeFrom("", { [FILE]: before("  let C = !isNonInteractive;\n  Ret(C);\n  $fi(isNonInteractive);") });
+  await patch.apply(tree);
+  expect(tree.read(FILE)).toContain(`  let C = !isNonInteractive;\n  Ret(C);\n${LINE}\n  $fi(isNonInteractive);\n`);
+  await patch.assert(tree);
+  const stray = treeFrom("", { [FILE]: before("  let C = !isNonInteractive;\n  $fi(isNonInteractive);\n  Ret(C);") });
+  await expect(patch.apply(stray)).rejects.toThrow(/no longer recorded/);
+});
+
 test("the assert refuses a tree without the line, and one whose record call moved away", async () => {
   await expect(patch.assert(treeFrom("", { [FILE]: before() }))).rejects.toBeInstanceOf(AnchorMissing);
   const noRecord = treeFrom("", { [FILE]: before("  $fi(isNonInteractive);") });

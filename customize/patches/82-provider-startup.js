@@ -2,8 +2,9 @@
 // session is interactive, the provider seam is told, so an interactive session lists a stale
 // account model cache and a -p run lists nothing. Upstream decides in initializeClientState,
 // from the launch's interactivity and the command line, and records it with a one-argument call
-// on the negated decision (`<record>(!<nonInteractive>);`); upstream's isNonInteractive() answers
-// true until then, which is why the seam cannot ask at import.
+// on the negated decision (`<record>(!<nonInteractive>);`, or from 2.1.337 through a local,
+// `let <interactive> = !<nonInteractive>; <record>(<interactive>);`); upstream's isNonInteractive()
+// answers true until then, which is why the seam cannot ask at import.
 //   decided   startUpDecided(!<nonInteractive>) right after that record call
 // One inserted line ending `// meowcode: provider-startup decided`, anchored by the shape of the
 // decision statement; both names in it are read from that shape. It never asks for a token or
@@ -25,8 +26,10 @@ function shapeOf(tree) {
   if (!decision) throw new AnchorMissing(`${file}: no \`let <x> = <interactivity>.kind === "non-interactive" || <check>(<args>);\` statement`);
   const [, indent, name] = decision;
   const after = text.slice(decision.index + decision[0].length);
-  // the first statement of the form `<record>(!<decided>);` at the same indent, before the function ends
-  const record = new RegExp(`^${indent}[\\w$]+\\(!${name.replace(/\$/g, "\\$")}\\);$`, "m").exec(after);
+  // the first statement of the form `<record>(!<decided>);` at the same indent, before the function
+  // ends, or `let <i> = !<decided>;` and `<record>(<i>);` right after it
+  const n = name.replace(/\$/g, "\\$");
+  const record = new RegExp(`^${indent}(?:let ([\\w$]+) = !${n};\\n${indent}[\\w$]+\\(\\1\\)|[\\w$]+\\(!${n}\\));$`, "m").exec(after);
   const end = after.search(new RegExp(`^${indent.slice(2)}\\}$`, "m"));
   if (!record || (end >= 0 && record.index > end)) throw new AnchorMissing(`${file}: the interactivity decision is no longer recorded with \`<record>(!${name});\` in the same function`);
   const at = decision.index + decision[0].length + record.index + record[0].length;
