@@ -42,7 +42,8 @@
 //     turn as a stored meta message (yielded, so the transcript keeps it and history stays
 //     append-only, and pushed onto the step's results, so the next request carries it): a
 //     tool-result-only turn takes no new per-message marker, the line makes it one that does.
-//     That is upstream's own pattern for the end-turn message it adds just before, whose deps
+//     It goes right after the end-turn message (upstream's own pattern, which it follows; from
+//     2.1.337 upstream runs a main-agent hook between that and the checkpoint), whose deps
 //     (the session's clock and uuids) the line takes too. The request builder can't add the
 //     line: it runs after the messages are assembled, and nothing it adds is stored;
 //   - at the dispatch and after the line, each change of level the router applied (the turn's
@@ -93,7 +94,9 @@ import { assertNotShadowed, effortSlice, runEffortSlice, standIns } from "./54-f
 const MARK = "// meowcode: effort router";
 
 // ---- the engine -------------------------------------------------------------------------------
-const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(new Date(), getSessionTimeZone())", "meowcode-engine.js");
+// (the per-turn timestamp, `? formatLocalDateTime(<now>, getSessionTimeZone())`: the clock read became
+// a helper call in 2.1.337, `new Date()` before)
+const engineFile = (tree) => fileWith(tree, "? formatLocalDateTime(", "meowcode-engine.js");
 const engineImports = (file) => [
   `import { beforeRequest, levelForRequest, recordUsage } from "${specifier(file, "meow-router-session.js")}";`,
   `import { ensureRouterConfigured } from "${specifier(file, "meow-router-query.js")}";`,
@@ -476,7 +479,7 @@ function patchLoop(tree) {
     const n = at.names;
     // from the end back, so each position still holds
     let out = at.fn;
-    out = out.slice(0, at.line.at) + lineBlock(at.line.i, n) + out.slice(at.line.at);
+    out = out.slice(0, at.line.after) + lineBlock(at.line.i, n) + out.slice(at.line.after);
     out = out.slice(0, at.results.at) + resultsBlock(at.results.i, n) + out.slice(at.results.at);
     out = out.slice(0, at.dispatch.at) + dispatchBlock(at.dispatch.i, n) + out.slice(at.dispatch.at);
     tree.write(file, text.slice(0, at.a) + out + text.slice(at.b));
@@ -495,7 +498,7 @@ export function loopCode(text, file = LOOP_HINT) {
   const line = lineBlock(at.line.i, n);
   if (fn.slice(at.dispatch.at - dispatch.length, at.dispatch.at) !== dispatch) throw new AnchorMissing(`${file}: the step's tool calls do not reach the router (onToolCallsDispatched) just before its remaining tool results are collected`);
   if (!fn.startsWith(results, at.results.at)) throw new AnchorMissing(`${file}: the step's tool results do not reach the router (onToolResults) just after the tools' checkpoint`);
-  if (fn.slice(at.line.after, at.line.at) !== line) throw new AnchorMissing(`${file}: the router's effort line (stepLine) does not join the step's results between the end-turn message and the next request's checkpoint`);
+  if (!fn.startsWith(line, at.line.after)) throw new AnchorMissing(`${file}: the router's effort line (stepLine) does not join the step's results right after the end-turn message, before the next request's checkpoint`);
   return { dispatch, results, line, names: n, mainQueryTest: at.mainQueryTest, mainThreadTest: at.mainThreadTest };
 }
 
@@ -957,6 +960,17 @@ export function turnCode(text, file = "ui/screens/main-session.js") {
 // from them (it shows the waiting form, past the effect that re-posts it)
 const LABEL_FN_RE = /^function (\w+)\((\w+), \w+ = false, (\w+) = false, \w+ = false, \w+ = \2\) \{\n  if \(!\2\) \{\n    return;\n  \}\n  let \w+ = \3 \? "effort:" : (\w+)\(\2\);\n/m;
 const LABEL_CALL_RE = (fn) => new RegExp(`^( *)let ([\\w$]+) = ${escapeRe(fn)}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), false, ([\\w$]+)\\);\\n\\1let ([\\w$]+) = [^\\n]*;\\n\\1let ([\\w$]+) = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\7, \\6\\);\\n`, "m");
+// or (2.1.337) each memoised: `let <m>; if (<guard>) { <m> = fn(level, ultracode, screenReader, false,
+// shownLevel); ... } else { ... } let <message> = <m>; let <waits>; let <s>; if (<guard>) { <waits> =
+// ...; <s> = fn(level, ultracode, screenReader, <waits>, shownLevel); ... } else { ... } let <shown> = <s>;`
+const LABEL_MEMO_RE = (fn) => new RegExp(`^( *)let ([\\w$]+);\\n\\1if \\([^\\n]*\\) \\{\\n\\1  \\2 = ${escapeRe(fn)}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), false, ([\\w$]+)\\);\\n(?:\\1  [^\\n]*\\n)*?\\1\\} else \\{\\n(?:\\1  [^\\n]*\\n)*?\\1\\}\\n\\1let ([\\w$]+) = \\2;\\n\\1let ([\\w$]+);\\n\\1let ([\\w$]+);\\n\\1if \\([^\\n]*\\) \\{\\n\\1  \\8 = [^\\n]*;\\n\\1  \\9 = ${escapeRe(fn)}\\(\\3, \\4, \\5, \\8, \\6\\);\\n(?:\\1  [^\\n]*\\n)*?\\1\\} else \\{\\n(?:\\1  [^\\n]*\\n)*?\\1\\}\\n\\1let ([\\w$]+) = \\9;\\n`, "m");
+// [match, indent, message, level, prefix, shown] of either form
+function labelCall(text, fn) {
+  const plain = LABEL_CALL_RE(fn).exec(text);
+  if (plain) return Object.assign([plain[0], plain[1], plain[2], plain[3], plain[5], plain[8]], { index: plain.index });
+  const memo = LABEL_MEMO_RE(fn).exec(text);
+  return memo && Object.assign([memo[0], memo[1], memo[7], memo[3], memo[5], memo[10]], { index: memo.index });
+}
 const NOTICE_SPAN = 3000; // from the labels past the effect that re-posts the waiting form
 const NOTICE_RE = (shown, msg) => new RegExp(`kind: "feedback",\\n( *)text: ${escapeRe(shown)} \\?\\? ${escapeRe(msg)},\\n *priority: "high",\\n *timeoutMs: 1e4\\n`);
 const labelBlock = (i, n) => `${i}${MARK} (meow-router-ui.js): the router's level beside the user's while requests run at it,
@@ -971,9 +985,9 @@ function locateLabel(text, file) {
   const fn = LABEL_FN_RE.exec(text);
   if (!fn) throw new AnchorMissing(`${file}: the effort label function (level, ultracode, screenReader, waits, shownLevel = level: let head = prefix ? "effort:" : icon(level))`);
   const [, labelFn, , , icon] = fn;
-  const call = LABEL_CALL_RE(labelFn).exec(text);
-  if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader, false, shownLevel); let waits = ...; let shown = ${labelFn}(level, ultracode, screenReader, waits, shownLevel))`);
-  const [, i, msg, level, , prefix, , , shown] = call;
+  const call = labelCall(text, labelFn);
+  if (!call) throw new AnchorMissing(`${file}: the effort notice's labels (let message = ${labelFn}(level, ultracode, screenReader, false, shownLevel); let waits = ...; let shown = ${labelFn}(level, ultracode, screenReader, waits, shownLevel), plain or each memoised)`);
+  const [, i, msg, level, prefix, shown] = call;
   const at = call.index + call[0].length;
   const notice = NOTICE_RE(shown, msg).exec(text.slice(at, at + NOTICE_SPAN));
   if (!notice) throw new AnchorMissing(`${file}: the effort notice's notification (text: ${shown} ?? ${msg}, timeoutMs: 1e4)`);
@@ -1008,7 +1022,10 @@ function patchSession(tree) {
 // ---- the spinner (thinking-spinner.js) ------------------------------------------------------------
 // the spinner's status line component, found by the feature flag it reads
 const SPINNER_NEEDLE = '"tengu_shining_fractals"';
-const spinnerImport = (file) => `import { useRouterLevel, routerSuffix } from "${specifier(file, "meow-router-ui.js")}";`;
+// (from 2.1.337 the spinner lives in the session's module, whose import already binds useRouterLevel)
+const spinnerImport = (file, tree) => file === sessionFile(tree)
+  ? `import { routerSuffix } from "${specifier(file, "meow-router-ui.js")}";`
+  : `import { useRouterLevel, routerSuffix } from "${specifier(file, "meow-router-ui.js")}";`;
 // upstream's main-agent test and the effort suffix (model, session, turn effort, sent effort)
 const CURRENT_RE = /^ *let (\w+) = (\w+) === undefined \|\| \2 === currentAgentId\(\);\n/m;
 const SUFFIX_RE = /^( *)let (\w+) = (\w+)\(([^\n]*), (\w+), (?:meowSpinnerLevel \?\? )?(\w+) \?\? undefined, (?:meowSpinnerLevel \?\? )?(\w+) \?\? undefined\);\n/m;
@@ -1053,7 +1070,7 @@ async function patchSpinner(tree) {
     body = body.slice(0, s.lineAt) + spinnerBlock(s.i, s.names) + body.slice(s.lineAt + s.line.length);
     tree.write(fn.file, text.slice(0, fn.start) + body + text.slice(fn.end));
   }
-  ensureImport(tree, fn.file, spinnerImport(fn.file));
+  ensureImport(tree, fn.file, spinnerImport(fn.file, tree));
 }
 
 // ---- the transcript row (message-renderer.js) -----------------------------------------------------
@@ -1377,7 +1394,7 @@ export default {
 
     // the spinner
     const spinner = await spinnerCode(tree);
-    if (!spinner.text.includes(spinnerImport(spinner.file))) throw new AnchorMissing(`${spinner.file}: missing ${spinnerImport(spinner.file)}`);
+    if (!spinner.text.includes(spinnerImport(spinner.file, tree))) throw new AnchorMissing(`${spinner.file}: missing ${spinnerImport(spinner.file, tree)}`);
     for (const name of ["useRouterLevel", "routerSuffix", "currentAgentId"]) if (!moduleBound(spinner.text, name)) throw new AnchorMissing(`${spinner.file}: ${name} is not bound at module level where the effort router uses it`);
     checkSpinner(spinner, spinner.file);
 

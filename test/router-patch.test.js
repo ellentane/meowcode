@@ -25,9 +25,9 @@ const suite = present ? describe : describe.skip;
 const ENGINE = "meowcode-engine.js";
 const LOOP = "agent/messaging/queued-prompt-host-hooks.js";
 const SESSION = "ui/screens/main-session.js";
-const SPINNER = "ui/components/status/thinking-spinner.js";
 const RENDERER = "ui/components/messages/message-renderer.js";
-const FILES = { engine: ENGINE, loop: LOOP, session: SESSION, spinner: SPINNER, renderer: RENDERER };
+// (from 2.1.337 the spinner is a component of the session's module, so it is in the session's file)
+const FILES = { engine: ENGINE, loop: LOOP, session: SESSION, renderer: RENDERER };
 
 const roots = [];
 afterAll(() => roots.forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
@@ -37,7 +37,6 @@ const read = (rel) => (built[rel] ??= fs.readFileSync(path.join(SRC, rel), "utf8
 const engine = () => read(ENGINE);
 const loop = () => read(LOOP);
 const session = () => read(SESSION);
-const spinner = () => read(SPINNER);
 const renderer = () => read(RENDERER);
 
 // a tree of the files the patch touches, as given (the built ones by default), by FILES' keys
@@ -82,10 +81,18 @@ function unpatchLoop(text) {
   return out;
 }
 
-// The turn controller and the footer without this patch: its imports, the turn's start and end and
-// the footer's labels taken out again.
+// The spinner without this patch: its import taken out and upstream's suffix line put back. It is
+// a component of the session's module, so it is taken out of the session's text.
+function unpatchSpinner(text) {
+  return text
+    .replace('import { routerSuffix } from "../../meow-router-ui.js";\n', "")
+    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-ui\.js\): the main agent's[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterLevel = useRouterLevel\(\);\n\1let meowSpinnerLevel = [^\n]*\n(\1let [^\n]*\n)\1[\w$]+ = routerSuffix\([^\n]*\n/m, (m, i, line) => line.replaceAll("meowSpinnerLevel ?? ", ""));
+}
+
+// The turn controller, the footer and the spinner without this patch: its imports, the turn's start
+// and end, the footer's labels and the spinner's suffix taken out again.
 function unpatchSession(text) {
-  const out = text
+  const out = unpatchSpinner(text)
     .replace('import { onUserTurn, endTurn } from "../../meow-router-session.js";\n', "")
     .replace('import { ensureRouterConfigured } from "../../meow-router-query.js";\n', "")
     .replace('import { useRouterLevel, routerLabel, turnLevel, lastReplyText } from "../../meow-router-ui.js";\n', "")
@@ -93,16 +100,7 @@ function unpatchSession(text) {
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): every main turn[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(\w+\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-session\.js\): the turn the router started[^\n]*\n(?:\1\/\/[^\n]*\n)*\1if \(meowRouterTurn\) \{\n(?:\1 [^\n]*\n)*?\1\}\n/m, "")
     .replace(/^( *)\/\/ meowcode: effort router \(meow-router-ui\.js\): the router's level beside[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterLevel = useRouterLevel\(\);\n\1[\w$]+ = routerLabel\([^\n]*\n\1[\w$]+ = routerLabel\([^\n]*\n/m, "");
-  if (/meowRouter|effort router|routerLabel|onUserTurn|endTurn\(|lastReplyText/.test(out)) throw new Error("the turn controller still holds some of patch 74 after taking it out");
-  return out;
-}
-
-// The spinner without this patch: its import taken out and upstream's suffix line put back.
-function unpatchSpinner(text) {
-  const out = text
-    .replace('import { useRouterLevel, routerSuffix } from "../../../meow-router-ui.js";\n', "")
-    .replace(/^( *)\/\/ meowcode: effort router \(meow-router-ui\.js\): the main agent's[^\n]*\n(?:\1\/\/[^\n]*\n)*\1let meowRouterLevel = useRouterLevel\(\);\n\1let meowSpinnerLevel = [^\n]*\n(\1let [^\n]*\n)\1\w+ = routerSuffix\([^\n]*\n/m, (m, i, line) => line.replaceAll("meowSpinnerLevel ?? ", ""));
-  if (/meowRouterLevel|meowSpinnerLevel|routerSuffix|effort router/.test(out)) throw new Error("the spinner still holds some of patch 74 after taking it out");
+  if (/meowRouter|effort router|routerLabel|onUserTurn|endTurn\(|lastReplyText|meowSpinnerLevel|routerSuffix|useRouterLevel/.test(out)) throw new Error("the turn controller still holds some of patch 74 after taking it out");
   return out;
 }
 
@@ -200,7 +198,7 @@ suite("patch 74: the request builder", () => {
     // the line: after the end-turn message, just before the next request's checkpoint, yielded
     // and added to the same results the next request is built from
     const toolResults = results[3];
-    const line = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  yield \\2;\\n\\1  ${toolResults}\\.push\\(\\2\\);\\n\\1\\}\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain}\\) \\{\\n\\1  let meowLine;\\n\\1  try \\{\\n\\1    let meowText = stepLine\\(\\);\\n\\1    meowLine = meowText \\? createUserMessage\\(\\{\\n\\1      content: meowText,\\n\\1      isMeta: true,\\n\\1      turnCompanion: true,\\n\\1      now: (\\w+)\\.now,\\n\\1      uuidFn: \\3\\.uuid\\n\\1    \\}\\) : undefined;\\n\\1  \\} catch \\{\\}\\n\\1  if \\(meowLine\\) \\{\\n\\1    yield meowLine;\\n\\1    ${toolResults}\\.push\\(meowLine\\);\\n\\1  \\}\\n\\1  // meowcode: effort router \\(meow-router-rows\\.js\\)[^\\n]*\\n\\1  yield\\* takeRouterRows\\(\\);\\n\\1\\}\\n\\1markQueryCheckpoint\\("query_recursive_call"\\);\\n(?:[^\\n]*\\n){1,12}? *messages: \\[\\.\\.\\.\\w+, \\.\\.\\.${dispatch[3]}, \\.\\.\\.${toolResults}\\],\\n`).exec(fn);
+    const line = new RegExp(`\\n( *)if \\((\\w+)\\) \\{\\n\\1  yield \\2;\\n\\1  ${toolResults}\\.push\\(\\2\\);\\n\\1\\}\\n\\1// meowcode: effort router [^\\n]*\\n(?:\\1//[^\\n]*\\n)*\\1if \\(${isMain}\\) \\{\\n\\1  let meowLine;\\n\\1  try \\{\\n\\1    let meowText = stepLine\\(\\);\\n\\1    meowLine = meowText \\? createUserMessage\\(\\{\\n\\1      content: meowText,\\n\\1      isMeta: true,\\n\\1      turnCompanion: true,\\n\\1      now: (\\w+)\\.now,\\n\\1      uuidFn: \\3\\.uuid\\n\\1    \\}\\) : undefined;\\n\\1  \\} catch \\{\\}\\n\\1  if \\(meowLine\\) \\{\\n\\1    yield meowLine;\\n\\1    ${toolResults}\\.push\\(meowLine\\);\\n\\1  \\}\\n\\1  // meowcode: effort router \\(meow-router-rows\\.js\\)[^\\n]*\\n\\1  yield\\* takeRouterRows\\(\\);\\n\\1\\}\\n(?:\\1if \\(!\\w+\\.agentId && !\\w+\\(\\w+\\)\\) \\{\\n\\1  \\w+\\(\\);\\n\\1\\}\\n)?\\1markQueryCheckpoint\\("query_recursive_call"\\);\\n(?:[^\\n]*\\n){1,20}? *messages: \\[\\.\\.\\.\\w+, \\.\\.\\.${dispatch[3]}, \\.\\.\\.${toolResults}\\],\\n`).exec(fn);
     expect(line).not.toBeNull();
     // the line's clock and uuids are the end-turn message's
     expect(new RegExp(`deps: ${line[3]},\\n *makeUserMessage: createUserMessage\\n`).test(fn.slice(results.index, line.index))).toBe(true);
@@ -306,7 +304,7 @@ suite("patch 74: the request builder", () => {
       "the waiting label without the router": (t) => t.replace(/^( *)([\w$]+) = routerLabel\(\2, [^\n]*\n(\1[\w$]+ = routerLabel\()/m, "$3"),
     };
     const spinnerBroken = {
-      "the spinner's import missing": (t) => t.replace('import { useRouterLevel, routerSuffix } from "../../../meow-router-ui.js";\n', ""),
+      "the spinner's import missing": (t) => t.replace('import { routerSuffix } from "../../meow-router-ui.js";\n', ""),
       "every agent's spinner routed": (t) => t.replace(/let meowSpinnerLevel = \w+ \? meowRouterLevel : null;/, "let meowSpinnerLevel = meowRouterLevel;"),
       "the spinner unmarked": (t) => t.replace(/^ *\w+ = routerSuffix\([^\n]*\n/m, ""),
     };
@@ -331,7 +329,7 @@ suite("patch 74: the request builder", () => {
       ...Object.entries(engineBroken).map(([what, mutate]) => [what, "engine", mutate]),
       ...Object.entries(loopBroken).map(([what, mutate]) => [what, "loop", mutate]),
       ...Object.entries(sessionBroken).map(([what, mutate]) => [what, "session", mutate]),
-      ...Object.entries(spinnerBroken).map(([what, mutate]) => [what, "spinner", mutate]),
+      ...Object.entries(spinnerBroken).map(([what, mutate]) => [what, "session", mutate]),
       ...Object.entries(rendererBroken).map(([what, mutate]) => [what, "renderer", mutate]),
     ];
     for (const [what, key, mutate] of cases) {
@@ -375,7 +373,7 @@ suite("patch 74: the request builder", () => {
   }, 60000);
 
   test("apply rebuilds the built tree from one without the router, and changes nothing the second time", async () => {
-    const tree = routerTree({ engine: unpatchEngine(engine()), loop: unpatchLoop(loop()), session: unpatchSession(session()), spinner: unpatchSpinner(spinner()), renderer: unpatchRenderer(renderer()) });
+    const tree = routerTree({ engine: unpatchEngine(engine()), loop: unpatchLoop(loop()), session: unpatchSession(session()), renderer: unpatchRenderer(renderer()) });
     await expect(patch.assert(tree)).rejects.toBeInstanceOf(AnchorMissing);
     await patch.apply(tree);
     for (const rel of Object.values(FILES)) expect(sameCode(tree.read(rel), read(rel)), rel).toBe(true);
@@ -604,8 +602,11 @@ suite("patch 74: the turn, the display and the reset", () => {
     expect(new RegExp(`^function ${label.names.icon}\\(`, "m").test(text)).toBe(true);
     // the spinner: upstream's suffix with the router's level, for the main agent only
     const sp = await spinnerCode(routerTree());
-    expect(spinner()).toContain('import { useRouterLevel, routerSuffix } from "../../../meow-router-ui.js";\n');
-    const { formatEffortSuffix } = await import(path.join(SRC, "agent/models/permission-effort-config.js"));
+    // (its hook comes in with the footer's import above)
+    expect(text).toContain('import { routerSuffix } from "../../meow-router-ui.js";\n');
+    // upstream's own suffix function (minified in 2.1.337, so taken by the name the spinner calls)
+    const formatEffortSuffix = (await import(path.join(SRC, "agent/models/permission-effort-config.js")))[sp.names.format];
+    expect(typeof formatEffortSuffix).toBe("function");
     const suffix = (current, level) => runCode(sp.code, { [sp.names.isCurrent]: current, [sp.names.session]: "xhigh", [sp.names.turnEffort]: "xhigh", [sp.names.sent]: "xhigh", [sp.names.format]: (model, ...rest) => formatEffortSuffix("claude-opus-5-5", ...rest), useRouterLevel: () => level, routerSuffix: ui.routerSuffix }, `return ${sp.names.suffix};`);
     expect(suffix(true, "medium")).toBe(" with medium effort (router)");
     expect(suffix(false, "medium")).not.toContain("(router)");
