@@ -626,11 +626,18 @@ describe("stats by model (providers)", () => {
     expect(s.comparison.planBilledTurns).toBe(1);                            // one group only, but plan-billed turns: not null
     expect(renderRouterStats(s)).toContain("  1 GPT turns left out: plan-billed, no dollar comparison");
   });
-  test("a plan-billed turn that did not run on OpenAI reads as plan-billed, never GPT", () => {
-    const recs = [gstep({ provider: "google", model: "gemini-x" }), { type: "turn", time: "2026-12-01T10:01:00.000Z", session: "s1", turn: "t1", mode: "on" }];
-    const text = renderRouterStats(summarizeRouter(recs, { now: NOW2 }));
-    expect(text).toContain("  1 plan-billed turns left out: plan-billed, no dollar comparison");
-    expect(text).not.toMatch(/google|anthropic|openai/i);
+  // Final review minor 5: the label names the family when every left-out turn ran on one provider
+  // (PROVIDERS.*.family), and reads plan-billed for mixed providers or one with no family
+  test("a plan-billed turn names its provider's family, never GPT for another provider's", () => {
+    const turn = { type: "turn", time: "2026-12-01T10:01:00.000Z", session: "s1", turn: "t1", mode: "on" };
+    const text = renderRouterStats(summarizeRouter([gstep({ provider: "google", model: "gemini-x" }), turn], { now: NOW2 }));
+    expect(text).toContain("  1 Gemini turns left out: plan-billed, no dollar comparison");
+    expect(text).not.toMatch(/GPT|google|anthropic|openai/i);
+    // a provider with no family (the fake) or none recorded reads plan-billed
+    for (const provider of ["fake", "elsewhere"]) {
+      const other = renderRouterStats(summarizeRouter([gstep({ provider, model: "fake-sol" }), turn], { now: NOW2 }));
+      expect(other, provider).toContain("  1 plan-billed turns left out: plan-billed, no dollar comparison");
+    }
   });
   // Plan 2 Task 12: the same for a real Gemini id, in the Models row and beside a GPT turn
   test("a Gemini row is plan-billed and never reads as GPT", () => {
@@ -641,12 +648,12 @@ describe("stats by model (providers)", () => {
     expect(s.models).toEqual([{ model: "gemini-4-neon", provider: "google", steps: 2, cacheHit: 970 / 1000, outputTokens: 455, costUsd: null }]);
     const text = renderRouterStats(s);
     expect(text).toMatch(/\nModels\n  model +steps +cache hit +out tok +\$\/step\n  gemini-4-neon +2 +97% +455 +plan\n/);
-    expect(text).toContain("  1 plan-billed turns left out: plan-billed, no dollar comparison");
+    expect(text).toContain("  1 Gemini turns left out: plan-billed, no dollar comparison");
     expect(text).not.toMatch(/GPT|google|openai/i);
     // one GPT and one Gemini plan-billed turn: both left out, as plan-billed
     const both = renderRouterStats(summarizeRouter([gstep(), gem({ session: "s2" }), turnOf("s1", 2), turnOf("s2", 3)], { now: NOW2 }));
     expect(both).toContain("  2 plan-billed turns left out: plan-billed, no dollar comparison");
-    expect(both).not.toContain("GPT turns");
+    expect(both).not.toContain("GPT turns"); expect(both).not.toContain("Gemini turns");
   });
   test("a session's first step is its earliest by time, whatever its step index", () => {
     const recs = [gstep({ time: "2026-12-01T10:05:00.000Z", step: 0, turn: "t2", usage: { input: 300, output: 1, cacheRead: 9700, cacheWrite: 0 } }),

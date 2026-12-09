@@ -15,6 +15,7 @@
 //               redo, audit verdicts, the latest misses and the rollback check (spec §6);
 //   comparison  off, shadow and on turns against each other and the self-routing period;
 //   recent      the last ten decisions.
+import { PROVIDERS } from "./meow-models-hand.js";
 import { KINDS, rank } from "./meow-router.js";
 
 const DAY = 864e5;
@@ -58,6 +59,13 @@ const add = (map, key, n = 1) => { map[key] = (map[key] ?? 0) + n; };
 // ("anthropic"). Only the native provider bills by the token: every other provider is plan-billed, so its steps are left out of every dollar figure.
 const providerOf = (s) => str(s?.provider) ?? "anthropic";
 const planBilledStep = (s) => providerOf(s) !== "anthropic";
+// The label of the turns left out of the dollars: the family of their one provider ("GPT",
+// "Gemini"), else plan-billed (mixed providers, or one with no family such as the fake).
+function planBilledLabel(steps) {
+  const providers = new Set(steps.map(providerOf));
+  const [only] = providers;
+  return (providers.size === 1 && Object.hasOwn(PROVIDERS, only) && PROVIDERS[only].family) || "plan-billed";
+}
 
 // The prompt a step sent, as 1b's cache monitor counts it. OpenAI's input_tokens already holds what
 // the wire maps to cacheWrite, so only cacheRead is added; the native provider's input_tokens
@@ -472,10 +480,7 @@ function comparison(turns, stepsOfTurn, signals, self) {
     g.to = timed.length ? timed[timed.length - 1].time : null;
     groups.push(g);
   }
-  if (planBilled.length) {
-    const gpt = planBilled.every((t) => ofTurn(t).every((s) => providerOf(s) === "openai"));
-    return { groups, planBilledTurns: planBilled.length, planBilledLabel: gpt ? "GPT" : "plan-billed" };
-  }
+  if (planBilled.length) return { groups, planBilledTurns: planBilled.length, planBilledLabel: planBilledLabel(planBilled.flatMap(ofTurn)) };
   return groups.length >= 2 ? { groups } : null;
 }
 
