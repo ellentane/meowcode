@@ -63,7 +63,7 @@ describe.skipIf(!BIN)("gemini subagents through the binary", () => {
     return runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
   };
 
-  test("a Claude parent runs a gemini subagent", async () => {                  // Review Focus 4
+  test("a Claude parent runs a gemini subagent", async () => {
     fake.script("google", geminiReply([{ text: "SUB_OK" }, { text: "", thoughtSignature: "SIG-S" }]));
     const r = await claudeParent({ id: "toolu_01G", name: "Agent", input: { subagent_type: "general-purpose", model: "gemini", description: "ask", prompt: brief("SUB"), run_in_background: false } });
     expect(r.result?.result, r.stderr).toBe("parent done");
@@ -73,6 +73,7 @@ describe.skipIf(!BIN)("gemini subagents through the binary", () => {
     expect(schema.description).toMatch(/\bgemini: /);
     expect(agentTool(first).description).toContain("**gemini:");
     expect(agentTool(first).description).not.toMatch(/\bGPT\b/);                 // a Gemini-only offering states no GPT rule
+    expect(agentTool(first).description).toContain("On Gemini a fork also keeps your effort");
     expect(generates().map((q) => q.body.model)).toEqual([expect.stringMatching(/^gemini-4-neon-(low|medium|high|xhigh)$/)]);   // the gemini target, at whatever effort the launch resolved
     expect(JSON.stringify(fake.requests("anthropic").at(-1).body.messages)).toContain("SUB_OK");
   }, 60000);
