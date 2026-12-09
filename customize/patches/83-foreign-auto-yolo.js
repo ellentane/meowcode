@@ -85,7 +85,11 @@ async function viewShape(tree) {
   if (!text.slice(auto.start, auto.end).includes(AUTO_REWRITE_NEEDLE)) throw new AnchorMissing(`${file}: ${auto.name} (holding ${JSON.stringify(AUTO_REWRITE_NEEDLE_2)}) no longer reads ${JSON.stringify(AUTO_REWRITE_NEEDLE)}`);
   const ast = await parseModule(tree, file);
   const decls = ast.program.body.filter((n) => n.type === "FunctionDeclaration");
-  // `return <a>(<o>, <b>(<o>, ... <auto>(<o>, <t>) ...));`, this patch's line aside
+  // `return <a>(<o>, <b>(<o>, ... <auto>(<o>, <t>) ...));`, this patch's line aside; the innermost
+  // context may be passed through a one-argument rewrite first (from 2.1.337:
+  // `<auto>(<o>, <t> === undefined ? <t> : <c>(<t>))`)
+  const isContext = (n, t) => id(n, t) || (n?.type === "ConditionalExpression" && n.test.type === "BinaryExpression" && n.test.operator === "==="
+    && id(n.test.left, t) && id(n.test.right, "undefined") && id(n.consequent, t) && callOf(n.alternate, 1) && id(n.alternate.arguments[0], t));
   const chains = decls.filter((fn) => {
     const [o, t] = fn.params.map(plainParam);
     if (fn.params.length !== 2 || !o || !t) return false;
@@ -95,7 +99,7 @@ async function viewShape(tree) {
     let reaches = false;
     while (callOf(n, 2) && id(n.arguments[0], o)) {
       if (id(n.callee, auto.name)) reaches = true;
-      if (id(n.arguments[1], t)) return reaches;
+      if (isContext(n.arguments[1], t)) return reaches;
       n = n.arguments[1];
     }
     return false;
