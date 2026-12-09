@@ -32,6 +32,13 @@ const KEYS = ["print-hold", "print-keep", "stop", "completion", "workflow-hold",
 const present = fs.existsSync(path.join(SRC, ENGINE));
 const suite = present ? describe : describe.skip;
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+// Readers whose locals upstream's 2.1.337 build leaves minified are found by shape, as the patch
+// finds them, and the tests take the names from the match.
+const N = "[\\w$]+";
+// runStopHooks: the last assistant entry, past a carrier, and the text the hooks get
+const STOP = new RegExp(`\\n  let (${N}) = (${N}) \\? getLastAssistantMessage\\(\\2\\) : undefined;\\n  if \\(isProviderCarrierEntry\\(\\1\\)\\) \\1 = lastBesideCarriers\\(\\2, \\1\\); // meowcode: ${ID} stop\\n  let (${N}) = \\1 \\? joinTextBlocks\\(\\1\\.message\\.content, \`\\n\`\\)\\.trim\\(\\) \\|\\| undefined : undefined;\\n`);
+// the spinner's gate: the entry, the user-or-assistant test, the gate, and the two component values it reads
+const SPINNER = new RegExp(`\\n    let (${N}) = messages\\.findLast\\((${N})\\);\\n    if \\(isProviderCarrierEntry\\(\\1\\)\\) \\1 = lastBesideCarriers\\(messages, \\1, \\2\\); // meowcode: ${ID} spinner\\n    (${N}) = focused\\.isMain && (${N}) && \\1\\?\\.type === "assistant" && \\1\\.message\\.content\\.at\\(-1\\)\\?\\.type === "text" && Date\\.parse\\(\\1\\.timestamp\\) >= (${N});\\n`);
 const mod = present && fs.existsSync(path.join(SRC, "meow-result-text.js")) ? await import(path.join(SRC, "meow-result-text.js")) : {};
 
 const USAGE = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -71,14 +78,15 @@ suite("a provider's signature carrier entry is not the reply", () => {
     for (const key of KEYS) expect({ key, n: all.split(`// meowcode: ${ID} ${key}\n`).length - 1 }).toEqual({ key, n: 1 });
     expect(read(PRINT)).toContain([
       "            let meowHeldResult = resultText; // meowcode: provider-result-text print-hold",
-      "            let lastContentBlock = last2(message.message.content);",
+      "            let lastContentBlock = message.message.content?.at?.(-1);",
     ].join("\n"));
     expect(read(PRINT)).toContain([
       "              resultText = USER_INTERRUPT_MARKERS.has(assistantText) ? \"\" : stripMemoryTags(assistantText);",
       "            }",
       "            if (isProviderCarrierEntry(message) && lastBesideCarriers(turnMessages, message) !== message) resultText = meowHeldResult; // meowcode: provider-result-text print-keep",
     ].join("\n"));
-    expect(read(ENGINE)).toContain("  let lastAssistantMessage = messages ? getLastAssistantMessage(messages) : undefined;\n  if (isProviderCarrierEntry(lastAssistantMessage)) lastAssistantMessage = lastBesideCarriers(messages, lastAssistantMessage); // meowcode: provider-result-text stop\n");
+    // (the reader's locals are minified in 2.1.337: found by the shape, the names backreferenced)
+    expect(read(ENGINE)).toMatch(STOP);
     expect(read(WORKFLOW)).toContain([
       "              let meowHeldEntry = lastAssistantMessage; // meowcode: provider-result-text workflow-hold",
       "              lastAssistantMessage = message;",
@@ -86,7 +94,7 @@ suite("a provider's signature carrier entry is not the reply", () => {
     ].join("\n"));
     expect(read(TRANSCRIPT)).toContain("        return;\n      }\n      if (isProviderCarrierEntry(message) && lastAssistantMessage?.message.id === message.message.id) return; // meowcode: provider-result-text agent-turn\n      if (lastAssistantMessage?.message.id !== message.message.id) {\n");
     // m1: the spinner's gate reads the last user or assistant entry past a carrier of its response
-    expect(read(SESSION)).toMatch(/\n    let (\w+) = messages\.findLast\((\w+)\);\n    if \(isProviderCarrierEntry\(\1\)\) \1 = lastBesideCarriers\(messages, \1, \2\); \/\/ meowcode: provider-result-text spinner\n    \w+ = focused\.isMain && \$t2 && \1\?\.type === "assistant" && \1\.message\.content\.at\(-1\)\?\.type === "text" && Date\.parse\(\1\.timestamp\) >= \$o;\n/);
+    expect(read(SESSION)).toMatch(SPINNER);
     for (const rel of FILES) expect(read(rel).match(/^import \{ isProviderCarrierEntry \} from "[^"]+meow-result-text\.js";$/gm)?.length).toBe(1);
   });
 
@@ -143,8 +151,9 @@ suite("a provider's signature carrier entry is not the reply", () => {
   test("Stop and SubagentStop: last_assistant_message", async () => {
     const linkedEngine = await engineLink();
     const { joinTextBlocks, getLastAssistantMessage } = Object.fromEntries(["joinTextBlocks", "getLastAssistantMessage"].map((n) => [n, linkedEngine.get(n)]));
-    const stop = asBuilt(ENGINE, "let lastAssistantMessage = messages ? getLastAssistantMessage(messages) : undefined;", ".trim() || undefined : undefined;", "lastAssistantMessageText");
-    const run = (messages) => stop({ messages, joinTextBlocks, getLastAssistantMessage });
+    const [, entryName, messagesName, textName] = STOP.exec(read(ENGINE));
+    const stop = asBuilt(ENGINE, `let ${entryName} = ${messagesName} ? getLastAssistantMessage(${messagesName}) : undefined;`, ".trim() || undefined : undefined;", textName);
+    const run = (messages) => stop({ [messagesName]: messages, joinTextBlocks, getLastAssistantMessage });
     expect(run(withCarrier())).toBe("the answer");
     expect(run(nativeOf(withCarrier()))).toBeUndefined();
     expect(run(carrierOnly())).toBeUndefined();                                             // not the earlier turn's reply
@@ -179,8 +188,9 @@ suite("a provider's signature carrier entry is not the reply", () => {
   });
 
   test("getTurnAnswer (turn.complete's answer)", async () => {
-    const answer = await linked("turn.complete: could not read the final message: ", { getMessagesBetween: (messages) => messages });
-    const run = (messages) => answer({ getSnapshot: () => messages }, {});
+    // from 2.1.337 it reads the turn's messages itself (its caller slices the transcript)
+    const answer = await linked("turn.complete: could not read the final message: ");
+    const run = (messages) => answer(messages);
     expect(run(withCarrier())).toBe("the answer");
     expect(run(nativeOf(withCarrier()))).toBe("");
     expect(run(carrierOnly())).toBe("");
@@ -235,11 +245,11 @@ suite("a provider's signature carrier entry is not the reply", () => {
   });
 
   test("m1: the spinner's after-reply-text gate", () => {
-    const text = read(SESSION);
-    const [, last, isUserOrAssistant, gate] = /\n    let (\w+) = messages\.findLast\((\w+)\);\n.*provider-result-text spinner\n    (\w+) = /.exec(text);
+    const [, last, isUserOrAssistant, gate, mainFlag, since] = SPINNER.exec(read(SESSION));
     const spinner = asBuilt(SESSION, `let ${last} = messages.findLast(${isUserOrAssistant});`, `${gate} = focused.isMain`, gate);
     const userOrAssistant = (e) => e.type === "user" || e.type === "assistant";
-    const run = (messages) => spinner({ messages, focused: { isMain: true }, $t2: true, $o: 0, [isUserOrAssistant]: userOrAssistant });
+    // the gate is in the stands too, so the built assignment lands there and not on a global
+    const run = (messages) => spinner({ messages, focused: { isMain: true }, [mainFlag]: true, [since]: 0, [isUserOrAssistant]: userOrAssistant, [gate]: undefined });
     expect(run(withCarrier())).toBe(true);
     expect(run(nativeOf(withCarrier()))).toBe(false);
     expect(run(carrierOnly())).toBe(false);

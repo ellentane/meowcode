@@ -45,7 +45,8 @@ const SITES = [
     key: "print", file: "services/telemetry/session-data/feedback-bundle.js", needle: "resultLen=${resultText.length}",
     // from the entry's push onto the turn's messages, through lines of the same block, to the
     // result text it sets
-    re: `^( +)(${W})\\.push\\((${W})\\);\\n(?:\\1[^\\n]*\\n)*?@print-hold@\\1let (${W}) = ${W}\\(\\3\\.message\\.content\\);\\n\\1let (${W}) = \\4\\?\\.type === "text" \\? \\4\\.text : "";\\n\\1if \\((${W})\\) \\{\\n\\1  ${W} = (${W})\\.has\\(\\5\\) \\? "" : (${W})\\(\\5\\);\\n\\1  (${W}) = "";\\n\\1\\} else \\{\\n\\1  \\9 = \\7\\.has\\(\\5\\) \\? "" : \\8\\(\\5\\);\\n\\1\\}\\n@print-keep@`,
+    // (the last block read with a helper, or from 2.1.337 `<entry>.message.content?.at?.(-1)`)
+    re: `^( +)(${W})\\.push\\((${W})\\);\\n(?:\\1[^\\n]*\\n)*?@print-hold@\\1let (${W}) = (?:${W}\\(\\3\\.message\\.content\\)|\\3\\.message\\.content\\?\\.at\\?\\.\\(-1\\));\\n\\1let (${W}) = \\4\\?\\.type === "text" \\? \\4\\.text : "";\\n\\1if \\((${W})\\) \\{\\n\\1  ${W} = (${W})\\.has\\(\\5\\) \\? "" : (${W})\\(\\5\\);\\n\\1  (${W}) = "";\\n\\1\\} else \\{\\n\\1  \\9 = \\7\\.has\\(\\5\\) \\? "" : \\8\\(\\5\\);\\n\\1\\}\\n@print-keep@`,
     lines: (m) => ({ "print-hold": `let meowHeldResult = ${m[9]};`, "print-keep": `if (${IS}(${m[3]}) && ${LAST}(${m[2]}, ${m[3]}) !== ${m[3]}) ${m[9]} = meowHeldResult;` }),
     imports: [IS, LAST], unbound: { meowHeldResult: 2 },
   },
