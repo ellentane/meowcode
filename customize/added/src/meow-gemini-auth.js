@@ -82,9 +82,11 @@ let exitHooked = false;
 function signalGroup(pgid, signal) {
   try { process.kill(-pgid, signal); } catch {}   // ESRCH: the group is gone already
 }
-// The hook runs on process.exit and on a natural end. Meowcode's SIGINT and SIGTERM handlers
-// (upstream's shutdown manager) end in process.exit, so a death by either signal runs it too; a
-// SIGKILL, or a signal with no handler (SIGHUP outside the background daemon), does not.
+// The hook runs on process.exit and on a natural end. Meowcode's SIGINT, SIGTERM and SIGHUP
+// handlers (upstream's shutdown manager; SIGHUP is shutdown(129)) end in process.exit, so a death
+// by any of them runs it too. Inside the background daemon a SIGHUP is ignored unless the session
+// owns the terminal, so the process lives on. Only a SIGKILL, or a signal upstream does not handle
+// (SIGQUIT, for one), skips the hook.
 function hookExit() {
   if (exitHooked) return;
   exitHooked = true;
