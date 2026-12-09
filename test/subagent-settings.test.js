@@ -35,7 +35,13 @@ suite("subagent settings", () => {
   test("subagentProviders keeps known providers in order and drops junk", () => {
     expect(normalizeSubagentSettings({ subagentProviders: ["google", "openai", "openai"] }).subagentProviders).toEqual(["openai", "google"]);
     expect(normalizeSubagentSettings({ subagentProviders: [] }).subagentProviders).toEqual([]);
-    for (const v of [undefined, "openai", ["anthropic"], ["openai", 3], null, {}]) expect(normalizeSubagentSettings({ subagentProviders: v }).subagentProviders).toBeNull();
+    for (const v of [undefined, "openai", null, {}]) expect(normalizeSubagentSettings({ subagentProviders: v }).subagentProviders).toBeNull();
+    // ruling 135 (m3): any array is a saved list (ruling 133), so one with an unknown item, hand-edited,
+    // is saved as none rather than read as unset; /config shows it as none
+    for (const v of [["anthropic"], ["gemini"], ["openai", 3], ["google", "gpt"]]) {
+      expect(normalizeSubagentSettings({ subagentProviders: v }).subagentProviders, JSON.stringify(v)).toEqual([]);
+      expect(subagentProvidersChoice(v), JSON.stringify(v)).toBe("none");
+    }
   });
   test("the /config choices map both ways", () => {
     expect(SUBAGENT_PROVIDER_CHOICES).toEqual(["default", "none", "openai", "google", "openai + google"]);

@@ -16,7 +16,8 @@
 //                        a claude- id the registry does not own, default haiku (patch
 //                        77-provider-helpers.js, meow-acting-model.js)
 //   subagentProviders    the providers subagents may use: a list of openai | google (in that order),
-//                        [] = none, null = the default (openai when signed in at start)
+//                        [] = none (so is a list with an unknown item), null = the default
+//                        (openai when signed in at start)
 //   foreignAutoMode      "yolo" | "classifier", default yolo: how auto mode runs a foreign model
 //                        while yolo is on (meow-auto-yolo.js, patch 83-foreign-auto-yolo.js)
 //   gptDefault           the model the `gpt` alias names: a model id (lower-cased), null = the first
@@ -54,9 +55,13 @@ const modelId = (value) => {
 const helperModel = (value, fallback) =>
   MAX_MODELS.includes(value) || (typeof value === "string" && CLAUDE_ID.test(value) && foreignProviderOf(value) === null) ? value : fallback;
 
-// a list whose items are all known providers keeps them once each, in the known order; else null
-const providerList = (value) =>
-  Array.isArray(value) && value.every((p) => SUBAGENT_PROVIDERS.includes(p)) ? SUBAGENT_PROVIDERS.filter((p) => value.includes(p)) : null;
+// a list whose items are all known providers keeps them once each, in the known order; any other
+// list is saved as none (ruling 135, m3: every array is a saved list, so a hand-edited one with an
+// unknown item never reads as unset, which frees inheriting runs); anything else is unset (null)
+const providerList = (value) => {
+  if (!Array.isArray(value)) return null;
+  return value.every((p) => SUBAGENT_PROVIDERS.includes(p)) ? SUBAGENT_PROVIDERS.filter((p) => value.includes(p)) : [];
+};
 
 // the /config choice for a saved list and back
 export function subagentProvidersValue(choice) {

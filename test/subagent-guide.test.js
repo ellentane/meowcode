@@ -1148,6 +1148,9 @@ suite("the offered gemini alias", () => {
       expect(runRefusal("gemini-4-neon", { asked: ["inherit", undefined] }), JSON.stringify(saved)).toBe(NO_GOOGLE);
       expect(() => clampSubagentChoice({ model: "gemini-4-neon" }, {}, { inherited: true }), JSON.stringify(saved)).toThrow(new SubagentRefusal(NO_GOOGLE));
     }
+    // a hand-edited list with an unknown item is still a saved list (ruling 135, m3)
+    settingsStand({ subagentProviders: ["gemini"] });
+    expect(runRefusal("gemini-4-neon", { main: "gemini-4-neon" })).toBe(NO_GOOGLE);
     // settings that can't be read are not an unset list
     settingsStand(() => { throw new Error("config not readable yet"); });
     expect(runRefusal("gemini-4-neon", { main: "gemini-4-neon" })).toBe(NO_GOOGLE);
