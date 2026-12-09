@@ -162,6 +162,27 @@ describe.skipIf(!BIN)("a Gemini main's inheriting runs through the binary (rulin
     expect(responseFor("call_skill")).toContain("SKILL_OK");
   }, 60000);
 
+  // Ruling 135 (I2): the unset list frees only runs on the session's own main model's provider. An
+  // agent that ran model-less on a Gemini main is refused when it is resumed in a session whose main
+  // model is now Claude's, before any Google request.
+  test("a model-less agent of a Gemini main is refused on resume once the main model is Claude", async () => {
+    const agentCall = { id: "call_agent", name: "Agent", args: { subagent_type: "general-purpose", description: "ask", prompt: brief("FIRST"), run_in_background: false } };
+    const r1 = await geminiParent(agentCall, "FIRST_OK");
+    expect(r1.result?.result, r1.stderr).toBe("parent done");
+    expect(generates().length).toBe(3);
+    const agentId = /agentId: (\w+)/.exec(responseFor("call_agent") ?? "")?.[1];
+    expect(agentId, responseFor("call_agent")).toBeTruthy();
+    fake.reset();
+    fake.script("anthropic", claudeReply({ tool: { id: "toolu_01R", name: "SendMessage", input: { to: agentId, summary: "one more answer", message: "Answer AGAIN_OK now." } } }), { model: "opus" });
+    fake.script("anthropic", claudeReply({ text: "waiting" }), { model: "opus" });
+    fake.script("anthropic", claudeReply({ text: "parent done" }), { model: "opus" });
+    const r2 = await runMeowcode({ args: ["-p", "again", "--resume", r1.result.session_id, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
+    expect(r2.result?.is_error, r2.stderr).toBe(false);
+    expect(generates()).toEqual([]);                                          // 0 Google requests
+    const sent = toolResultIn(fake.requests("anthropic"), "toolu_01R");
+    expect(JSON.parse(sent.text)).toEqual({ success: false, message: `Agent "${agentId}" could not be resumed: ${REFUSED}` });
+  }, 90000);
+
   test("a saved empty list still refuses both, before any Google request of theirs", async () => {
     setGlobalConfig(home, { subagentProviders: [] });
     writeSkill();

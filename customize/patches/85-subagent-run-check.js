@@ -18,7 +18,9 @@
 //          model's facts are fetched after this). Otherwise the recorded warnings go to the handler
 //          the run was handed, so a refused run never shows one.
 //          It is also told whether the run is a workflow run, by the resolution's own
-//          `inWorkflowRun` expression (ruling 135: the workflow env model is a choice there only).
+//          `inWorkflowRun` expression (ruling 135: the workflow env model is a choice there only),
+//          and the session's main loop model (the run context's rootToolSurface.mainLoopModel), so
+//          an unset Subagent providers frees an inheriting run only on that model's provider.
 //          A resume (run "resume", the resume's preparation) is not refused here: that preparation
 //          refuses with its own release of the resume lock, and patch 84's guard runs the same
 //          check right after this resolution there, with these warnings (they reach its hold).
@@ -110,8 +112,11 @@ async function runShape(tree) {
     const p = node.params[0].properties.find((q) => q.type === "ObjectProperty" && !q.computed && id(q.key, key));
     return id(p?.value) ? p.value.name : null;
   };
-  const run = local("run"), warn = local("onModelRestricted"), requested = local("model"), definition = local("agentDefinition");
-  if (!run || !warn || !requested || !definition) throw new AnchorMissing(`${where} no longer takes \`{ agentDefinition: <definition>, model: <requested>, ..., run: <run>, ..., onModelRestricted }\``);
+  const run = local("run"), warn = local("onModelRestricted"), requested = local("model"), definition = local("agentDefinition"), context = local("toolUseContext");
+  if (!run || !warn || !requested || !definition || !context) throw new AnchorMissing(`${where} no longer takes \`{ agentDefinition: <definition>, model: <requested>, toolUseContext: <context>, run: <run>, ..., onModelRestricted }\``);
+  // the session's main loop model, which the check frees an inheriting run's provider for (ruling
+  // 135): the root tool surface's, as upstream's own run model context reads it for a teammate
+  if (!/^ +rootToolSurface: (\w+),\n(?:[^\n]*\n)*? +model: \1\.mainLoopModel,$/m.test(text)) throw new AnchorMissing(`${file}: upstream's run model context no longer reads \`rootToolSurface: <surface>\` and \`model: <surface>.mainLoopModel\``);
   const body = node.body.body.filter((n) => !isOurs(text, n));
   const at = body.findIndex((n) => n.type === "VariableDeclaration" && n.declarations.length === 1 && n.declarations[0].init?.type === "CallExpression" && id(n.declarations[0].init.callee, "resolveSubagentModelLogged"));
   const resolution = body[at];
@@ -147,7 +152,7 @@ async function runShape(tree) {
   if (!RESUME_RUN_RE.test(tree.read(resumeFile))) throw new AnchorMissing(`${resumeFile}: the resume's preparation no longer starts its run with \`run: <opts>.isResume ? "resume" : "rebuild",\``);
   const { start, end, ind } = ownLines(text, resolution, where, "the resolution");
   const hold = `${ind}let meowSwitches = []; let meowWarn = ${warn}; ${warn} = (...meowArgs) => { meowSwitches.push(meowArgs); }; ${mark("hold")}`;
-  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${requested}, ${defText}], inWorkflowRun: (${workflowText}) }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
+  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${requested}, ${defText}], inWorkflowRun: (${workflowText}), main: ${context}?.rootToolSurface?.mainLoopModel }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
   return {
     file, text, where, name: fn.name,
     edits: [

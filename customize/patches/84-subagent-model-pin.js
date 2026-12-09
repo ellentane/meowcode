@@ -44,6 +44,10 @@
 //             review I1): a held warning whose switch crosses providers, and a registry model that
 //             subagents may not use, that the model settings don't allow (isModelAllowed) or that is
 //             not signed in now, refuse it the same way, logged as subagent_resume_model_refused.
+//             The check is told the session's main loop model (the resolution's context's
+//             rootToolSurface.mainLoopModel, ruling 135): an unset Subagent providers frees the
+//             resume only on that model's provider, so a Gemini agent resumed after /model to
+//             Claude is refused. The teammate-guard tells it the leader's main loop model alike.
 //             Otherwise the held warnings are given. An observer is checked too, for the provider
 //             only (never pinned, and within one provider it resumes as upstream has it), and
 //             refused the way upstream refuses an observer delivery there (ResumeAgentStateError);
@@ -196,6 +200,10 @@ function resumeShape(tree) {
   if (!run || run.index > tail.indexOf("\n}\n")) throw new AnchorMissing(`${where}: the model's resolution (\`let <facts> = await startAgentRun({ ... });\`) after the model`);
   const [, rind, facts, args] = run;
   if (!new RegExp(`^ +model: ${escapeRe(model)},$`, "m").test(args)) throw new AnchorMissing(`${where}: startAgentRun is not handed \`model: ${model}\``);
+  // the context the resolution is handed (`toolUseContext: <ctx>,` or `<flag> ? <ctx> : <ctx with layers>`):
+  // its root tool surface names the session's main loop model, which the check needs (ruling 135)
+  const ctx = /^ +toolUseContext: (?:[\w$.]+ \? )?([\w$]+)\b/m.exec(args)?.[1];
+  if (!ctx) throw new AnchorMissing(`${where}: startAgentRun is not handed \`toolUseContext: <ctx>\` or \`toolUseContext: <flag> ? <ctx> : ...\``);
   const lastLine = args.slice(args.lastIndexOf("\n", args.length - 2) + 1);
   const restricted = RESTRICTED_RE.exec(lastLine);
   if (!restricted) throw new AnchorMissing(`${where}: startAgentRun's last argument is not \`onModelRestricted: <handler>\``);
@@ -205,7 +213,7 @@ function resumeShape(tree) {
   const holdAt = resumeAt + run.index + run[0].length - `${rind}});\n`.length - lastLine.length;
   const hold = { at: holdAt, replace: lastLine.length, line: `${hind}onModelRestricted: ${HOLD}${handler})`, done: held };
   const guardAt = resumeAt + run.index + run[0].length;
-  const guard = insert(text, guardAt, `${rind}let meowCross = resumeChange(${meta}, ${facts}.model, ${isFork}, ${meta}?.isObserver === true); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", meowCross.kind === "model" ? "subagent_resume_model_changed" : "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross.message); } let meowWhy = runRefusal(${facts}.model, { switches: meowHeld.map((meowCall) => meowCall.args), allowed: isModelAllowed(${facts}.model) }); if (meowWhy !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_refused"); ${release}(); throw new ResumeAgentStateError(meowWhy); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
+  const guard = insert(text, guardAt, `${rind}let meowCross = resumeChange(${meta}, ${facts}.model, ${isFork}, ${meta}?.isObserver === true); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", meowCross.kind === "model" ? "subagent_resume_model_changed" : "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross.message); } let meowWhy = runRefusal(${facts}.model, { switches: meowHeld.map((meowCall) => meowCall.args), allowed: isModelAllowed(${facts}.model), main: ${ctx}.rootToolSurface?.mainLoopModel }); if (meowWhy !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_refused"); ${release}(); throw new ResumeAgentStateError(meowWhy); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
   return {
     key: "resume", file, edits: [resume, hold, guard],
     imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "resumeChange"), imp(file, "runRefusal")], names: ["ResumeAgentStateError", "logDebug", "isModelAllowed"],
@@ -242,7 +250,7 @@ async function teammateShape(tree) {
   const mode = spawn && /^ +permissionMode: ([^\n]*),$/m.exec(spawn[2]);
   if (!mode || !mode[1].includes(`${meta}.permissionMode`)) throw new AnchorMissing(`${where}: spawnInProcessTeammate is not spawned with \`permissionMode: <${meta}.permissionMode, as upstream reads it>\``);
   const root = `${tuc}.rootToolSurface`;
-  const guardLine = `${requested[1]}let meowTeamSwitches = []; let meowTeamModel = resolveSubagentModel(${definition}?.model, ${root}.mainLoopModel, ${meta}.model, (...meowArgs) => { meowTeamSwitches.push(meowArgs); }, { inheritedModel: () => getPlanModeModel({ permissionMode: (${mode[1]}) ?? getEffectiveToolPermissionContext(${tuc}).mode, setting: ${root}.getPlanModeSetting?.(), mainLoopModel: ${root}.mainLoopModel }) }); let meowCross = resumeChange(${meta}, meowTeamModel); if (meowCross !== null) { logFeatureFailure("swarm_in_process_resume", meowCross.kind === "model" ? "model_changed" : "provider_changed"); throw new TelemetrySafeError(meowCross.message, meowCross.kind === "model" ? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"); } let meowWhy = runRefusal(meowTeamModel, { switches: meowTeamSwitches, allowed: isModelAllowed(meowTeamModel) }); if (meowWhy !== null) { logFeatureFailure("swarm_in_process_resume", "model_refused"); throw new TelemetrySafeError(meowWhy, "teammate resume refused: its model can't run"); } ${mark("teammate-guard")}`;
+  const guardLine = `${requested[1]}let meowTeamSwitches = []; let meowTeamModel = resolveSubagentModel(${definition}?.model, ${root}.mainLoopModel, ${meta}.model, (...meowArgs) => { meowTeamSwitches.push(meowArgs); }, { inheritedModel: () => getPlanModeModel({ permissionMode: (${mode[1]}) ?? getEffectiveToolPermissionContext(${tuc}).mode, setting: ${root}.getPlanModeSetting?.(), mainLoopModel: ${root}.mainLoopModel }) }); let meowCross = resumeChange(${meta}, meowTeamModel); if (meowCross !== null) { logFeatureFailure("swarm_in_process_resume", meowCross.kind === "model" ? "model_changed" : "provider_changed"); throw new TelemetrySafeError(meowCross.message, meowCross.kind === "model" ? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"); } let meowWhy = runRefusal(meowTeamModel, { switches: meowTeamSwitches, allowed: isModelAllowed(meowTeamModel), main: ${root}.mainLoopModel }); if (meowWhy !== null) { logFeatureFailure("swarm_in_process_resume", "model_refused"); throw new TelemetrySafeError(meowWhy, "teammate resume refused: its model can't run"); } ${mark("teammate-guard")}`;
   const bodyAt = fn.start + params[0].length;
   const planFile = planModeFile(tree);
   // the plan-mode module also defines and exports upstream's allowlist check

@@ -15,6 +15,7 @@ import path from "node:path";
 import patch from "../customize/patches/85-subagent-run-check.js";
 import { removeTrees, roundTrip } from "./support/patch-tree.js";
 import { cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
+import { seedGoogle } from "./support/gemini-env.js";
 import { SRC } from "./support/upstream.js";
 
 const ID = "subagent-run-check";
@@ -76,10 +77,10 @@ function startAgentRunAsBuilt() {
       SubagentRefusal: guide.SubagentRefusal,
     };
     const fn = new Function(...Object.keys(stands), `return (${fnText});`)(...Object.values(stands));
-    return async ({ run = "spawn", model, onModelRestricted = (...a) => calls.push(["warning", ...a]), definitionModel } = {}) => {
+    return async ({ run = "spawn", model, onModelRestricted = (...a) => calls.push(["warning", ...a]), definitionModel, main } = {}) => {
       calls = [];
       try {
-        const facts = await fn({ agentDefinition: { agentType: "probe", model: definitionModel }, model, toolUseContext: { loopModel: "parent-model", abortController: new AbortController() }, run, detached: true, onModelRestricted });
+        const facts = await fn({ agentDefinition: { agentType: "probe", model: definitionModel }, model, toolUseContext: { loopModel: "parent-model", abortController: new AbortController(), rootToolSurface: { mainLoopModel: main } }, run, detached: true, onModelRestricted });
         return { facts, calls };
       } catch (e) {
         return { refused: e instanceof guide.SubagentRefusal ? e.message : e, calls };
@@ -98,9 +99,10 @@ suite("every agent run is checked where it starts", () => {
     const hold = lineOf("hold"), check = lineOf("check");
     const [, warn] = /^ {2}let meowSwitches = \[\]; let meowWarn = (\w+); \1 = \(\.\.\.meowArgs\) => \{ meowSwitches\.push\(meowArgs\); \}; /.exec(hold) ?? [];
     expect(warn).toBe("onModelRestricted");
-    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\w+), (\w+\(\w+, [\w.]+\))\], inWorkflowRun: \(([^\n]+?)\) \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
+    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\w+), (\w+\(\w+, [\w.]+\))\], inWorkflowRun: \(([^\n]+?)\), main: (\w+)\?\.rootToolSurface\?\.mainLoopModel \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
     expect(m).not.toBeNull();
-    const [, run, gen, requested, definition, inWorkflowRun] = m;
+    const [, run, gen, requested, definition, inWorkflowRun, context] = m;
+    expect(context).toBe("toolUseContext");                                   // ruling 135 (I2): the session's main loop model, from the run's own context
     expect([requested, definition]).toEqual(["requestedModel", "getExploreAgentModel(agentDefinition, modelContext.model)"]);
     const between = text.slice(text.indexOf(hold) + hold.length + 1, text.indexOf(check));
     // ruling 135 (I1): the check is told whether the run is a workflow run as the resolution was,
@@ -158,6 +160,19 @@ suite("every agent run is checked where it starts", () => {
     for (const model of [undefined, "inherit", "gpt"]) expect(await start({ model }), String(model)).toEqual({ refused: PROVIDER_OFF, calls: [] });
     // a teammate's turn too, which is handed no warning
     expect(await start({ run: "teammate_turn", model: "gpt", onModelRestricted: undefined })).toEqual({ refused: PROVIDER_OFF, calls: [] });
+  });
+  // Ruling 135 (I2): with Subagent providers unset, an inheriting run on Google goes on only while the
+  // session's main loop model (its root tool surface's) is Google's too
+  test("I2: an inheriting Gemini run is free of the unset list only on a Gemini main", async () => {
+    seedGoogle(configDir); _resetRegistry();
+    const NO_GOOGLE = "Google models are not allowed for subagents; Subagent providers in /config allows them.";
+    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gemini-4-neon" }) });
+    for (const run of ["spawn", "teammate_turn"]) {
+      expect(await start({ run, definitionModel: "inherit", main: "gemini-4-neon" }), run).toEqual({ facts: { model: "gemini-4-neon" }, calls: [["facts", "gemini-4-neon"]] });
+      expect(await start({ run, definitionModel: "inherit", main: "claude-opus-5-5" }), run).toEqual({ refused: NO_GOOGLE, calls: [] });
+    }
+    // a run that names gemini is a choice, refused on any main
+    expect(await start({ model: "gemini", main: "gemini-4-neon" })).toEqual({ refused: NO_GOOGLE, calls: [] });
   });
   test("a registry model the model settings don't allow is refused; one of ours is upstream's", async () => {
     const make = startAgentRunAsBuilt();

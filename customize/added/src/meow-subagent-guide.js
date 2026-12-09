@@ -112,9 +112,10 @@ function envChose(model, asked, inWorkflowRun) {
 // Whether Subagent providers holds back a run on `provider` (ruling 133). A saved list, [] ("none")
 // included, holds back every run off it, an inheriting one too (ruling 111). Left unset, the default
 // list holds back what is chosen (a named model, an env model) but not a run `free` to go on: one
-// that inherits its parent's model (runRefusal and the clamp say which), so the main model's own
-// forks, /btw, /fork, /subtask, observers, model-less forked skills and inheriting launches run on
-// the session's own provider. Settings that can't be read are not an unset list.
+// that inherits the session's own main model (runRefusal says which; a launch clamp, which has no
+// main model, frees any inheriting launch, and that launch then starts through runRefusal), so the
+// main model's own forks, /btw, /fork, /subtask, observers, model-less forked skills and inheriting
+// launches run on the session's own provider. Settings that can't be read are not an unset list.
 function providerHeldBack(provider, free) {
   const settings = readSettingsNow();
   if (effectiveSubagentProviders(settings).includes(provider)) return false;
@@ -162,9 +163,11 @@ function refusalOf(entry, { requested, inherited, allowed, free = inherited }) {
 // and ruling 12 lets that run on a model with no facts. So does a caller that gives no `asked`: a
 // resume (patch 84: the agent already ran on it) and a teammate's turn (patch 85: its spawn already
 // resolved and clamped the model, the leader's when it inherits). An inheriting run is free of an
-// unset Subagent providers (ruling 133) unless an env model chose it (envChose; `inWorkflowRun`, the
-// resolution's flag, says whether the workflow variable applies). The texts are the launch clamp's.
-export function runRefusal(model, { switches = [], allowed, asked, inWorkflowRun = false } = {}) {
+// unset Subagent providers (ruling 133) only when it runs on the provider of `main`, the session's
+// own main loop model (ruling 135: a Gemini agent resumed after /model to Claude is not), and no env
+// model chose it (envChose; `inWorkflowRun`, the resolution's flag, says whether the workflow
+// variable applies). The texts are the launch clamp's.
+export function runRefusal(model, { switches = [], allowed, asked, inWorkflowRun = false, main } = {}) {
   for (const pair of Array.isArray(switches) ? switches : []) {
     const [from, given] = Array.isArray(pair) ? pair : [];
     if (typeof from !== "string" || typeof given !== "string" || runProvider(from) === runProvider(given)) continue;
@@ -173,7 +176,8 @@ export function runRefusal(model, { switches = [], allowed, asked, inWorkflowRun
   const entry = registryEntryOf(model);
   const inherited = !Array.isArray(asked) || asksNoModel(asked.find(isGiven));
   if (entry === null) return null;
-  return refusalOf(entry, { inherited, allowed, free: inherited && !envChose(model, asked, inWorkflowRun) });
+  const onMain = typeof main === "string" && main.trim() !== "" && runProvider(main) === entry.provider;
+  return refusalOf(entry, { inherited, allowed, free: inherited && onMain && !envChose(model, asked, inWorkflowRun) });
 }
 
 // An observer whose run the check above refused (patch 85's observer line, re-review n1, ruling

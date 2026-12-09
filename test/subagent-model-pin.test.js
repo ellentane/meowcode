@@ -12,6 +12,7 @@ import path from "node:path";
 import patch from "../customize/patches/84-subagent-model-pin.js";
 import { removeTrees, roundTrip } from "./support/patch-tree.js";
 import { cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
+import { seedGoogle } from "./support/gemini-env.js";
 import { SRC } from "./support/upstream.js";
 
 const ID = "subagent-model-pin";
@@ -24,6 +25,7 @@ const READS = ["meowcode-engine.js", "services/api/cloud/cloud-provider-cache.js
 const NOT_LISTED = (id) => `${id} is not on your ChatGPT plan's model list; /openai models shows the models you can use.`;
 const CROSS = (ran, now) => `it ran on ${ran} and would now run on ${now}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
 const PROVIDER_OFF = "OpenAI models are not allowed for subagents; Subagent providers in /config allows them.";
+const NO_GOOGLE = "Google models are not allowed for subagents; Subagent providers in /config allows them.";
 const NOT_ALLOWED = (name) => `${name} is not allowed by this session's model settings (availableModels or a managed policy); name another model.`;
 const NO_SWITCH = (asked, name) => `${asked} is not one of the allowed models, and a subagent does not switch to ${name} in its place; name an allowed model.`;
 const HOLD = "heldCalls(meowHeld, ";
@@ -115,21 +117,25 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     expect(args).toMatch(new RegExp(`^ +model: ${esc(model)},$`, "m"));
     expect(args.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^ +onModelRestricted: ${esc(HOLD)}.*\\)$`));
     expect(between.split("startAgentRun(").length).toBe(2);                      // no other resolution in between
-    const g = /^ *let meowCross = resumeChange\((\w+), (\w+)\.model, (\w+), \1\?\.isObserver === true\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", meowCross\.kind === "model" \? "subagent_resume_model_changed" : "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\.message\); \} let meowWhy = runRefusal\(\2\.model, \{ switches: meowHeld\.map\(\(meowCall\) => meowCall\.args\), allowed: isModelAllowed\(\2\.model\) \}\); if \(meowWhy !== null\) \{ \4\(\5\.logsRefusals, "subagent_launch", "subagent_resume_model_refused"\); \6\(\); throw new ResumeAgentStateError\(meowWhy\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
+    const g = /^ *let meowCross = resumeChange\((\w+), (\w+)\.model, (\w+), \1\?\.isObserver === true\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", meowCross\.kind === "model" \? "subagent_resume_model_changed" : "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\.message\); \} let meowWhy = runRefusal\(\2\.model, \{ switches: meowHeld\.map\(\(meowCall\) => meowCall\.args\), allowed: isModelAllowed\(\2\.model\), main: (\w+)\.rootToolSurface\?\.mainLoopModel \}\); if \(meowWhy !== null\) \{ \4\(\5\.logsRefusals, "subagent_launch", "subagent_resume_model_refused"\); \6\(\); throw new ResumeAgentStateError\(meowWhy\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
     expect(g && [g[1], g[2], g[3], g[4], g[5], g[6]]).toEqual([meta, facts, isFork, log, opts, release]);
+    // ruling 135 (I2): the check is told the session's main loop model, from the context the
+    // resolution was handed (`toolUseContext: <ctx>` or `<flag> ? <ctx> : <ctx with layers>`)
+    const ctx = g[7];
+    expect(args).toMatch(new RegExp(`^ +toolUseContext: (?:[\\w$.]+ \\? )?${esc(ctx)}\\b`, "m"));
     class ResumeAgentStateError extends Error {}
     // `resolve(model)` stands for upstream's resolution: the model it gives, and a restricted-model
     // warning it may give (`switch`, the asked and the given model it reports); `allowed(model)` for
     // upstream's allowlist answer
-    return (sidecarMeta, { fork = false, start, resolve = (x) => ({ model: x }), allowed = () => true } = {}) => {
+    return (sidecarMeta, { fork = false, start, resolve = (x) => ({ model: x }), allowed = () => true, main } = {}) => {
       const calls = [];
       const body = `let ${model} = start; ${code(line)}
 let ${facts} = (() => { let r = resolve(${model}); let warn = ${HOLD}() => calls.push(["warning", r.warning])); if (r.warning) warn(...(r.switch ?? [])); return { model: r.model }; })();
 ${code(guardLine)}
 return ${model};`;
-      const fn = new Function(isFork, meta, log, opts, release, "resumedModel", "legacyRecord", "resumeChange", "heldCalls", "runRefusal", "isModelAllowed", "logDebug", "ResumeAgentStateError", "start", "resolve", "calls", body);
+      const fn = new Function(isFork, meta, log, opts, release, ctx, "resumedModel", "legacyRecord", "resumeChange", "heldCalls", "runRefusal", "isModelAllowed", "logDebug", "ResumeAgentStateError", "start", "resolve", "calls", body);
       try {
-        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), guide.resumedModel, guide.legacyRecord, guide.resumeChange, guide.heldCalls, guide.runRefusal, allowed, (t) => calls.push(["debug", t]), ResumeAgentStateError, start, resolve, calls), calls };
+        return { model: fn(fork, sidecarMeta, (...a) => calls.push(["log", ...a]), { logsRefusals: true }, () => calls.push(["release"]), { rootToolSurface: { mainLoopModel: main } }, guide.resumedModel, guide.legacyRecord, guide.resumeChange, guide.heldCalls, guide.runRefusal, allowed, (t) => calls.push(["debug", t]), ResumeAgentStateError, start, resolve, calls), calls };
       } catch (e) {
         return { refused: e instanceof ResumeAgentStateError ? e.message : e, calls };
       }
@@ -250,6 +256,23 @@ return ${model};`;
     expect(out.refused).toContain("GPT models need `/openai login`");
     expect(out.calls).toEqual([["log", true, "subagent_launch", "subagent_resume_model_refused"], ["release"]]);
   });
+  // Ruling 135 (I2): under an unset Subagent providers, an agent that ran model-less on a Gemini main
+  // resumes only while the session's main model is still Gemini's; after /model to Claude its resume
+  // is refused before any request, as an in-process teammate's is.
+  test("I2: a resumed Gemini agent is free of the unset list only while the main model is Gemini's", () => {
+    seedGoogle(configDir); _resetRegistry(); subagentSettings({});
+    const run = resumeRun();
+    const agent = sidecar("gemini-4-neon", { model: undefined });
+    expect(run(agent, { start: undefined, main: "gemini-4-neon" })).toEqual({ model: "gemini-4-neon", calls: [] });
+    for (const main of ["claude-opus-5-5", undefined]) {
+      expect(run(agent, { start: undefined, main }), String(main)).toEqual({ refused: NO_GOOGLE, calls: [["log", true, "subagent_launch", "subagent_resume_model_refused"], ["release"]] });
+    }
+    // a teammate that inherited a Gemini leader
+    const team = teammateRun();
+    const mate = sidecar("gemini-4-neon", { taskKind: "in_process_teammate", name: "helper", model: undefined });
+    expect(team(mate, { leader: "gemini-4-neon" })).toEqual({ meta: { ...mate, model: "gemini-4-neon" }, calls: [] });
+    expect(team(mate, { leader: "claude-opus-5-5" })).toEqual({ refused: [NO_GOOGLE, "teammate resume refused: its model can't run"], calls: [["swarm_in_process_resume", "model_refused"]] });
+  });
   test("a resume with no record whose resolution switched a model of ours to GPT is refused, its warning never given (C1)", () => {
     const run = resumeRun();
     const switched = () => ({ model: "gpt-6.2-sol", warning: "opus -> gpt-6.2-sol", switch: ["opus", "gpt-6.2-sol"] });
@@ -278,7 +301,7 @@ return ${model};`;
     expect(head).toMatch(new RegExp(`\\nasync function resumeInProcessTeammate\\(\\{\\n(?: +\\w+,\\n)*? +${esc(meta)},\\n(?: +\\w+,?\\n)*\\}\\) \\{\\n$`));
     // the guard: right before the model the resume hands on, resolved as the teammate's runner will
     expect(after(text, guardLine).split("\n")[0]).toBe(`  let requestedModel = typeof ${meta}.model === "string" ? ${meta}.model : undefined;`);
-    const g = /^ *let meowTeamSwitches = \[\]; let meowTeamModel = resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, (\w+)\.model, \(\.\.\.meowArgs\) => \{ meowTeamSwitches\.push\(meowArgs\); \}, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \((.+?)\) \?\? getEffectiveToolPermissionContext\(\2\)\.mode, setting: \2\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \2\.rootToolSurface\.mainLoopModel \}\) \}\); let meowCross = resumeChange\(\3, meowTeamModel\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", meowCross\.kind === "model" \? "model_changed" : "provider_changed"\); throw new TelemetrySafeError\(meowCross\.message, meowCross\.kind === "model" \? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"\); \} let meowWhy = runRefusal\(meowTeamModel, \{ switches: meowTeamSwitches, allowed: isModelAllowed\(meowTeamModel\) \}\); if \(meowWhy !== null\) \{ logFeatureFailure\("swarm_in_process_resume", "model_refused"\); throw new TelemetrySafeError\(meowWhy, "teammate resume refused: its model can't run"\); \} /.exec(guardLine);
+    const g = /^ *let meowTeamSwitches = \[\]; let meowTeamModel = resolveSubagentModel\((\w+)\?\.model, (\w+)\.rootToolSurface\.mainLoopModel, (\w+)\.model, \(\.\.\.meowArgs\) => \{ meowTeamSwitches\.push\(meowArgs\); \}, \{ inheritedModel: \(\) => getPlanModeModel\(\{ permissionMode: \((.+?)\) \?\? getEffectiveToolPermissionContext\(\2\)\.mode, setting: \2\.rootToolSurface\.getPlanModeSetting\?\.\(\), mainLoopModel: \2\.rootToolSurface\.mainLoopModel \}\) \}\); let meowCross = resumeChange\(\3, meowTeamModel\); if \(meowCross !== null\) \{ logFeatureFailure\("swarm_in_process_resume", meowCross\.kind === "model" \? "model_changed" : "provider_changed"\); throw new TelemetrySafeError\(meowCross\.message, meowCross\.kind === "model" \? "teammate resume refused: its model changed" : "teammate resume refused: its provider changed"\); \} let meowWhy = runRefusal\(meowTeamModel, \{ switches: meowTeamSwitches, allowed: isModelAllowed\(meowTeamModel\), main: \2\.rootToolSurface\.mainLoopModel \}\); if \(meowWhy !== null\) \{ logFeatureFailure\("swarm_in_process_resume", "model_refused"\); throw new TelemetrySafeError\(meowWhy, "teammate resume refused: its model can't run"\); \} /.exec(guardLine);
     expect(g?.[3]).toBe(meta);
     const [, def, tuc, , ownMode] = g;
     // the teammate's own permission mode is upstream's, as it spawns the teammate with it

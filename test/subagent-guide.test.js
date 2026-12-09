@@ -1125,20 +1125,22 @@ suite("the offered gemini alias", () => {
     expect(runRefusal("gemini-4-neon", { switches: [["opus", "gemini-4-neon"]] })).toBe("opus is not one of the allowed models, and a subagent does not switch to Gemini 4 Neon in its place; name an allowed model.");
   });
 
-  // Ruling 133 (final review C1): Subagent providers holds back a run that inherits its parent's
-  // model (a fork, /btw, /fork, /subtask, an observer, a model-less forked skill, an inheriting
-  // launch, a resume) only once the owner saved a list. Left unset, a Gemini main's own runs go on;
-  // an explicit choice of gemini stays refused by default, and the offering is unchanged.
+  // Ruling 133 (final review C1) and ruling 135 (I2): Subagent providers holds back a run that
+  // inherits the session's own main model (a fork, /btw, /fork, /subtask, an observer, a model-less
+  // forked skill, an inheriting launch, a resume) only once the owner saved a list. Left unset, a
+  // Gemini main's own runs go on; a run whose provider is not the main model's (a Gemini agent
+  // resumed after /model to Claude) is refused as before. An explicit choice of gemini stays refused
+  // by default, and the offering is unchanged.
   test("ruling 133: an unset list leaves an inheriting run on Gemini free; a saved one, [] included, refuses it", () => {
     settingsStand({});
-    for (const asked of [undefined, [], [undefined, undefined], ["inherit", undefined], [undefined, "inherit"]]) expect(runRefusal("gemini-4-neon", { asked }), JSON.stringify(asked)).toBeNull();
+    for (const asked of [undefined, [], [undefined, undefined], ["inherit", undefined], [undefined, "inherit"]]) expect(runRefusal("gemini-4-neon", { asked, main: "gemini-4-neon" }), JSON.stringify(asked)).toBeNull();
     expect(() => clampSubagentChoice({ model: "gemini-4-neon" }, {}, { inherited: true })).not.toThrow();
     // an explicit choice, the run's or its definition's, stays refused by default
     expect(runRefusal("gemini-4-neon", { asked: ["gemini"] })).toBe(NO_GOOGLE);
     expect(runRefusal("gemini-4-neon", { asked: [undefined, "gemini-4-neon"] })).toBe(NO_GOOGLE);
     expect(() => clampSubagentChoice({ model: "gemini-4-neon" }, {}, { requested: "gemini" })).toThrow(new SubagentRefusal(NO_GOOGLE));
     // the other checks still hold for an inheriting run
-    expect(runRefusal("gemini-4-neon", { allowed: false })).toBe("Gemini 4 Neon is not allowed by this session's model settings (availableModels or a managed policy); name another model.");
+    expect(runRefusal("gemini-4-neon", { allowed: false, main: "gemini-4-neon" })).toBe("Gemini 4 Neon is not allowed by this session's model settings (availableModels or a managed policy); name another model.");
     // a saved list, none included, refuses it as ruling 111 had it
     for (const saved of [[], ["openai"]]) {
       settingsStand({ subagentProviders: saved });
@@ -1148,13 +1150,33 @@ suite("the offered gemini alias", () => {
     }
     // settings that can't be read are not an unset list
     settingsStand(() => { throw new Error("config not readable yet"); });
-    expect(runRefusal("gemini-4-neon")).toBe(NO_GOOGLE);
+    expect(runRefusal("gemini-4-neon", { main: "gemini-4-neon" })).toBe(NO_GOOGLE);
     // gemini stays out of the offering (decision 3)
     settingsStand({}); _resetForeign();
     expect(agentModelEnum()).toEqual([]); expect(agentGuideText()).toBe(GUIDE_TEXT);
     // signed out now: the sign-in check still refuses it
     removeLink(); _resetRegistry();
-    expect(runRefusal("gemini-4-neon")).toContain("Gemini models need `/gemini login`");
+    expect(runRefusal("gemini-4-neon", { main: "gemini-4-neon" })).toContain("Gemini models need `/gemini login`");
+  });
+  test("ruling 135: an inheriting run is free of an unset list only on the session's own main model's provider", () => {
+    settingsStand({});
+    // the main model's provider: another Gemini id, or the alias, is the same provider
+    for (const main of ["gemini-4-neon", "gemini-4-carbon", "gemini"]) {
+      expect(runRefusal("gemini-4-neon", { main }), main).toBeNull();                                 // a resume, a teammate's turn
+      expect(runRefusal("gemini-4-neon", { asked: [undefined, "inherit"], main }), main).toBeNull();   // a fork
+    }
+    // a main model of ours (after /model to Claude), none known, or junk: refused as before
+    for (const main of ["claude-opus-5-5", "opus", undefined, null, "", 7]) {
+      expect(runRefusal("gemini-4-neon", { main }), String(main)).toBe(NO_GOOGLE);
+      expect(runRefusal("gemini-4-neon", { asked: ["inherit", undefined], main }), String(main)).toBe(NO_GOOGLE);
+    }
+    // the clamp path has no main model: every run it clamps then starts through the run check
+    expect(() => clampSubagentChoice({ model: "gemini-4-neon" }, {}, { inherited: true })).not.toThrow();
+    // a saved list holds whatever the main model is
+    settingsStand({ subagentProviders: ["google"] });
+    expect(runRefusal("gemini-4-neon", { main: "claude-opus-5-5" })).toBeNull();
+    settingsStand({ subagentProviders: [] });
+    expect(runRefusal("gemini-4-neon", { main: "gemini-4-neon" })).toBe(NO_GOOGLE);
   });
   // Ruling 135 (I1): an env subagent model is a choice only where upstream's resolution used it:
   // CLAUDE_CODE_SUBAGENT_MODEL when the run names no model, its definition included (a fork's
