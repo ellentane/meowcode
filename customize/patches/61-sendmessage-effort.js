@@ -35,12 +35,27 @@
 // starts (clearOwnTurnEffort). A subagent's spawn already sets its own (patch 54).
 // The model of a running agent does not change. Every upstream local the inserted code uses is
 // captured from deliver's own text; module-level names are checked to be bound at module level.
+import path from "node:path";
 import { fileWith, specifier, ensureImport, parseModule, AnchorMissing, escapeRe } from "../../tools/fork/lib/patch.js";
 
 const MARK = "// meowcode: effort on a running agent";
 const SCHEMA_FN = "function createSendMessageSchema(";
 const SUMMARY_RE = /^( *)summary: \w+\(\)\.max\(\w+\)\.optional\(\)\.describe\([^\n]*\),\n/m;
-const ZOD_RE = /^import \{[^}]*\bobject\b[^}]*\} from "([^"]*zod[^"]*)";$/m;
+// the zod module: the one the schema's `summary` builder is imported from (2.1.337 builds the schema
+// with a zod copy in a chunk, whose exports are minified), and in it zod's enum builder, by its body
+// (`enumSchema(entries, params)`: `Array.isArray(entries) ? Object.fromEntries(entries.map(...`)
+const SUMMARY_BUILDER_RE = /^ *summary: ([\w$]+)\(\)\.max\(/m;
+const ZOD_ENUM_RE = /^function ([\w$]+)\(([\w$]+), [\w$]+\) \{\n(?:  [^\n]*\n)*?  (?:return new [\w$]+\(|let [\w$]+ = )Array\.isArray\(\2\) \? Object\.fromEntries\(\2\.map\(/gm;
+function zodEnum(file, text, tree) {
+  const builder = SUMMARY_BUILDER_RE.exec(text)?.[1];
+  const from = builder && [...text.matchAll(/^import \{([^}]*)\} from "([^"]+)";$/gm)].find((m) => m[1].split(",").some((x) => x.trim().split(/\s+as\s+/).pop() === builder));
+  if (!from) throw new AnchorMissing(`${file}: the zod import (where the schema's summary builder comes from)`);
+  const zod = path.posix.normalize(path.posix.join(path.posix.dirname(file), from[2]));
+  const ztext = tree.read(zod);
+  const fns = [...ztext.matchAll(ZOD_ENUM_RE)].map((m) => m[1]).filter((n) => new RegExp(`^export \\{[^}]*(?<![\\w$])${escapeRe(n)}(?![\\w$])[^}]*\\}`, "m").test(ztext));
+  if (fns.length !== 1) throw new AnchorMissing(`${zod}: ${fns.length} exported enum builders (Array.isArray(entries) ? Object.fromEntries(entries.map(...)), not one`);
+  return { name: fns[0], spec: from[2] };
+}
 const CONTEXT_RE = /^ *let (\w+) = createToolContextView\(\w+, (\w+)\);\n/m;
 // the recipient: a protocol response, else upstream's resolution of the address (its resolver's name aside)
 const RECIPIENT_RE = /^ *let (\w+) = \(isProtocolResponse\(\w+\) \? \w+ : undefined\) \?\? \(await [\w$]+\(/m;
@@ -88,10 +103,9 @@ function waitingCheck(tree) {
   return { name, file };
 }
 const importsOf = (file, text, tree) => {
-  const zod = ZOD_RE.exec(text);
-  if (!zod) throw new AnchorMissing(`${file}: the zod import`);
+  const zod = zodEnum(file, text, tree);
   return [
-    `import { enumSchema as meowEffortEnum } from "${zod[1]}";`,
+    `import { ${zod.name} as meowEffortEnum } from "${zod.spec}";`,
     `import { EFFORTS, SEND_EFFORT_PARAM_TEXT, clampSubagentChoice } from "${specifier(file, "meow-subagent-guide.js")}";`,
     `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
     `import { ownTurnEffort, setOwnTurnEffort } from "${specifier(file, "meow-turn-effort.js")}";`,

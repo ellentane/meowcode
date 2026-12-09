@@ -73,7 +73,7 @@ import { fileWith, specifier, ensureImport, functionContaining, parseModule, Anc
 const MARK = "// meowcode: context path";
 
 // all matched inside launchAgent (the function holding the fork decision), every local captured
-const FORK_RE = /^( *)let (\w+) = (\w+) !== undefined && normalizeAgentType\(\3\) === FORK_AGENT_TYPE;\n/m;
+const FORK_RE = /^( *)let (\w+) = (\w+) !== undefined && [\w$]+\(\3\) === FORK_AGENT_TYPE;\n/m;
 const AVAILABLE_RE = (isFork) => new RegExp(`^( *)let (\\w+) = ${escapeRe(isFork)} && (\\w+);\\n`, "m");
 // `let { subagent_type: ..., ..., isolation } = agentInput;` (a shorthand key binds its own name)
 const INPUT_RE = /^ *let \{\n *subagent_type: (\w+),\n(?: *[\w$]+(?:: [\w$]+)?,\n)*? *isolation(?:: (\w+))?\n *\} = (\w+);\n/m;
@@ -83,7 +83,8 @@ const PERMISSION_RE = /^ *let (\w+) = getEffectiveToolPermissionContext\((\w+)\)
 // `let modelFacts = await <resolve>({ ..., model: requestedModel2, ... }); let resolvedModel = modelFacts.model;`
 const MODEL_RE = /^( *)let (\w+) = (\w+) \? "inherit" : (\w+);\n(?:\1[^\n]*\n)*?\1let (\w+) = await \w+\(\{\n(?:\1 +[^\n]*\n)*?\1  model: \2,\n(?:\1 +[^\n]*\n)*?\1\}\);\n\1let \w+ = \5\.model;\n/m;
 // (the forwarded copies may be optional: `...(<forwarding>?.copies ?? [])`)
-const MESSAGE_RE = /(= \[\.\.\.(?:\w+\.copies|\(\w+\?\.copies \?\? \[\]\)), createUserMessage\(\{\n *content: )(\w+)(\n *\}\)\];\n)/;
+// (upstream may give the message literal properties before its content, like `rowSource: "recorded",`)
+const MESSAGE_RE = /(= \[\.\.\.(?:\w+\.copies|\(\w+\?\.copies \?\? \[\]\)), createUserMessage\(\{\n(?: *\w+: "[^"\n]*",\n)* *content: )(\w+)(\n *\}\)\];\n)/;
 // the spawn call's own prompt (upstream may follow the description with `use_splitpane: true,`)
 const TEAMMATE_RE = /(spawnTeammate\(\{\n *name,\n *prompt: )(\w+)(,\n *description: \w+,\n)/;
 const TEAMMATE_SPAWN_RE = /^( *)let \{\n *spawnTeammate\n *\} = import\.meta\.require\(/m;
@@ -107,6 +108,7 @@ function planModeFile(tree) {
 const importsOf = (file, tree) => [
   `import { chooseContextPath, hasBriefing, renderBriefing, REMOTE_REFUSAL, TEAMMATE_BRIEFING_TOKENS } from "${specifier(file, "meow-subagent-briefing.js")}";`,
   `import { getPlanModeModel } from "${specifier(file, planModeFile(tree))}";`,
+  ...normalizerImport(tree, file),
 ];
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 
@@ -115,6 +117,19 @@ const MODULE_NAMES = ["getPlanModeModel", "resolveSubagentModel", "getExploreAge
   "AgentPreconditionError", "logFeatureFailure", "clampSubagentChoice", "readSubagentSettings", "findMatchingDenyRuleByNameAndContent", "AGENT_TOOL_NAME"];
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
+
+// upstream's agent type normalizer, normalizeAgentType(type) (`return <s>(<type>).toLowerCase()
+// .replace(/[\p{White_Space}\p{Pd}_]+/gu, "")`), found by that body: 2.1.337 moved it into a chunk
+// under a minified name. Imported as normalizeAgentType unless the module binds that name already.
+const NORMALIZE_RE = /^function ([\w$]+)\(([\w$]+)\) \{\n  return [\w$]+\(\2\)\.toLowerCase\(\)\.replace\(\/\[\\p\{White_Space\}\\p\{Pd\}_\]\+\/gu, ""\);\n\}\n/gm;
+function normalizerImport(tree, file) {
+  if (moduleBound(tree.read(file), "normalizeAgentType")) return [];
+  const hits = tree.grepFiles("[\\p{White_Space}\\p{Pd}_]+/gu").flatMap((f) => [...tree.read(f).matchAll(NORMALIZE_RE)]
+    .filter((m) => new RegExp(`^export \\{[^}]*(?<![\\w$])${m[1].replace(/\$/g, "\\$")}(?![\\w$])[^}]*\\}`, "m").test(tree.read(f))).map((m) => [f, m[1]]));
+  if (hits.length !== 1) throw new AnchorMissing(`${hits.length} modules export the agent type normalizer (normalizeAgentType: ...toLowerCase().replace(/[\\p{White_Space}\\p{Pd}_]+/gu, "")), not one`);
+  const [[at, name]] = hits;
+  return [`import { ${name === "normalizeAgentType" ? name : `${name} as normalizeAgentType`} } from "${specifier(file, at)}";`];
+}
 
 // [start, end) of the top-level function around `at`
 function enclosing(text, at, file) {

@@ -36,8 +36,9 @@ import { fileWith, specifier, ensureImport, functionContaining, AnchorMissing, e
 
 const MARK = "// meowcode: workflow agent effort";
 
-// agent(): the option sanitizer (the options var, and the bashCommandClamp check right after it)
-const SANITIZE_RE = /^( *)let (\w+) = (\w+)\?\.bashCommandClamp;\n( *)if \(\2 !== undefined\) \{\n *if \(!Array\.isArray\(\2\)/m;
+// agent(): the option sanitizer (the options var, and the bashCommandClamp check right after it;
+// `opts.bashCommandClamp` where the sanitizer has already returned on no options)
+const SANITIZE_RE = /^( *)let (\w+) = (\w+)\??\.bashCommandClamp;\n( *)if \(\2 !== undefined\) \{\n *if \(!Array\.isArray\(\2\)/m;
 // runAgent: the model resolution (model, definition, context, the model handed to the runner)
 // runAgent's model resolution: its options (definition, the script's model, the agent's context, the
 // workflow run), `let <facts> = await <resolve>(<options>);` and `let <model> = <facts>.model;`
@@ -50,8 +51,9 @@ const ENGINE_NAMES = ["env", "TelemetrySafeError", "parseEffortSetting", "readSu
 
 // the runner (runAgentQuery): its model resolution in a workflow run (the parent model may be a
 // property, `getExploreAgentModel(definition, facts.model)`; upstream may add options after
-// `inWorkflowRun`, so its value keeps its own trailing comma)
-const RUNNER_RE = /(resolveSubagentModelLogged\(getExploreAgentModel\((\w+), [\w.]+\), [^\n]*\{\n( *)inWorkflowRun: )([^\n]*?)(,?)\n/;
+// `inWorkflowRun`, so its value keeps its own trailing comma; the call is
+// resolveSubagentModelLogged(...), whatever the carry names it: a minified name in 2.1.337)
+const RUNNER_RE = /([\w$]+\(getExploreAgentModel\((\w+), [\w.]+\), [^\n]*\{\n( *)inWorkflowRun: )([^\n]*?)(,?)\n/;
 
 // the parser: meta.phases entries
 const PHASE_DESTRUCTURE_RE = /^( *)detail,\n( *)model\n( *)\} = (\w+);\n/m;
@@ -76,11 +78,13 @@ const moduleBound = (text, name) =>
 
 const engineFile = (tree) => fileWith(tree, "agent() opts.bashCommandClamp can bind nothing", "agent/workflows/workflow-execution-engine.js");
 // the module resolving a subagent's model for the runner (the env model of a workflow run included)
-const runnerFile = (tree) => fileWith(tree, "resolveSubagentModelLogged(getExploreAgentModel(", "agent/remote/turn-stream-transcript.js");
+const runnerFile = (tree) => fileWith(tree, "(getExploreAgentModel(", "agent/remote/turn-stream-transcript.js");
 const parserFile = (tree) => fileWith(tree, "meta.description must be a non-empty string", "agent/workflows/workflow-script-parser.js");
 const refFile = (tree) => fileWith(tree, "# Workflow authoring reference", "agent/workflows/workflow-guidance.js");
 const progressFile = (tree) => fileWith(tree, 'details.push("\\u2026running");', "ui/components/workflows/workflow-phase-progress.js");
-const dialogFile = (tree) => fileWith(tree, "AGENT_STATUS_FILTERS = [", "ui/components/workflows/workflow-save-dialog.js");
+// (the dialog's agent status filters, `var AGENT_STATUS_FILTERS = ["all", "running", "queued", ...]`,
+// by their values: the carry left the list a minified name in 2.1.337)
+const dialogFile = (tree) => fileWith(tree, ' = ["all", "running", "queued", "failed", "done", ', "ui/components/workflows/workflow-save-dialog.js");
 const glyphFile = (tree) => fileWith(tree, "var FISHEYE = ", "utils/command-search-index.js");
 
 const engineImports = (file, tree) => [
@@ -183,7 +187,7 @@ ${mi}}
   const runner = runnerFile(tree);
   const rtext = tree.read(runner);
   if (!rtext.includes(MARK)) {
-    if (!RUNNER_RE.test(rtext)) throw new AnchorMissing(`${runner}: the runner's model resolution (resolveSubagentModelLogged(..., { inWorkflowRun }))`);
+    if (!RUNNER_RE.test(rtext)) throw new AnchorMissing(`${runner}: the runner's model resolution (resolveSubagentModelLogged(getExploreAgentModel(...), ..., { inWorkflowRun }))`);
     tree.write(runner, rtext.replace(RUNNER_RE, (m, head, def, i, expr, comma) => `${head}${def}.meowWorkflowCapped !== true && (${expr})${comma} ${MARK}: a capped workflow agent keeps its capped model\n`));
   }
 }

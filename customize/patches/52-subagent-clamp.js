@@ -82,8 +82,10 @@ const moduleBound = (text, name) =>
 const ASYNC_BG_RE = /^( *)status: "async_launched",\n( *)agentId: backgroundTask\.agentId,\n/m;
 const ASYNC_FG_RE = /^( *)status: "async_launched",\n( *)agentId: taskId,\n/m;
 const DONE_RE = /^( *)status: "completed",\n( *)prompt: agentPrompt,\n( *)\.\.\.agentResult,\n/m;
-const SCHEMA_DONE_RE = /^( *)status: literal\("completed"\),\n( *)prompt: string2\(\),\n/m;
-const SCHEMA_ASYNC_RE = /^( *)status: literal\("async_launched"\),\n/m;
+// (the zod builders as the schema calls them: 2.1.337 builds it with a zod copy whose exports are
+// minified, so the string builder is read from the completed schema's `prompt`)
+const SCHEMA_DONE_RE = /^( *)status: [\w$]+\("completed"\),\n( *)prompt: ([\w$]+)\(\),\n/m;
+const SCHEMA_ASYNC_RE = /^( *)status: [\w$]+\("async_launched"\),\n/m;
 const TEXT_ASYNC_RE = /let launchMessage = `\$\{launchNotice\}\n\$\{launchDetails\}\$\{result\.sharesCwd \? `\n\$\{SHARED_WORKING_DIRECTORY_WARNING\}` : ""\}`;\n/;
 // (upstream may add further conditions after the worktree's, like `&& !<inPlace note>`)
 const TEXT_READONLY_RE = /(if \(result\.agentType && READ_ONLY_AGENT_TYPES\.has\(result\.agentType\) && !worktreeInfo(?: && !\w+)*\) \{\s*return \{\s*tool_use_id: toolUseId,\s*type: "tool_result",\s*content: )formattedContent(\n)/;
@@ -100,9 +102,22 @@ function planModeFile(tree) {
   return files[0];
 }
 
+// upstream's subagent model resolution, resolveSubagentModel(frontmatterModel, parentModel, toolModel,
+// report, options), by its shape rather than its name (2.1.337 carried another name onto it, and
+// split its core out): the one five-parameter function opening with the inherited model's fallback,
+// `let <inherit> = () => <options>?.inheritedModel?.() ?? <parent>;`. Imported as resolveSubagentModel.
+const RESOLVER_RE = /^function ([\w$]+)\(([\w$]+), ([\w$]+), ([\w$]+), ([\w$]+), ([\w$]+)\) \{\n  let [\w$]+ = \(\) => \6\?\.inheritedModel\?\.\(\) \?\? \3;\n/gm;
+function resolverImport(tree, file) {
+  const hits = tree.grepFiles("?.inheritedModel?.() ?? ").flatMap((f) => [...tree.read(f).matchAll(RESOLVER_RE)].map((m) => [f, m[1]]));
+  if (hits.length !== 1) throw new AnchorMissing(`${hits.length} functions resolveSubagentModel(frontmatterModel, parentModel, toolModel, report, options) opening with options?.inheritedModel?.() ?? parentModel, not one`);
+  const [[at, name]] = hits;
+  if (!new RegExp(`^export \\{[^}]*(?<![\\w$])${escapeRe(name)}(?![\\w$])[^}]*\\}`, "m").test(tree.read(at))) throw new AnchorMissing(`${at}: the subagent model resolution ${name} is not exported`);
+  return `import { ${name === "resolveSubagentModel" ? name : `${name} as resolveSubagentModel`} } from "${specifier(file, at)}";`;
+}
+
 const importOf = (file, tree) => [
   `import { clampSubagentChoice, launchLine, modelFamily } from "${specifier(file, "meow-subagent-guide.js")}";`,
-  `import { resolveSubagentModel } from "${specifier(file, fileWith(tree, "function resolveSubagentModel(frontmatterModel, ", "meowcode-engine.js"))}";`,
+  resolverImport(tree, file),
   // patch 53's import, the same statement, so ensureImport adds nothing twice
   `import { getPlanModeModel } from "${specifier(file, planModeFile(tree))}";`,
   `import { getModelEffortLevel, resolveSessionEffort } from "${specifier(file, fileWith(tree, "function getModelEffortLevel(", "agent/models/permission-effort-config.js"))}";`,
@@ -116,7 +131,11 @@ const importOf = (file, tree) => [
 ];
 
 const toolFile = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
-const engineFile = (tree) => fileWith(tree, "function createBackgroundedLocalAgentTask(", "meowcode-engine.js");
+// the task creators: the background one (in its own module from 2.1.337) and the foreground one with
+// the record it hands its arguments to
+const bgFile = (tree) => fileWith(tree, "function createBackgroundedLocalAgentTask(", "notify-background-agent.js");
+const engineFile = (tree) => fileWith(tree, "function createForegroundLocalAgentTaskRecord(", "meowcode-engine.js");
+const CREATOR_EDIT = { destructure: /(\n  model,\n)/, assign: /(\n    )effort: selectedAgent\.effort,\n/ };
 
 // [start, end) of launchAgent
 function launchSpan(text, file) {
@@ -303,9 +322,10 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
         .replace(ASYNC_FG_RE, (m, i1, i2) => `${m}${i2}launchLine: meowLaunchLine,\n`)
         .replace(DONE_RE, (m, i1, i2) => `${m}${i2}launchLine: meowLaunchLine,\n`);
       text = text.slice(0, a) + body + text.slice(b);
+      const str = SCHEMA_DONE_RE.exec(text)[3];
       text = text
-        .replace(SCHEMA_DONE_RE, (m, i1) => `${m}${i1}launchLine: string2().optional(),\n`)
-        .replace(SCHEMA_ASYNC_RE, (m, i1) => `${m}${i1}launchLine: string2().optional(),\n`)
+        .replace(SCHEMA_DONE_RE, (m, i1) => `${m}${i1}launchLine: ${str}().optional(),\n`)
+        .replace(SCHEMA_ASYNC_RE, (m, i1) => `${m}${i1}launchLine: ${str}().optional(),\n`)
         // 5. and are appended, on a line of their own, at the end of the text
         .replace(TEXT_ASYNC_RE, (m) => `${m}      if (result.launchLine) {\n        launchMessage += \`\\n\${result.launchLine}\`;\n      }\n`)
         .replace(TEXT_READONLY_RE, (m, head, nl) => `${head}result.launchLine ? [...formattedContent, {\n            type: "text",\n            text: result.launchLine\n          }] : formattedContent${nl}`)
@@ -315,17 +335,16 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     }
     for (const s of importOf(file, tree)) ensureImport(tree, file, s);
 
+    const bg = bgFile(tree);
+    let btext = tree.read(bg);
+    if (!btext.slice(...functionSpan(btext, "createBackgroundedLocalAgentTask", bg)).includes(MARK_TASK)) {
+      btext = patchCreator(btext, "createBackgroundedLocalAgentTask", bg, CREATOR_EDIT);
+      tree.write(bg, btext);
+    }
     const engine = engineFile(tree);
     let etext = tree.read(engine);
-    if (!etext.includes(MARK_TASK)) {
-      etext = patchCreator(etext, "createBackgroundedLocalAgentTask", engine, {
-        destructure: /(\n  model,\n)/,
-        assign: /(\n    )effort: selectedAgent\.effort,\n/,
-      });
-      etext = patchCreator(etext, "createForegroundLocalAgentTaskRecord", engine, {
-        destructure: /(\n  model,\n)/,
-        assign: /(\n    )effort: selectedAgent\.effort,\n/,
-      });
+    if (!etext.slice(...functionSpan(etext, "createForegroundLocalAgentTaskRecord", engine)).includes(MARK_TASK)) {
+      etext = patchCreator(etext, "createForegroundLocalAgentTaskRecord", engine, CREATOR_EDIT);
       // the foreground creator hands its arguments on to the record
       const [a, b] = functionSpan(etext, "createForegroundLocalAgentTask", engine);
       let fg = etext.slice(a, b);
@@ -374,8 +393,9 @@ ${i2}let meowLaunchLine = launchLine({ model: meowModelShown, effort: meowEffort
     if ((body.match(/clampSubagentChoice\(\{ model: meowTeamResolved, effort: /g) ?? []).length !== 2) throw new AnchorMissing(`${file}: the teammate's two effort clamps are not given its resolved model`);
     if (body.indexOf("let meowTeamLaunchLine = launchLine(") < team.index) throw new AnchorMissing(`${file}: the teammate's launch line is built before it spawns`);
     for (const s of importOf(file, tree)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
-    const engine = engineFile(tree);
-    const etext = tree.read(engine);
-    if ((etext.match(/effort: effort \?\? selectedAgent\.effort,/g) ?? []).length !== 2) throw new AnchorMissing(`${engine}: the task creators do not record the resolved effort`);
+    for (const [at, name] of [[bgFile(tree), "createBackgroundedLocalAgentTask"], [engineFile(tree), "createForegroundLocalAgentTaskRecord"]]) {
+      const t = tree.read(at);
+      if (!t.slice(...functionSpan(t, name, at)).includes("effort: effort ?? selectedAgent.effort,")) throw new AnchorMissing(`${at}: ${name} does not record the resolved effort`);
+    }
   },
 };

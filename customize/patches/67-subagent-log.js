@@ -157,6 +157,8 @@ const settledLine = (s) => `${s.ind}recordSubagentSettled(${s.id}, "${s.status}"
 
 // ---- each request's usage and cost --------------------------------------------------------------
 const SUCCESS = 'logEvent("tengu_api_success", {';
+// found by that call: from 2.1.337 the request log and the task settles live in different modules
+const successFile = (tree) => fileWith(tree, SUCCESS, "meowcode-engine.js");
 const PARAM_RE = (key) => new RegExp(`^ *${key}(?:: (\\w+))?,?\\n`, "m"); // a shorthand key binds its own name
 
 // the one function that logs a request's success and takes its usage, cost and agent context
@@ -183,12 +185,16 @@ function patchEngine(tree) {
     const { sites } = settleSites(text, file);
     for (const s of [...sites].sort((x, y) => y.at - x.at)) text = text.slice(0, s.at) + settledLine(s) + text.slice(s.at);
   }
-  if (!text.includes(MARK_REQUEST)) {
-    const h = successRange(text, file);
-    text = text.slice(0, h.bodyStart) + requestLine(h) + text.slice(h.bodyStart);
-  }
   tree.write(file, text);
   ensureImport(tree, file, engineImport(file));
+  const sfile = successFile(tree);
+  let stext = tree.read(sfile);
+  if (!stext.includes(MARK_REQUEST)) {
+    const h = successRange(stext, sfile);
+    stext = stext.slice(0, h.bodyStart) + requestLine(h) + stext.slice(h.bodyStart);
+    tree.write(sfile, stext);
+  }
+  ensureImport(tree, sfile, engineImport(sfile));
 }
 
 // ---- /subagents ---------------------------------------------------------------------------------
@@ -261,8 +267,11 @@ export default {
       if (etext.slice(s.at - line.length, s.at) !== line) throw new AnchorMissing(`${efile}: the "${s.status}" settle at ${s.at} does not record the outcome just before it`);
     }
     if ((etext.match(/recordSubagentSettled\(/g) ?? []).length !== sites.length) throw new AnchorMissing(`${efile}: an outcome is recorded where no task settles`);
-    const h = successRange(etext, efile);
-    if (!etext.startsWith(requestLine(h), h.bodyStart)) throw new AnchorMissing(`${efile}: the request success log does not add the request to its agent's totals first`);
+    const sfile = successFile(tree);
+    const stext = tree.read(sfile);
+    if (!stext.includes(engineImport(sfile))) throw new AnchorMissing(`${sfile}: missing ${engineImport(sfile)}`);
+    const h = successRange(stext, sfile);
+    if (!stext.startsWith(requestLine(h), h.bodyStart)) throw new AnchorMissing(`${sfile}: the request success log does not add the request to its agent's totals first`);
 
     const fn = await functionContaining(tree, NEEDLE);
     const ctext = tree.read(fn.file);

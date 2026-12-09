@@ -3,7 +3,8 @@
 // effort sections (MODEL_EFFORT_GUIDE_TEXT, meow-subagent-guide.js) under
 // "## Choosing model and effort per agent", so scripts choose per phase, for example a Haiku sweep
 // and an Opus verifier (spec §5). The reference is code, not a bundled asset: the skill's prompt
-// is a function returning the text of another one, a template literal; the section is
+// is a function returning the text of another one, a template literal (or, from 2.1.337, handing
+// it on to the one that builds it from its arguments); the section is
 // interpolated at its end, so the text itself stays in the added file (it is not ASCII, and the
 // reference's module is one Bun reads as Latin-1).
 // Found from the skill's description ("Reference for writing a ${WORKFLOW} tool script (script API
@@ -23,12 +24,22 @@ async function reference(tree) {
   const prompt = PROMPT_RE.exec(stext);
   const content = prompt && CONTENT_RE(prompt[1]).exec(stext);
   if (!content) throw new AnchorMissing(`${skill}: the skill's prompt (getPromptForCommand -> [{ type: "text", text: <reference>() }])`);
-  const name = content[1];
-  const file = fileWith(tree, `function ${name}() {`, "agent/workflows/workflow-guidance.js");
-  const fn = await functionContaining(tree, `function ${name}() {`);
+  let name = content[1];
+  let file = fileWith(tree, `function ${name}() {`, "agent/workflows/workflow-guidance.js");
+  let fn = await functionContaining(tree, `function ${name}() {`);
   if (fn.file !== file || fn.name !== name) throw new AnchorMissing(`${file}: function ${name}`);
-  const text = tree.read(file);
-  const body = text.slice(fn.bodyStart, fn.bodyEnd);
+  let text = tree.read(file);
+  let body = text.slice(fn.bodyStart, fn.bodyEnd);
+  // (from 2.1.337 the reference function hands its text on: `return <reference>(<args>);`)
+  const handed = /^\s*return ([\w$]+)\([^\n]*\);\s*$/.exec(body);
+  if (handed) {
+    name = handed[1];
+    file = fileWith(tree, `function ${name}(`, file);
+    fn = await functionContaining(tree, `function ${name}(`);
+    if (fn.file !== file || fn.name !== name) throw new AnchorMissing(`${file}: function ${name}`);
+    text = tree.read(file);
+    body = text.slice(fn.bodyStart, fn.bodyEnd);
+  }
   const ret = /\n *return `# /.exec(body);
   const close = body.lastIndexOf("`;\n");
   if (!ret || close < ret.index) throw new AnchorMissing(`${file}: ${name} does not return its text as one template literal`);

@@ -31,9 +31,23 @@ const MODULE_NAMES = ["normalizeAgentType", "FORK_AGENT_TYPE", "readSubagentSett
 const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${name}\\b|^import \\{[^}]*\\b${name}\\b[^}]*\\} from`, "m").test(text);
 
-const importOf = (file) => [
+// upstream's agent type normalizer, normalizeAgentType(type) (`return <s>(<type>).toLowerCase()
+// .replace(/[\p{White_Space}\p{Pd}_]+/gu, "")`), found by that body: 2.1.337 moved it into a chunk
+// under a minified name. Imported as normalizeAgentType unless the module binds that name already.
+const NORMALIZE_RE = /^function ([\w$]+)\(([\w$]+)\) \{\n  return [\w$]+\(\2\)\.toLowerCase\(\)\.replace\(\/\[\\p\{White_Space\}\\p\{Pd\}_\]\+\/gu, ""\);\n\}\n/gm;
+function normalizerImport(tree, file) {
+  if (moduleBound(tree.read(file), "normalizeAgentType")) return [];
+  const hits = tree.grepFiles("[\\p{White_Space}\\p{Pd}_]+/gu").flatMap((f) => [...tree.read(f).matchAll(NORMALIZE_RE)]
+    .filter((m) => new RegExp(`^export \\{[^}]*(?<![\\w$])${m[1].replace(/\$/g, "\\$")}(?![\\w$])[^}]*\\}`, "m").test(tree.read(f))).map((m) => [f, m[1]]));
+  if (hits.length !== 1) throw new AnchorMissing(`${hits.length} modules export the agent type normalizer (normalizeAgentType: ...toLowerCase().replace(/[\\p{White_Space}\\p{Pd}_]+/gu, "")), not one`);
+  const [[at, name]] = hits;
+  return [`import { ${name === "normalizeAgentType" ? name : `${name} as normalizeAgentType`} } from "${specifier(file, at)}";`];
+}
+
+const importOf = (file, tree) => [
   `import { checkSubagentPrompt } from "${specifier(file, "meow-subagent-lint.js")}";`,
   `import { readSubagentSettings } from "${specifier(file, "meow-subagent-settings.js")}";`,
+  ...normalizerImport(tree, file),
 ];
 const target = (tree) => fileWith(tree, "Async agent launched successfully", "agent/tools/agent-tool.js");
 
@@ -52,7 +66,7 @@ export default {
     const file = target(tree);
     let text = tree.read(file);
     if (!text.includes(MARK)) {
-      for (const s of importOf(file)) ensureImport(tree, file, s);
+      for (const s of importOf(file, tree)) ensureImport(tree, file, s);
       text = tree.read(file);
       const [a, b] = launchSpan(text, file);
       let body = text.slice(a, b);
@@ -119,7 +133,7 @@ ${pm}`);
     if (!/\.\.\.meowTeamNotes, \.\.\.meowPromptCheck\.notes\]/.test(body)) throw new AnchorMissing(`${file}: the notes are not on the teammate launch line`);
     if (!/\.\.\.meowEffortClamp\.notes, \.\.\.meowPromptCheck\.notes\]/.test(body)) throw new AnchorMissing(`${file}: the notes are not on the launch line`);
     if (body.indexOf("meowPromptCheck = ") > body.indexOf("launchStartedAt")) throw new AnchorMissing(`${file}: the notes are read after launch has started`);
-    for (const s of importOf(file)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
+    for (const s of importOf(file, tree)) if (!text.includes(s)) throw new AnchorMissing(`${file}: missing ${s}`);
     for (const n of MODULE_NAMES) if (!moduleBound(text, n)) throw new AnchorMissing(`${file}: ${n} is not bound at module level`);
   },
 };
