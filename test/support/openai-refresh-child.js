@@ -29,8 +29,17 @@ if (!configDir || !authBase || !SRC || !fs.realpathSync(configDir).startsWith(tm
 process.env.CLAUDE_CONFIG_DIR = configDir;
 process.env.MEOWCODE_OPENAI_AUTH_BASE = authBase;
 
-const { acquireFileLock } = await import(`${SRC}/settings/policy/managed-settings-policy.js`);
-const { registerExitCleanup, drainExitCleanup, isCleanupDraining } = await import(`${SRC}/utils/filesystem/safe-path-io.js`);
+// upstream's file lock: its own module from 2.1.337, the managed-settings policy module before
+const LOCK_MODULES = ["settings/policy/acquire-file-lock.js", "settings/policy/managed-settings-policy.js"];
+const { acquireFileLock } = await import(`${SRC}/${LOCK_MODULES.find((m) => fs.existsSync(path.join(SRC, m)))}`);
+const EXIT = `${SRC}/utils/filesystem/safe-path-io.js`;
+const exitHooks = await import(EXIT);
+const { registerExitCleanup, isCleanupDraining } = exitHooks;
+// upstream's drain of the exit cleanup, by its shape (the exported function that calls
+// `<hooks>.cleanup.drain()`): 2.1.337's carry put the name drainExitCleanup on another function
+const drainName = /^(?:async )?function ([\w$]+)\([^)]*\) \{\n(?: {2}[^\n]*\n)*? {2}[^\n]*\.cleanup\.drain\(\)/m.exec(fs.readFileSync(EXIT, "utf8"))?.[1];
+const drainExitCleanup = exitHooks[drainName];
+if (typeof drainExitCleanup !== "function") { process.stderr.write(`no exported drain of the exit cleanup in ${EXIT}\n`); process.exit(2); }
 const { createOpenAIAuth } = await import("../../customize/added/src/meow-openai-auth.js");
 
 const auth = createOpenAIAuth({
