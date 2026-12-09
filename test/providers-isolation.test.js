@@ -82,6 +82,21 @@ test("the preload keeps a base already set", async () => {
   const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   expect(out.trim()).toBe("http://127.0.0.1:4555/google");
 });
+// Ruling 135 (m4): two files delete the bases in their own beforeEach to test the defaults. The
+// preload's global hooks put the dead bases back around every test, so a file that runs after them
+// in the same process still finds them (the probe checks at load and in its test).
+test("the dead bases survive files that delete them, in one bun test process", async () => {
+  const files = ["test/providers-gemini-models.test.js", "test/providers-openai-models.test.js", "test/fixtures/dead-bases/probe.test.js"];
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !BASE_KEYS.includes(k)));
+  const proc = Bun.spawn([process.execPath, "test", ...files.map((f) => `./${f}`)], { cwd: path.join(TEST_DIR, ".."), env, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  const log = out + err;
+  // the probe ran after both files, and passed
+  const at = (name) => log.indexOf(name);
+  expect(at("dead-bases/probe.test.js"), log.slice(-2000)).toBeGreaterThan(Math.max(at("providers-gemini-models.test.js"), at("providers-openai-models.test.js")));
+  expect(log).toContain("(pass) dead-bases probe: every provider base leads to a loopback port");
+  expect(code, log.slice(-2000)).toBe(0);
+}, 120000);
 test("a binary run's provider bases lead nowhere unless the caller passes its own", () => {
   const saved = process.env.MEOWCODE_GEMINI_BASE_URL; process.env.MEOWCODE_GEMINI_BASE_URL = "http://127.0.0.1:4555/google";
   try {

@@ -14,6 +14,7 @@
 // processes a test starts with its environment inherit the mark. runMeowcode's binary runs drop
 // every MEOWCODE_ variable, then get the mark back (with only what the caller passes besides) and
 // a session bus that leads nowhere, and every provider base on the dead port below.
+import { afterEach, beforeEach } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +27,17 @@ delete process.env.MEOWCODE_AGY;
 // Every provider base defaults to a dead loopback port (final review minor 4), which the loopback
 // rule honours: a test that sends without setting its own fake's base reaches no real host, and its
 // fake token and agy User-Agent go nowhere. A base already set (a runner's, a test's) is kept.
-for (const key of PROVIDER_BASES) process.env[key] ||= DEAD_BASE;
+// Files that delete a base in their own hooks, to test the real default, leave it deleted; global
+// hooks put the dead base back around every test (ruling 135, m4), so the files that run after
+// them in the same process, their module code and beforeAll included, still find it.
+const deadBases = () => { for (const key of PROVIDER_BASES) process.env[key] ||= DEAD_BASE; };
+deadBases();
+// only inside `bun test`: a plain `bun --preload` run (providers-isolation.test.js's probes) has no
+// test runner to register them with, and the line above is all it needs
+try {
+  beforeEach(deadBases);
+  afterEach(deadBases);
+} catch {}
 
 if (!process.env.CLAUDE_CONFIG_DIR || !underTemp(process.env.CLAUDE_CONFIG_DIR)) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-test-config-"));
