@@ -75,6 +75,7 @@
 //             Left as it is (m4): a second identical debug line, no change in behaviour.
 // A sidecar from before this patch has no record: its resume resolves the model as it always has.
 import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, specifier } from "../../tools/fork/lib/patch.js";
+import { runStart } from "./85-subagent-run-check.js";
 
 const ID = "subagent-model-pin";
 const mark = (key) => `// meowcode: ${ID} ${key}`;
@@ -94,8 +95,10 @@ const RESUME_NEEDLE = '"observer_resume_sidecar_unconfirmed"';
 const RESUME_MODEL_RE = /^( *)let (\w+) = typeof (\w+)\?\.model === "string" && ![\w$]+\([\w$]+\(\3\.model\)\) \? \3\.model : undefined;\n\1let (\w+) = \3\?\.isObserver \? undefined : (\w+) \? "inherit" : \2;\n/gm;
 // upstream's refusal there: `<log>(<opts>.logsRefusals, "subagent_launch", "..."); <release>(); throw new ResumeAgentStateError(`
 const REFUSAL_RE = /^( *)(\w+)\((\w+)\.logsRefusals, "subagent_launch", "observer_resume_sidecar_unconfirmed"\);\n\1(\w+)\(\);\n\1throw new ResumeAgentStateError\(/m;
-// the resolution of the model: `let <facts> = await startAgentRun({\n ... model: <model>, ... onModelRestricted: <expr>\n});`
-const RUN_RE = /^( *)let (\w+) = await startAgentRun\(\{\n((?:\1 +[^\n]*\n)*?)\1\}\);\n/m;
+// the resolution of the model: `let <facts> = await startAgentRun({\n ... model: <model>, ... onModelRestricted: <expr>\n});`,
+// startAgentRun as the resume's module imports it (patch 85 finds it by its shape: 2.1.337 carried
+// another name onto it)
+const RUN_RE = (start) => new RegExp(`^( *)let (\\w+) = await ${escapeRe(start)}\\(\\{\\n((?:\\1 +[^\\n]*\\n)*?)\\1\\}\\);\\n`, "m");
 const RESTRICTED_RE = /^( *)onModelRestricted: ([^\n]*)\n$/;
 const TEAMMATE_NEEDLE = "[resumeInProcessTeammate] spawn failed";
 
@@ -103,6 +106,19 @@ const moduleBound = (text, name) =>
   new RegExp(`^(?:class|var|let|const|(?:async )?function\\*?) ${escapeRe(name)}\\b|^import \\{[^}]*\\b${escapeRe(name)}\\b[^}]*\\} from`, "m").test(text);
 const assigned = (text, name) => new RegExp(`(?<![\\w$.])${escapeRe(name)} =(?!=)`).test(text);
 const imp = (file, names) => `import { ${names} } from "${specifier(file, MODULE)}";`;
+
+// upstream's subagent model resolution, resolveSubagentModel(frontmatterModel, parentModel, toolModel,
+// report, options), by its shape rather than its name (2.1.337 carried another name onto it, and
+// split its core out): the one five-parameter function opening with the inherited model's fallback,
+// `let <inherit> = () => <options>?.inheritedModel?.() ?? <parent>;`. Imported as resolveSubagentModel.
+const RESOLVER_RE = /^function ([\w$]+)\(([\w$]+), ([\w$]+), ([\w$]+), ([\w$]+), ([\w$]+)\) \{\n  let [\w$]+ = \(\) => \6\?\.inheritedModel\?\.\(\) \?\? \3;\n/gm;
+function resolverImport(tree, file) {
+  const hits = tree.grepFiles("?.inheritedModel?.() ?? ").flatMap((f) => [...tree.read(f).matchAll(RESOLVER_RE)].map((m) => [f, m[1]]));
+  if (hits.length !== 1) throw new AnchorMissing(`${hits.length} functions resolveSubagentModel(frontmatterModel, parentModel, toolModel, report, options) opening with options?.inheritedModel?.() ?? parentModel, not one`);
+  const [[at, name]] = hits;
+  if (!new RegExp(`^export \\{[^}]*(?<![\\w$])${escapeRe(name)}(?![\\w$])[^}]*\\}`, "m").test(tree.read(at))) throw new AnchorMissing(`${at}: the subagent model resolution ${name} is not exported`);
+  return `import { ${name === "resolveSubagentModel" ? name : `${name} as resolveSubagentModel`} } from "${specifier(file, at)}";`;
+}
 
 // the module whose getPlanModeModel takes the plan-mode inputs ({ permissionMode, setting,
 // mainLoopModel }) and hands them straight to getPlanModeModelWithWarning (as patch 52 finds it)
@@ -175,8 +191,18 @@ async function worktreeShape(tree) {
   };
 }
 
+// the local name `file` imports startAgentRun under (from the module patch 85 finds it in)
+async function startAgentRunIn(tree, file) {
+  const { file: at, name } = await runStart(tree);
+  const spec = escapeRe(specifier(file, at));
+  const m = new RegExp(`^import \\{([^}]*)\\} from "${spec}";$`, "m").exec(tree.read(file));
+  const local = m?.[1].split(",").map((s) => s.trim().split(/\s+as\s+/)).find(([imported]) => imported === name);
+  if (!local) throw new AnchorMissing(`${file} does not import startAgentRun (${name}) from ${at}`);
+  return local[1] ?? local[0];
+}
+
 // resume, hold and guard: the resume's preparation
-function resumeShape(tree) {
+async function resumeShape(tree) {
   const file = fileWith(tree, RESUME_NEEDLE, "agent/subagents/subagent-resume.js");
   const text = tree.read(file);
   const models = [...text.matchAll(RESUME_MODEL_RE)];
@@ -197,7 +223,7 @@ function resumeShape(tree) {
   const resume = insert(text, resumeAt, resumeLine);
   // the resolution right after: the first startAgentRun past the model, for that model, its warning last
   const tail = text.slice(resumeAt);
-  const run = RUN_RE.exec(tail);
+  const run = RUN_RE(await startAgentRunIn(tree, file)).exec(tail);
   if (!run || run.index > tail.indexOf("\n}\n")) throw new AnchorMissing(`${where}: the model's resolution (\`let <facts> = await startAgentRun({ ... });\`) after the model`);
   const [, rind, facts, args] = run;
   if (!new RegExp(`^ +model: ${escapeRe(model)},$`, "m").test(args)) throw new AnchorMissing(`${where}: startAgentRun is not handed \`model: ${model}\``);
@@ -215,9 +241,14 @@ function resumeShape(tree) {
   const hold = { at: holdAt, replace: lastLine.length, line: `${hind}onModelRestricted: ${HOLD}${handler})`, done: held };
   const guardAt = resumeAt + run.index + run[0].length;
   const guard = insert(text, guardAt, `${rind}let meowCross = resumeChange(${meta}, ${facts}.model, ${isFork}, ${meta}?.isObserver === true); if (meowCross !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", meowCross.kind === "model" ? "subagent_resume_model_changed" : "subagent_resume_provider_changed"); ${release}(); throw new ResumeAgentStateError(meowCross.message); } let meowWhy = runRefusal(${facts}.model, { switches: meowHeld.map((meowCall) => meowCall.args), allowed: isModelAllowed(${facts}.model), main: ${ctx}.rootToolSurface?.mainLoopModel }); if (meowWhy !== null) { ${log}(${opts}.logsRefusals, "subagent_launch", "subagent_resume_model_refused"); ${release}(); throw new ResumeAgentStateError(meowWhy); } for (let meowCall of meowHeld) meowCall(); ${mark("guard")}`);
+  // upstream's allowlist check, imported from the plan-mode module where the resume's module no
+  // longer binds it itself (2.1.337)
+  const allowImport = `import { isModelAllowed } from "${specifier(file, planModeFile(tree))}";`;
+  const upstreamAllows = moduleBound(text.replace(`${allowImport}\n`, ""), "isModelAllowed");
   return {
     key: "resume", file, edits: [resume, hold, guard],
-    imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "resumeChange"), imp(file, "runRefusal")], names: ["ResumeAgentStateError", "logDebug", "isModelAllowed"],
+    imports: [imp(file, "resumedModel"), imp(file, "legacyRecord"), imp(file, "heldCalls"), imp(file, "resumeChange"), imp(file, "runRefusal"), ...(upstreamAllows ? [] : [allowImport])],
+    names: ["ResumeAgentStateError", "logDebug", "isModelAllowed"],
   };
 }
 
@@ -261,7 +292,7 @@ async function teammateShape(tree) {
     key: "teammate", file,
     edits: [{ at: bodyAt, line, done }, before(text, bodyAt + requested.index, guardLine)],
     imports: [imp(file, "resumedModel"), imp(file, "resumeChange"), imp(file, "runRefusal"),
-      `import { resolveSubagentModel } from "${specifier(file, fileWith(tree, "function resolveSubagentModel(frontmatterModel, ", "meowcode-engine.js"))}";`,
+      resolverImport(tree, file),
       `import { getPlanModeModel } from "${specifier(file, planFile)}";`,
       `import { isModelAllowed } from "${specifier(file, planFile)}";`],
     names: ["TelemetrySafeError", "logFeatureFailure", "getEffectiveToolPermissionContext"],
@@ -269,7 +300,7 @@ async function teammateShape(tree) {
 }
 
 async function shapes(tree) {
-  return [recordShape(tree), await worktreeShape(tree), resumeShape(tree), await teammateShape(tree)];
+  return [recordShape(tree), await worktreeShape(tree), await resumeShape(tree), await teammateShape(tree)];
 }
 
 export default {

@@ -10,7 +10,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/84-subagent-model-pin.js";
-import { removeTrees, roundTrip } from "./support/patch-tree.js";
+import { runStart } from "../customize/patches/85-subagent-run-check.js";
+import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
 import { seedGoogle } from "./support/gemini-env.js";
 import { SRC } from "./support/upstream.js";
@@ -33,6 +34,18 @@ const HOLD = "heldCalls(meowHeld, ";
 const present = fs.existsSync(path.join(SRC, RESUME)) && fs.existsSync(path.join(SRC, "meow-subagent-guide.js"));
 const suite = present ? describe : describe.skip;
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+// startAgentRun, found as patch 85 finds it (from 2.1.337 the tree's own name for it is unrelated to it);
+// the resume's module imports it under that name
+const START = present ? (await runStart(treeFrom(SRC, [TRANSCRIPT]))).name : null;
+const startRe = present ? START.replace(/\$/g, "\\$") : "";
+// upstream's resolveSubagentModel(frontmatterModel, parentModel, toolModel, report, options), as patch 84 finds it
+// (by its shape: the five-parameter function opening with the inherited model's fallback; 2.1.337 names it
+// resolveSubagentModelLogged, and the teammate guard imports it as resolveSubagentModel)
+const resolverName = () => {
+  const hits = [...read("meowcode-engine.js").matchAll(/^function ([\w$]+)\(([\w$]+), ([\w$]+), ([\w$]+), ([\w$]+), ([\w$]+)\) \{\n  let [\w$]+ = \(\) => \6\?\.inheritedModel\?\.\(\) \?\? \3;\n/gm)];
+  expect(hits).toHaveLength(1);
+  return hits[0][1];
+};
 const marked = (rel, key) => read(rel).split("\n").filter((l) => l.endsWith(`// meowcode: ${ID} ${key}`));
 const lineOf = (rel, key) => {
   const lines = marked(rel, key);
@@ -111,12 +124,13 @@ suite("a resumed agent stays on its registry model and its provider", () => {
     expect(before[0]).toMatch(new RegExp(`^ *let \\w+ = typeof ${esc(meta)}\\?\\.model === "string" && `));
     // the resolution comes next: startAgentRun for that model, its warning held; the guard right after it
     const between = text.slice(text.indexOf(line) + line.length, text.indexOf(guardLine));
-    const run = /\n( *)let (\w+) = await startAgentRun\(\{\n((?:\1 +[^\n]*\n)*?)\1\}\);\n$/.exec(between);
+    const run = new RegExp(`\\n( *)let (\\w+) = await ${startRe}\\(\\{\\n((?:\\1 +[^\\n]*\\n)*?)\\1\\}\\);\\n$`).exec(between);
     expect(run).not.toBeNull();
     const [, , facts, args] = run;
     expect(args).toMatch(new RegExp(`^ +model: ${esc(model)},$`, "m"));
     expect(args.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^ +onModelRestricted: ${esc(HOLD)}.*\\)$`));
-    expect(between.split("startAgentRun(").length).toBe(2);                      // no other resolution in between
+    expect(between.split(`${START}(`).length).toBe(2);                           // no other resolution in between
+    expect(text).toMatch(new RegExp(`^import \\{[^}]*(?<![\\w$])${startRe}(?![\\w$])[^}]*\\} from "\\.\\./remote/turn-stream-transcript\\.js";$`, "m"));
     const g = /^ *let meowCross = resumeChange\((\w+), (\w+)\.model, (\w+), \1\?\.isObserver === true\); if \(meowCross !== null\) \{ (\w+)\((\w+)\.logsRefusals, "subagent_launch", meowCross\.kind === "model" \? "subagent_resume_model_changed" : "subagent_resume_provider_changed"\); (\w+)\(\); throw new ResumeAgentStateError\(meowCross\.message\); \} let meowWhy = runRefusal\(\2\.model, \{ switches: meowHeld\.map\(\(meowCall\) => meowCall\.args\), allowed: isModelAllowed\(\2\.model\), main: (\w+)\.rootToolSurface\?\.mainLoopModel \}\); if \(meowWhy !== null\) \{ \4\(\5\.logsRefusals, "subagent_launch", "subagent_resume_model_refused"\); \6\(\); throw new ResumeAgentStateError\(meowWhy\); \} for \(let meowCall of meowHeld\) meowCall\(\); /.exec(guardLine);
     expect(g && [g[1], g[2], g[3], g[4], g[5], g[6]]).toEqual([meta, facts, isFork, log, opts, release]);
     // ruling 135 (I2): the check is told the session's main loop model, from the context the
@@ -400,7 +414,8 @@ return ${model};`;
     for (const [rel, names] of [[RESUME, ["resumedModel", "legacyRecord", "heldCalls", "resumeChange", "runRefusal"]], [SEND, ["resumedModel", "resumeChange", "runRefusal"]], [TRANSCRIPT, ["modelRecord", "carriedRecords"]]]) {
       for (const name of names) expect(read(rel), `${rel} ${name}`).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
     }
-    expect(read(SEND)).toMatch(/^import \{ resolveSubagentModel \} from "[./]*meowcode-engine\.js";$/m);
+    const resolver = resolverName();
+    expect(read(SEND)).toMatch(new RegExp(`^import \\{ ${resolver === "resolveSubagentModel" ? resolver : `${resolver.replace(/\$/g, "\\$")} as resolveSubagentModel`} \\} from "[./]*meowcode-engine\\.js";$`, "m"));
     expect(read(SEND)).toMatch(/^import \{ getPlanModeModel \} from "[./]*services\/api\/cloud\/cloud-provider-cache\.js";$/m);
     expect(read(SEND)).toMatch(/^import \{ isModelAllowed \} from "[./]*services\/api\/cloud\/cloud-provider-cache\.js";$/m);
     expect(read(RESUME)).toMatch(/^import \{[^}]*\bisModelAllowed\b[^}]*\} from "[^"]+";$/m);

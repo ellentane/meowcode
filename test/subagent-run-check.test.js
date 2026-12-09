@@ -12,8 +12,8 @@ import "./support/openai-env.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import patch from "../customize/patches/85-subagent-run-check.js";
-import { removeTrees, roundTrip } from "./support/patch-tree.js";
+import patch, { runStart } from "../customize/patches/85-subagent-run-check.js";
+import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
 import { seedGoogle } from "./support/gemini-env.js";
 import { SRC } from "./support/upstream.js";
@@ -43,32 +43,70 @@ const { normalizeSubagentSettings } = present ? await import(path.join(SRC, "meo
 
 afterAll(() => removeTrees());
 
-// startAgentRun as built: its own text, made into a function over stand-ins for the names it reads
-// at module level, the tree's runRefusal and SubagentRefusal among them.
-function startAgentRunAsBuilt() {
+// startAgentRun, found as the patch finds it (by the option only its resolution is handed: from
+// 2.1.337 the tree carries no reliable name for it), with its text and the locals its parameter
+// object binds.
+const found = present ? await runStart(treeFrom(SRC, [TRANSCRIPT])) : null;
+const START = found?.name;
+function startText() {
   const text = read(TRANSCRIPT);
-  const at = text.indexOf("\nasync function startAgentRun({");
+  expect(found.file).toBe(TRANSCRIPT);
+  const at = text.indexOf(`\nasync function ${START}({\n`);
   expect(at).toBeGreaterThan(0);
   const fnText = text.slice(at + 1, text.indexOf("\n}\n", at) + 2);
+  const header = /^async function [\w$]+\(\{\n((?: {2}[^\n]*\n)*?)\}\) \{\n/.exec(fnText);
+  expect(header).not.toBeNull();
+  const local = (key) => new RegExp(`^ {2}${key}: ([\\w$]+),?$`, "m").exec(header[1])?.[1];
+  const locals = Object.fromEntries(["agentDefinition", "model", "toolUseContext", "run", "onModelRestricted"].map((k) => [k, local(k)]));
+  for (const [k, v] of Object.entries(locals)) expect(v, `the local ${k} binds`).toBeString();
+  return { text, fnText, locals };
+}
+
+// startAgentRun as built: its own text, made into a function over stand-ins for the names it reads
+// at module level, the tree's runRefusal and SubagentRefusal among them. The names the carry left
+// minified are read from the function's own shape: the resolution (the call that gives the run's
+// model), the facts call after the check, the display mapping `<map> = <isRaw>(<definition>) ? x => x : <display>`
+// and the helpers its resolution options call.
+function startAgentRunAsBuilt() {
+  const { fnText } = startText();
   expect(fnText).toContain(lineOf("hold"));
   expect(fnText).toContain(lineOf("check"));
-  // `resolve(args)` stands for upstream's resolution: the model it gives, and the switches it reports
-  return ({ resolve, allowed = () => true }) => {
+  const named = (re, what) => {
+    const m = re.exec(fnText);
+    expect(m, what).not.toBeNull();
+    return m.slice(1);
+  };
+  const [gen] = named(/runRefusal\(([\w$]+),/, "the check's resolved model");
+  const [resolver] = named(new RegExp(`^ {2}let ${gen} = ([\\w$]+)\\(`, "m"), "the resolution");
+  const [facts] = named(new RegExp(`^ {2}return ([\\w$]+)\\((?:[\\w$]+\\(${gen}\\)|${gen}), \\{$`, "m"), "the facts call after the check");
+  const [mapName, isRaw, , display] = named(/^ {2}let ([\w$]+) = ([\w$]+)\([\w$]+\) \? ([\w$]+) => \3 : ([\w$]+);$/m, "the display mapping");
+  expect(fnText).toContain(`${mapName}(${gen})`);
+  const [permissionWrap] = named(/getEffectiveToolPermissionContext\(([\w$]+)\(/, "the permission context's wrapper");
+  const [inherited] = named(/inheritedModel: \(\) => ([\w$]+)\(/, "the inherited model");
+  const [mayRunSmall] = named(/mayRunSmall: ([\w$]+)\(/, "the small-model flag");
+  // `resolve(args)` stands for upstream's resolution: the model it gives, and the switches it reports,
+  // each (asked, given, reason) as upstream's resolution calls its warning
+  return ({ resolve, allowed = () => true, shown = (m) => m }) => {
     let calls = [];
     const stands = {
       waitForManagedPolicy: () => undefined,
       AbortError: class extends Error {},
       resolveRunModelContext: (ctx, teammate) => ({ model: ctx.loopModel, teammate }),
       getExploreAgentModel: (def) => def.model,
-      getPlanModeModel: () => "plan-model",
+      getDefaultModel: () => "session-model",
+      isBuiltinAgent: (def) => def.builtin === true,
       getEffectiveToolPermissionContext: () => ({ mode: "default" }),
-      rw: (x) => x,
-      resolveSubagentModelLogged: (frontmatter, parent, tool, warn, source, options) => {
+      [permissionWrap]: (x) => x,
+      [inherited]: () => "inherited-model",
+      [mayRunSmall]: () => false,
+      [isRaw]: (def) => def.fork === true,
+      [display]: shown,
+      [resolver]: (frontmatter, parent, tool, warn, source, options) => {
         const r = resolve({ frontmatter, parent, tool, source, options });
-        for (const pair of r.switches ?? []) warn?.(...pair);
+        for (const [from, given, reason] of r.switches ?? []) warn?.(from, given, reason);
         return r.model;
       },
-      isSameModelIdentity2: (model) => {
+      [facts]: (model) => {
         calls.push(["facts", model]);
         return { model };
       },
@@ -77,10 +115,10 @@ function startAgentRunAsBuilt() {
       SubagentRefusal: guide.SubagentRefusal,
     };
     const fn = new Function(...Object.keys(stands), `return (${fnText});`)(...Object.values(stands));
-    return async ({ run = "spawn", model, onModelRestricted = (...a) => calls.push(["warning", ...a]), definitionModel, main } = {}) => {
+    return async ({ run = "spawn", model, onModelRestricted = (...a) => calls.push(["warning", ...a]), definitionModel, main, definition = {} } = {}) => {
       calls = [];
       try {
-        const facts = await fn({ agentDefinition: { agentType: "probe", model: definitionModel }, model, toolUseContext: { loopModel: "parent-model", abortController: new AbortController(), rootToolSurface: { mainLoopModel: main } }, run, detached: true, onModelRestricted });
+        const facts = await fn({ agentDefinition: { agentType: "probe", model: definitionModel, ...definition }, model, toolUseContext: { loopModel: "parent-model", abortController: new AbortController(), rootToolSurface: { mainLoopModel: main } }, run, detached: true, onModelRestricted });
         return { facts, calls };
       } catch (e) {
         return { refused: e instanceof guide.SubagentRefusal ? e.message : e, calls };
@@ -95,24 +133,35 @@ suite("every agent run is checked where it starts", () => {
   const providersNone = () => guide.setSubagentSettingsReader(() => normalizeSubagentSettings({ subagentProviders: [] }));
 
   test("the hold sits right before the resolution and the check right after it, with startAgentRun's own names", () => {
-    const text = read(TRANSCRIPT);
+    const { text, locals } = startText();
     const hold = lineOf("hold"), check = lineOf("check");
-    const [, warn] = /^ {2}let meowSwitches = \[\]; let meowWarn = (\w+); \1 = \(\.\.\.meowArgs\) => \{ meowSwitches\.push\(meowArgs\); \}; /.exec(hold) ?? [];
-    expect(warn).toBe("onModelRestricted");
-    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\w+), (\w+\(\w+, [\w.]+\))\], inWorkflowRun: \(([^\n]+?)\), main: (\w+)\?\.rootToolSurface\?\.mainLoopModel \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
+    const [, warn] = /^ {2}let meowSwitches = \[\]; let meowWarn = ([\w$]+); \1 = \(\.\.\.meowArgs\) => \{ meowSwitches\.push\(meowArgs\); \}; /.exec(hold) ?? [];
+    expect(warn).toBe(locals.onModelRestricted);
+    const m = /^ {2}let meowWhy = ([\w$]+) === "resume" \? null : runRefusal\(([\w$]+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\([^\n]+?\)|[\w$]+), ([\w$]+\([\w$]+, [\w$.]+\))\], inWorkflowRun: \(([^\n]+?)\), main: ([\w$]+)\?\.rootToolSurface\?\.mainLoopModel \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
     expect(m).not.toBeNull();
-    const [, run, gen, requested, definition, inWorkflowRun, context] = m;
-    expect(context).toBe("toolUseContext");                                   // ruling 135 (I2): the session's main loop model, from the run's own context
-    expect([requested, definition]).toEqual(["requestedModel", "getExploreAgentModel(agentDefinition, modelContext.model)"]);
+    const [, run, gen, askedModel, definition, inWorkflowRun, context] = m;
+    expect(run).toBe(locals.run);
+    expect(context).toBe(locals.toolUseContext);                          // ruling 135 (I2): the session's main loop model, from the run's own context
+    // the run's own requested model, or (2.1.337) none for a built-in agent with a pinned effort, as the resolution is handed it
+    const requested = askedModel.replace(/^\((.*)\)$/, "$1");
+    expect(requested === locals.model || new RegExp(`^[^\\n]+ \\? undefined : ${locals.model.replace(/\$/g, "\\$")}$`).test(requested)).toBe(true);
+    const modelContext = /^ {2}let ([\w$]+) = resolveRunModelContext\(/m.exec(text.slice(text.indexOf(`async function ${START}(`)))?.[1];
+    expect(modelContext).toBeString();
+    expect(definition).toBe(`getExploreAgentModel(${locals.agentDefinition}, ${modelContext}.model)`);
     const between = text.slice(text.indexOf(hold) + hold.length + 1, text.indexOf(check));
     // ruling 135 (I1): the check is told whether the run is a workflow run as the resolution was,
     // with the resolution's own expression (it calls nothing), so the workflow variable counts there only
-    expect(between).toContain(`\n    inWorkflowRun: ${inWorkflowRun},`);
+    expect(between).toContain(`\n    inWorkflowRun: ${inWorkflowRun}`);
     expect(inWorkflowRun).not.toMatch(/[\w$]\s*\(/);                       // no call: repeating it is safe
-    // `asked` is the resolution's own third and first arguments, in upstream's order of precedence
+    // `asked` is the resolution's own third and first arguments, in upstream's order of precedence; the
+    // warning it is handed reaches the original handler (2.1.337: mapped for display, <warn> && ((a, b, c) => <warn>(a, <map>(b), c)))
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    expect(between).toMatch(new RegExp(`^ {2}let ${gen} = resolveSubagentModelLogged\\(${esc(definition)}, \\w+\\.model, ${requested}, ${warn}, ${run} === "spawn" \\|\\| ${run} === "resume" \\? ${run} : undefined, \\{\\n(?: {4}[^\\n]*\\n)+ {2}\\}\\);\\n$`));
-    expect(text.slice(text.indexOf(check) + check.length + 1).split("\n")[0]).toBe(`  return isSameModelIdentity2(${gen}, {`);
+    const resolution = new RegExp(`^ {2}let ${esc(gen)} = ([\\w$]+)\\(${esc(definition)}, [\\w$]+\\.model, ${esc(requested)}, (${esc(warn)}|${esc(warn)} && \\(\\(([\\w$]+), ([\\w$]+), ([\\w$]+)\\) => ${esc(warn)}\\(\\3, [\\w$]+\\(\\4\\), \\5\\)\\)), ${esc(run)} === "spawn" \\|\\| ${esc(run)} === "resume" \\? ${esc(run)} : undefined, \\{\\n(?: {4}[^\\n]*\\n)+ {2}\\}\\);\\n$`).exec(between);
+    expect(resolution).not.toBeNull();
+    // the call is upstream's resolution of the run's model (the logged one, over resolveSubagentModelLogged)
+    expect(read("meowcode-engine.js")).toMatch(new RegExp(`^function ${esc(resolution[1])}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+)\\) \\{\\n  if \\(\\5 === undefined\\) \\{\\n    return resolveSubagentModelLogged\\(\\1, \\2, \\3, \\4, \\6\\);`, "m"));
+    // right after the check, the run's facts are fetched for the model as displayed
+    expect(text.slice(text.indexOf(check) + check.length + 1).split("\n")[0]).toMatch(new RegExp(`^ {2}return [\\w$]+\\((?:[\\w$]+\\(${esc(gen)}\\)|${esc(gen)}), \\{$`));
     for (const name of ["runRefusal", "SubagentRefusal"]) expect(text).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
     expect(text).toMatch(/^import \{[^}]*\bisModelAllowed\b[^}]*\} from "[./]*services\/api\/cloud\/cloud-provider-cache\.js";$/m);
     // the resume's preparation, which the check leaves to patch 84, passes "resume"
@@ -129,12 +178,12 @@ suite("every agent run is checked where it starts", () => {
         if (e.isDirectory()) { if (e.name !== "node_modules" && e.name !== "vendor") walk(r); continue; }
         if (!e.name.endsWith(".js")) continue;
         const text = fs.readFileSync(path.join(SRC, r), "utf8");
-        if (!/\bstartAgentRun\(/.test(text) || r === TRANSCRIPT) continue;
+        if (!new RegExp(`(?<![\\w$.])${START.replace(/\$/g, "\\$")}\\(`).test(text) || r === TRANSCRIPT) continue;
         callers.push(r);
         // the one startAgentRun, imported from the transcript module
-        const from = new RegExp(`^import \\{[^}]*\\bstartAgentRun\\b[^}]*\\} from "([^"]+)";$`, "m").exec(text)?.[1];
+        const from = new RegExp(`^import \\{[^}]*(?<![\\w$])${START.replace(/\$/g, "\\$")}(?![\\w$])[^}]*\\} from "([^"]+)";$`, "m").exec(text)?.[1];
         expect(from && path.posix.join(path.posix.dirname(r), from), r).toBe(TRANSCRIPT);
-        expect(text, r).not.toMatch(/function startAgentRun\(/);
+        expect(text, r).not.toMatch(new RegExp(`function ${START.replace(/\$/g, "\\$")}\\(`));
       }
     };
     walk("");
@@ -146,12 +195,39 @@ suite("every agent run is checked where it starts", () => {
   });
 
   test("C1: a model of ours switched to the GPT parent's is refused before the facts are fetched, its warning never given", async () => {
-    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol", switches: [["opus", "gpt-6.2-sol"]] }) });
+    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol", switches: [["opus", "gpt-6.2-sol", "parent_inherit"]] }) });
     expect(await start({ model: "opus" })).toEqual({ refused: NO_SWITCH("opus", "GPT-6.2-Sol"), calls: [] });
   });
   test("a switch within one provider goes on, its warning given before the facts", async () => {
-    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "claude-sonnet-5-5", switches: [["opus", "claude-sonnet-5-5"]] }) });
-    expect(await start({ model: "opus" })).toEqual({ facts: { model: "claude-sonnet-5-5" }, calls: [["warning", "opus", "claude-sonnet-5-5"], ["facts", "claude-sonnet-5-5"]] });
+    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "claude-sonnet-5-5", switches: [["opus", "claude-sonnet-5-5", "family_step_down"]] }) });
+    expect(await start({ model: "opus" })).toEqual({ facts: { model: "claude-sonnet-5-5" }, calls: [["warning", "opus", "claude-sonnet-5-5", "family_step_down"], ["facts", "claude-sonnet-5-5"]] });
+  });
+  // 2.1.337 maps the resolved model for display (upstream's: an alias to its concrete model, a registry id
+  // as it is; a fork's own run is unmapped): the check judges the model the resolution gave, and the
+  // warning and the facts see it mapped, as upstream's own did
+  test("the check judges the resolved model, while the warning and the facts see it as mapped (a fork's own run unmapped)", async () => {
+    const shown = (m) => (m === "sonnet" ? "claude-sonnet-5-5" : m);
+    const mapped = startAgentRunAsBuilt()({ resolve: () => ({ model: "sonnet", switches: [["opus", "sonnet", "family_step_down"]] }), shown });
+    expect(await mapped({ model: "opus" })).toEqual({ facts: { model: "claude-sonnet-5-5" }, calls: [["warning", "opus", "claude-sonnet-5-5", "family_step_down"], ["facts", "claude-sonnet-5-5"]] });
+    expect(await mapped({ model: "opus", definition: { fork: true } })).toEqual({ facts: { model: "sonnet" }, calls: [["warning", "opus", "sonnet", "family_step_down"], ["facts", "sonnet"]] });
+    // a refusal is made on the resolution's own model and pairs, mapped or not, and shows no warning
+    const crossing = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol", switches: [["opus", "gpt-6.2-sol", "parent_inherit"]] }), shown });
+    expect(await crossing({ model: "opus" })).toEqual({ refused: NO_SWITCH("opus", "GPT-6.2-Sol"), calls: [] });
+    expect(await crossing({ model: "opus", definition: { fork: true } })).toEqual({ refused: NO_SWITCH("opus", "GPT-6.2-Sol"), calls: [] });
+  });
+  // the resolution is not handed the run's model for a built-in agent with a pinned effort, and the check asks as it does
+  test("a built-in agent with a pinned effort asks for no model: the run's own is not a choice, one of its definition's is", async () => {
+    seedOpenAI(configDir, { rows: [...ROWS, NEW_ROW] }); _resetRegistry();
+    const seen = [];
+    const start = startAgentRunAsBuilt()({ resolve: (args) => { seen.push(args.tool); return { model: "gpt-7-new" }; } });
+    const pinned = { builtin: true, pinnedEffort: "high" };
+    expect(await start({ model: "gpt-7-new", definition: pinned })).toEqual({ facts: { model: "gpt-7-new" }, calls: [["facts", "gpt-7-new"]] });
+    expect(seen).toEqual([undefined]);
+    expect(await start({ model: "gpt-7-new", definition: { builtin: true } })).toEqual({ refused: NO_FACTS("GPT-7-New"), calls: [] });
+    expect(await start({ model: "gpt-7-new", definition: { pinnedEffort: "high" } })).toEqual({ refused: NO_FACTS("GPT-7-New"), calls: [] });
+    expect(await start({ definitionModel: "gpt-7-new", definition: pinned })).toEqual({ refused: NO_FACTS("GPT-7-New"), calls: [] });
+    // (the resolution was handed the run's model but for the pinned built-in agent)
+    expect(seen).toEqual([undefined, "gpt-7-new", "gpt-7-new", undefined]);
   });
   test("I1: an observer, a forked skill or a fork on GPT with Subagent providers none is refused, whatever chose the model", async () => {
     providersNone();
@@ -182,8 +258,8 @@ suite("every agent run is checked where it starts", () => {
   });
   test("a resume is left to its preparation (patch 84's guard): nothing refused here, its warnings handed on at once", async () => {
     providersNone();
-    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol", switches: [["opus", "gpt-6.2-sol"]] }) });
-    expect(await start({ run: "resume", model: "opus" })).toEqual({ facts: { model: "gpt-6.2-sol" }, calls: [["warning", "opus", "gpt-6.2-sol"], ["facts", "gpt-6.2-sol"]] });
+    const start = startAgentRunAsBuilt()({ resolve: () => ({ model: "gpt-6.2-sol", switches: [["opus", "gpt-6.2-sol", "parent_inherit"]] }) });
+    expect(await start({ run: "resume", model: "opus" })).toEqual({ facts: { model: "gpt-6.2-sol" }, calls: [["warning", "opus", "gpt-6.2-sol", "parent_inherit"], ["facts", "gpt-6.2-sol"]] });
     // a rebuilt agent is not a resume: its callers turn a refusal into their own
     expect(await start({ run: "rebuild", model: "opus" })).toEqual({ refused: NO_SWITCH("opus", "GPT-6.2-Sol"), calls: [] });
   });
@@ -269,9 +345,9 @@ suite("every agent run is checked where it starts", () => {
     expect(text.split("markAgentAsObserver(").length - 1).toBe(2); // the definition and the call
     const at = text.indexOf(lines[0]);
     const before = text.slice(0, at);
-    const start = before.lastIndexOf("    let u = await startAgentRun({\n");
+    const start = before.lastIndexOf(`    let u = await ${START}({\n`);
     expect(start).toBeGreaterThan(before.lastIndexOf("  async spawnFirstRun({"));
-    expect(before.slice(start)).toMatch(/^ {4}let u = await startAgentRun\(\{\n(?: {6}[^\n]*\n)+ {4}\}\);\n$/);
+    expect(before.slice(start)).toMatch(new RegExp(`^ {4}let u = await ${START.replace(/\$/g, "\\$")}\\(\\{\\n(?: {6}[^\\n]*\\n)+ {4}\\}\\);\\n$`));
     expect(before.slice(start)).not.toContain("observerTaskId");
     expect(text.slice(at + lines[0].length + 1).split("\n")[0]).toBe("    let f = u.model;");
   });

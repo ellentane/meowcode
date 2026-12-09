@@ -6,7 +6,9 @@
 // refuses ran on its GPT parent's model (upstream inherits the parent's model in its place, with
 // only a passing notice), and "Subagent providers: none" did not stop a GPT skill. Every one of
 // them starts in startAgentRun, which resolves the run's model with upstream's
-// resolveSubagentModelLogged. Two lines there, each ending `// meowcode: subagent-run-check <key>`:
+// resolveSubagentModelLogged. From 2.1.337 the carry gives both other names (startAgentRun is
+// found by the auto-mode option its resolution is handed, `leavesAutoModeUnchecked: `, and the
+// resolution by its shape). Two lines there, each ending `// meowcode: subagent-run-check <key>`:
 //   hold   right before the resolution: the restricted-model warning the run was handed
 //          (onModelRestricted, upstream's notice that it put another model in place of the one
 //          asked for) is kept aside, and the resolution gets one that records each (asked, given)
@@ -52,8 +54,9 @@ import { AnchorMissing, ensureImport, escapeRe, fileWith, functionContaining, pa
 const ID = "subagent-run-check";
 const mark = (key) => `// meowcode: ${ID} ${key}`;
 const MODULE = "meow-subagent-guide.js";
-// the run's model resolution, in startAgentRun only (the engine declares it as a function)
-const NEEDLE = "= resolveSubagentModelLogged(";
+// startAgentRun, by the option only its model resolution is handed (the run's own permission mode
+// decides whether auto mode leaves a model unchecked)
+const NEEDLE = "leavesAutoModeUnchecked: ";
 // the resume's preparation (patch 84's needle) and its run, which the check leaves to patch 84
 const RESUME_NEEDLE = '"observer_resume_sidecar_unconfirmed"';
 const RESUME_RUN_RE = /^ +run: \w+\.isResume \? "resume" : "rebuild",$/m;
@@ -97,6 +100,12 @@ function ownLines(text, n, where, what) {
 }
 const imports = (file, names) => names.map((name) => `import { ${name} } from "${specifier(file, MODULE)}";`);
 
+// startAgentRun: the module that declares it and its name there (patch 84 reads it too)
+export async function runStart(tree) {
+  const { file, name } = await functionContaining(tree, NEEDLE);
+  return { file, name };
+}
+
 // startAgentRun: the hold and check lines around its model resolution
 async function runShape(tree) {
   const fn = await functionContaining(tree, NEEDLE);
@@ -118,17 +127,32 @@ async function runShape(tree) {
   // 135): the root tool surface's, as upstream's own run model context reads it for a teammate
   if (!/^ +rootToolSurface: (\w+),\n(?:[^\n]*\n)*? +model: \1\.mainLoopModel,$/m.test(text)) throw new AnchorMissing(`${file}: upstream's run model context no longer reads \`rootToolSurface: <surface>\` and \`model: <surface>.mainLoopModel\``);
   const body = node.body.body.filter((n) => !isOurs(text, n));
-  const at = body.findIndex((n) => n.type === "VariableDeclaration" && n.declarations.length === 1 && n.declarations[0].init?.type === "CallExpression" && id(n.declarations[0].init.callee, "resolveSubagentModelLogged"));
+  // the resolution: `let <model> = <resolveSubagentModelLogged>(<definition's model>, <parent>, <asked>,
+  // <warning>, <source>, { inWorkflowRun: ..., ... });`, the one call handed an `inWorkflowRun` option
+  const isResolution = (n) => {
+    const call = n.type === "VariableDeclaration" && n.declarations.length === 1 && id(n.declarations[0].id) ? n.declarations[0].init : null;
+    const options = call?.type === "CallExpression" && id(call.callee) && call.arguments.length >= 4 ? call.arguments.at(-1) : null;
+    return options?.type === "ObjectExpression" && options.properties.some((q) => q.type === "ObjectProperty" && !q.computed && id(q.key, "inWorkflowRun"));
+  };
+  const resolutions = body.filter(isResolution);
+  if (resolutions.length !== 1) throw new AnchorMissing(`${where}: ${resolutions.length} statements read \`let <model> = resolveSubagentModelLogged(..., { inWorkflowRun: ..., ... });\`, not one`);
+  const at = body.indexOf(resolutions[0]);
   const resolution = body[at];
-  if (!resolution || !id(resolution.declarations[0].id)) throw new AnchorMissing(`${where}: no \`let <model> = resolveSubagentModelLogged(...);\``);
   const gen = resolution.declarations[0].id.name;
   const args = resolution.declarations[0].init.arguments;
-  if (args.filter((a) => id(a, warn)).length !== 1) throw new AnchorMissing(`${where}: the resolution is not handed ${warn} once`);
-  // what the run asks to resolve: the requested model (its third argument) and the definition's
-  // model (its first: `<fn>(<definition>, <expression>)`, which reads the definition and the
-  // settings only, so the check reads it again as the resolution was handed it)
+  // the warning: handed as it is, or (2.1.337) mapped, `<warn> && ((a, b, c) => <warn>(a, <map>(b), c))`
+  const warns = args.filter((a) => nodesUnder(a).some((n) => id(n, warn)));
+  const handed = warns.length === 1 && (id(warns[0], warn) || (warns[0].type === "LogicalExpression" && warns[0].operator === "&&" && id(warns[0].left, warn) && warns[0].right.type === "ArrowFunctionExpression"));
+  if (!handed) throw new AnchorMissing(`${where}: the resolution is not handed ${warn} once (as \`${warn}\` or \`${warn} && (<arrow>)\`)`);
+  // what the run asks to resolve: the requested model (its third argument: the requested model, or
+  // from 2.1.337 `<test> ? undefined : <requested>`, a test that assigns nothing) and the
+  // definition's model (its first: `<fn>(<definition>, <expression>)`, which reads the definition
+  // and the settings only); the check reads both again as the resolution was handed them
   const [defArg, , askArg] = args;
-  if (!id(askArg, requested)) throw new AnchorMissing(`${where}: the resolution's third argument is not ${requested}`);
+  const pinned = askArg?.type === "ConditionalExpression" && id(askArg.consequent, "undefined") && id(askArg.alternate, requested)
+    && nodesUnder(askArg.test).every((n) => !n.type.includes("Assignment") && !n.type.includes("Update") && !n.type.includes("Await"));
+  if (!id(askArg, requested) && !pinned) throw new AnchorMissing(`${where}: the resolution's third argument is neither ${requested} nor \`<test> ? undefined : ${requested}\``);
+  const askText = text.slice(askArg.start, askArg.end);
   if (defArg?.type !== "CallExpression" || !id(defArg.callee) || defArg.arguments.length !== 2 || !id(defArg.arguments[0], definition) || !["MemberExpression", "Identifier"].includes(defArg.arguments[1].type) || nodesUnder(defArg.arguments[1]).some((n) => n.type.includes("Call")))
     throw new AnchorMissing(`${where}: the resolution's first argument is not \`<fn>(${definition}, <name or member>)\``);
   const defText = text.slice(defArg.start, defArg.end);
@@ -142,17 +166,20 @@ async function runShape(tree) {
   const workflowText = text.slice(flag[0].value.start, flag[0].value.end);
   // the warning is used by the resolution alone, so the hold sees every warning the run gives
   const uses = body.flatMap((n) => nodesUnder(n)).filter((n) => id(n, warn)).length;
-  if (uses !== 1) throw new AnchorMissing(`${where}: ${warn} is used ${uses} times in its body, not once (by the resolution)`);
-  // right after the resolution, the run's facts are fetched for that model: `return <facts>(<model>, ...)`
+  const own = nodesUnder(warns[0]).filter((n) => id(n, warn)).length;
+  if (uses !== own) throw new AnchorMissing(`${where}: ${warn} is used ${uses - own} times in its body outside the resolution, not never`);
+  // right after the resolution, the run's facts are fetched for that model: `return <facts>(<model>, ...)`,
+  // or (2.1.337) for the model as mapped, `return <facts>(<map>(<model>), ...)`
   const next = body[at + 1];
-  if (next?.type !== "ReturnStatement" || next.argument?.type !== "CallExpression" || !id(next.argument.arguments[0], gen)) throw new AnchorMissing(`${where}: the resolution is not followed by \`return <facts>(${gen}, ...)\``);
+  const first = next?.type === "ReturnStatement" && next.argument?.type === "CallExpression" ? next.argument.arguments[0] : null;
+  if (!id(first, gen) && !(first?.type === "CallExpression" && first.arguments.length === 1 && id(first.arguments[0], gen))) throw new AnchorMissing(`${where}: the resolution is not followed by \`return <facts>(${gen}, ...)\``);
   // the run a resume passes, which the check leaves to patch 84's guard, and a teammate's turn
   for (const kind of ["resume", "teammate_turn"]) if (!text.slice(node.start, node.end).includes(`${run} === "${kind}"`)) throw new AnchorMissing(`${where} no longer tells a ${kind} by \`${run} === "${kind}"\``);
   const resumeFile = fileWith(tree, RESUME_NEEDLE, "agent/subagents/subagent-resume.js");
   if (!RESUME_RUN_RE.test(tree.read(resumeFile))) throw new AnchorMissing(`${resumeFile}: the resume's preparation no longer starts its run with \`run: <opts>.isResume ? "resume" : "rebuild",\``);
   const { start, end, ind } = ownLines(text, resolution, where, "the resolution");
   const hold = `${ind}let meowSwitches = []; let meowWarn = ${warn}; ${warn} = (...meowArgs) => { meowSwitches.push(meowArgs); }; ${mark("hold")}`;
-  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${requested}, ${defText}], inWorkflowRun: (${workflowText}), main: ${context}?.rootToolSurface?.mainLoopModel }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
+  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${askText === requested ? requested : `(${askText})`}, ${defText}], inWorkflowRun: (${workflowText}), main: ${context}?.rootToolSurface?.mainLoopModel }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
   return {
     file, text, where, name: fn.name,
     edits: [
