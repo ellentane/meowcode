@@ -136,6 +136,7 @@ const docsFetch = (fail = []) => async (url) => {                     // the rec
   return name && !fail.includes(name) ? new Response(page(name)) : new Response("missing", { status: 404 });
 };
 const LIST = readForeignModels().filter((m) => ["gpt-6.2-sol", "gpt-6.1-sol"].includes(m.id));
+const BOTH = [...LIST, ...readForeignModels("google")];   // the models of both foreign providers, for a run of every source
 const NONE = { DOCS_FACTS: {}, FOREIGN_DOCS: [] };
 
 test("generateForeign: facts from the pages, advice from the cached ask", async () => {
@@ -255,6 +256,19 @@ test("a module that can't be read is left as it is, other providers' rows and al
   const r = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: LIST });
   expect(r).toMatchObject({ status: "failed", why: expect.stringMatching(/can't be read as a facts module/) }); expect(fs.readFileSync(file, "utf8")).toBe(broken);
 });
+test("refreshForeignFacts refuses the committed facts module before it reads or writes anything", async () => {
+  const before = fs.readFileSync(FACTS_MODULE, "utf8"), f = bothFetch(), ask = fakeAsk();
+  const r = await refreshForeignFacts({ file: FACTS_MODULE, force: true, fetchImpl: f, ask, dir: tmp("gfacts-"), listOverride: LIST });
+  expect(r).toEqual({ status: "failed", why: `a test may not write ${FACTS_MODULE}`, cost: 0, file: FACTS_MODULE });
+  expect(f.fetched).toEqual([]); expect(ask.prompts).toEqual([]); expect(fs.readFileSync(FACTS_MODULE, "utf8")).toBe(before);
+});
+test("a list override without a source's models fails that source, which never reads the real list", async () => {
+  const dir = tmp("gfacts-"), f = bothFetch(), files = { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") };
+  const rs = await refreshGuides([HAIKU], { fetchImpl: f, ask: fakeAsk(), dir, files, listOverride: LIST });
+  expect(rs.map((r) => r.status)).toEqual(["written", "written", "failed"]);
+  expect(rs[2].why).toMatch(/names no model/); expect(fs.existsSync(files.google)).toBe(false);
+  expect(f.fetched.filter((u) => u.includes("aistudio.google.com"))).toEqual([]);
+});
 test("a refresh that fails leaves the file and never throws", async () => {
   const file = path.join(tmp("gfacts-"), "facts.js"); fs.writeFileSync(file, "export const DOCS_FACTS = {};\n");
   const r = await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: [] });
@@ -264,7 +278,7 @@ test("a refresh that fails leaves the file and never throws", async () => {
 test("the sources run for bun fork guide and an update; each written file is settled once", async () => {
   const repo = gitRepo(["m.js", "f.js", "g.js"]);                                 // placeholders committed on main first
   const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js"), google: path.join(repo, "g.js") };
-  const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: LIST });
+  const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: BOTH });
   expect(rs.map((r) => [r.provider, r.status, r.file])).toEqual([["anthropic", "written", files.anthropic], ["openai", "written", files.openai], ["google", "written", files.google]]);
   expect(SOURCES.map((s) => s.provider)).toEqual(["anthropic", "openai", "google"]);
   expect(settleGuides(rs, { ok: true, version: "2.1.999", repo })).toEqual(["committed", "committed", "committed"]);   // three files here: three commits
@@ -285,7 +299,7 @@ test("the sources share one time budget: the second gets what the first left", a
   // the Claude model step takes 30 s of a 50 s budget, leaving the GPT source less than one ask needs
   const ask = async (p, o) => { if (!/gpt: |gemini: /.test(p)) offset += 30_000; return fakeAsk()(p, o); };
   try {
-    const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask, dir, budget: 50_000, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") }, listOverride: LIST });
+    const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask, dir, budget: 50_000, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") }, listOverride: BOTH });
     expect(rs[0].status).toBe("written");
     expect(rs[1].kept.map((k) => k.why)).toEqual(["advice: the guide step ran out of time", "advice: the guide step ran out of time"]);
   } finally { clock.mockRestore(); }
@@ -295,20 +309,20 @@ test("a forced run gives each source its own budget", async () => {
   const clock = spyOn(Date, "now").mockImplementation(() => start + offset);
   const ask = async (p, o) => { if (!/gpt: |gemini: /.test(p)) offset += 30_000; return fakeAsk()(p, o); };
   try {
-    const rs = await refreshGuides([HAIKU], { force: true, fetchImpl: bothFetch(), ask, dir, budget: 50_000, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") }, listOverride: LIST });
+    const rs = await refreshGuides([HAIKU], { force: true, fetchImpl: bothFetch(), ask, dir, budget: 50_000, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") }, listOverride: BOTH });
     expect(rs.map((r) => r.status)).toEqual(["written", "written", "written"]); expect(rs[1].kept).toEqual([]); expect(rs[2].kept).toEqual([]);
   } finally { clock.mockRestore(); }
 });
 test("a failed build puts every written file back", async () => {
   const repo = gitRepo(["m.js", "f.js", "g.js"]);
   const files = { anthropic: path.join(repo, "m.js"), openai: path.join(repo, "f.js"), google: path.join(repo, "g.js") };
-  const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: LIST });
+  const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: BOTH });
   expect(settleGuides(rs, { ok: false, version: "2.1.999", repo })).toEqual(["restored", "restored", "restored"]);
   for (const f of Object.values(files)) expect(fs.readFileSync(f, "utf8")).toBe(PLACEHOLDER);
 });
 test("the GPT advice is condensed against the Claude lineup the same run just wrote", async () => {
   const ask = fakeAsk(), dir = tmp("gfacts-");
-  await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask, dir, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") }, listOverride: LIST });
+  await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask, dir, files: { anthropic: path.join(dir, "m.js"), openai: path.join(dir, "f.js"), google: path.join(dir, "g.js") }, listOverride: BOTH });
   const gptPrompt = ask.prompts.find((p) => p.includes("gpt: GPT-6.1 Sol"));
   expect(gptPrompt).toContain("haiku: Claude Haiku 5.5");                          // the lineup the Anthropic source returned, HAIKU only
   for (const d of MODEL_DOCS.filter((d) => d.family !== "haiku")) expect(gptPrompt).not.toContain(`${d.family}: ${d.name}`);

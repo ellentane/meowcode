@@ -37,12 +37,10 @@ export const SOURCES = [
 // The module two foreign sources write, when both wrote it in one run.
 const FOREIGN_SUBJECT = (version) => `chore(customize): regenerate the foreign docs facts for ${version}`;
 
-// A `listOverride` (tests) is the models of one or more providers; a source gets its own provider's.
-const listFor = (provider, list) => {
-  if (!Array.isArray(list)) return list;
-  const own = list.filter((m) => m?.provider === provider);
-  return own.length ? own : undefined;
-};
+// A `listOverride` (tests) is the models of one or more providers; a source gets its own provider's,
+// and an empty list when the override has none of its models (the source then names no model and
+// fails, rather than reading the real list).
+const listFor = (provider, list) => (Array.isArray(list) ? list.filter((m) => m?.provider === provider) : list);
 
 // Each source's result, in SOURCES order, with its `provider` and `file`. `files` puts a source's
 // module elsewhere (tests); the other options go to every source. `budget` is the whole step's,

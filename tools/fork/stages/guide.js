@@ -266,12 +266,23 @@ export function brandLeft(text) {
 // the inputs hash a generated file records
 export const recordedInputs = (text) => /^export const MODEL_DOCS_INPUTS = "([0-9a-f]+)";$/m.exec(text ?? "")?.[1] ?? null;
 
+// A test process (MEOWCODE_TEST=1, test/support/preload.js) may not write a generated module of the
+// repository: a test that forgot to point a source at a scratch file would rewrite the committed one.
+// The reason, or null when the write is allowed.
+export function testWriteRefusal(file, { env = process.env, repo = REPO } = {}) {
+  if (env.MEOWCODE_TEST !== "1") return null;
+  const rel = path.relative(repo, path.resolve(file));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)) ? `a test may not write ${path.resolve(file)}` : null;
+}
+
 // Regenerate `file` for `models`. `force`: regenerate even when the inputs are unchanged (the
 // advice still comes from the cache). `budget`: the most time the whole step may take, so an
 // update holding the run lock isn't held up for long by the docs or the model. Never throws: a
 // failure leaves the file as it was.
 //   -> {status: "written" | "unchanged" | "failed", why?, cost, entries?, urls?}
 export async function refreshGuide(models, { file = MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide"), budget = BUDGET } = {}) {
+  const refused = testWriteRefusal(file);
+  if (refused) return { status: "failed", why: refused, cost: 0 };
   try {
     const deadline = Date.now() + budget;
     if (!models.length) throw new Error("the release names no model of the guide's families");

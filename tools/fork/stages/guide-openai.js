@@ -20,7 +20,7 @@ import { at } from "../lib/store.js";
 import { cachedAsk } from "../lib/ask.js";
 import { getDoc } from "../lib/docs.js";
 import { brand } from "./notes.js";
-import { LIMITS, PLAIN, ADVICE_MODEL, ADVICE_SCHEMA, isAdvice, ASK_TIMEOUT, BUDGET, MIN_ASK, brandLeft } from "./guide.js";
+import { LIMITS, PLAIN, ADVICE_MODEL, ADVICE_SCHEMA, isAdvice, ASK_TIMEOUT, BUDGET, MIN_ASK, brandLeft, testWriteRefusal } from "./guide.js";
 import { MODEL_DOCS } from "../../../customize/added/src/meow-subagent-models.js";
 
 export const FOREIGN_MODELS_FILE = path.join(REPO, "tools/fork/foreign-models.json");
@@ -382,6 +382,8 @@ function mergeProvider(committed, provider, facts, docs) {
 // throws: a failure leaves the file as it was.
 //   -> {status: "written" | "unchanged" | "failed", why?, cost, kept?, file}
 export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide"), budget = BUDGET, claude = MODEL_DOCS, listOverride, source: vendor = OPENAI_SOURCE } = {}) {
+  const refused = testWriteRefusal(file);
+  if (refused) return { status: "failed", why: refused, cost: 0, file };
   try {
     const deadline = Date.now() + budget;
     const list = listOverride ?? readForeignModels(vendor.provider);

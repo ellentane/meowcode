@@ -7,7 +7,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import {
   LLMS_URL, OVERVIEW_URL, parseModelPage, lineupNote, readDocs, generate, refreshGuide, guideForUpdate,
-  renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft, entryProblems, settleGuide,
+  renderModule, recordedInputs, releaseModelsIn, advicePrompt, brandLeft, entryProblems, settleGuide, testWriteRefusal, MODULE,
 } from "../tools/fork/stages/guide.js";
 import { askClaude, cachedAsk, askHash, promptHash } from "../tools/fork/lib/ask.js";
 import { MEASURED } from "../customize/added/src/meow-subagent-measured.js";
@@ -385,5 +385,23 @@ describe("after the update's build", () => {
     expect(main.git("status", "--porcelain")).toBe("");
     expect(settleGuide({ status: "failed", file: main.file }, { ok: true, version: "2.1.999", repo: main.dir })).toBe(null);
     expect(settleGuide(null, { ok: true, version: "2.1.999", repo: main.dir })).toBe(null);
+  });
+});
+
+describe("a test may not write the repository's generated modules", () => {
+  test("testWriteRefusal: inside the repo while MEOWCODE_TEST=1, never outside it or without the mark", () => {
+    const env = { MEOWCODE_TEST: "1" }, repo = "/r/repo";
+    expect(testWriteRefusal("/r/repo/customize/added/src/m.js", { env, repo })).toBe("a test may not write /r/repo/customize/added/src/m.js");
+    expect(testWriteRefusal("/r/repo/../repo/x.js", { env, repo })).toMatch(/^a test may not write/);
+    expect(testWriteRefusal("/r/repo", { env, repo })).toMatch(/^a test may not write/);
+    for (const f of ["/tmp/x.js", "/r/repo-other/x.js", "/r/x.js"]) expect(testWriteRefusal(f, { env, repo })).toBeNull();
+    expect(testWriteRefusal("/r/repo/x.js", { env: {}, repo })).toBeNull();
+    expect(testWriteRefusal("/r/repo/x.js", { env: { MEOWCODE_TEST: "0" }, repo })).toBeNull();
+  });
+  test("refreshGuide refuses the committed module before it reads or writes anything", async () => {
+    const before = fs.readFileSync(MODULE, "utf8"), f = docsFetch(), ask = fakeAsk();
+    const r = await refreshGuide([HAIKU], { file: MODULE, force: true, fetchImpl: f, ask, dir: tmp("g-") });
+    expect(r).toEqual({ status: "failed", why: `a test may not write ${MODULE}`, cost: 0 });
+    expect(f.fetched).toEqual([]); expect(ask.prompts).toEqual([]); expect(fs.readFileSync(MODULE, "utf8")).toBe(before);
   });
 });
