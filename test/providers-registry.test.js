@@ -5,7 +5,7 @@ import path from "node:path";
 import { windowsFile } from "./support/provider-env.js";
 import {
   FOREIGN_FORKS_OFF, addForeignEntries, buildRegistry, catalogEntryFor, contextWindowOf, foreignAnswer,
-  effectiveSubagentProviders, foreignForkOff, foreignProviderOf, learnContextWindow, providerInfo, registryEntries, registryEntry, _resetRegistry,
+  effectiveSubagentProviders, subagentProvidersSaved, foreignForkOff, foreignProviderOf, learnContextWindow, providerInfo, registryEntries, registryEntry, _resetRegistry,
 } from "../customize/added/src/meow-models.js";
 import { DOCS_FACTS } from "../customize/added/src/meow-models-facts.js";
 
@@ -164,4 +164,10 @@ test("the effective subagent providers: openai when signed in at start, unless s
   expect(effectiveSubagentProviders({ subagentProviders: ["openai", "google"] }, at(false))).toEqual(["openai", "google", "fake"]);
   const saved = process.env.MEOWCODE_FAKE_PROVIDER; delete process.env.MEOWCODE_FAKE_PROVIDER;
   try { expect(effectiveSubagentProviders({ subagentProviders: null }, at(true))).toEqual(["openai"]); } finally { process.env.MEOWCODE_FAKE_PROVIDER = saved; }
+});
+
+// Ruling 133: a list is saved when the raw setting is an array, [] ("none") included; unset is null
+test("the subagent providers are saved only when the setting is a list", () => {
+  for (const v of [[], ["openai"], ["openai", "google"]]) expect(subagentProvidersSaved({ subagentProviders: v }), JSON.stringify(v)).toBe(true);
+  for (const s of [{ subagentProviders: null }, { subagentProviders: undefined }, {}, null, undefined]) expect(subagentProvidersSaved(s), JSON.stringify(s)).toBe(false);
 });

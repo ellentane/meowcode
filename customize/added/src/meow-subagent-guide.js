@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { MODEL_DOCS } from "./meow-subagent-models.js";
 import { MEASURED, SCORES_NOTE } from "./meow-subagent-measured.js";
-import { FOREIGN_ALIASES, aliasTarget, effectiveSubagentProviders, foreignProviderOf, isForeignAlias, providerInfo, registryEntry, signedInAtStart, signedInNow, unlistedRefusal } from "./meow-models.js";
+import { FOREIGN_ALIASES, aliasTarget, effectiveSubagentProviders, foreignProviderOf, isForeignAlias, providerInfo, registryEntry, signedInAtStart, signedInNow, subagentProvidersSaved, unlistedRefusal } from "./meow-models.js";
 import { FOREIGN_DOCS } from "./meow-models-facts.js";
 import { queueProviderNotice } from "./meow-cache-monitor.js";
 
@@ -90,6 +90,28 @@ function readSettingsNow() {
   }
 }
 
+// The env variables that name a subagent's model (upstream's getSubagentModelOverride and
+// getWorkflowSubagentModelOverride). One that names a model makes a run's model a choice, even
+// where a check counts the run as inheriting (the run check's `asked` does not hold it).
+const ENV_SUBAGENT_MODELS = ["CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"];
+const envNamesSubagentModel = () => ENV_SUBAGENT_MODELS.some((key) => {
+  const value = process.env[key]?.trim().toLowerCase();
+  return !!value && value !== "inherit";
+});
+
+// Whether Subagent providers holds back a run on `provider` (ruling 133). A saved list, [] ("none")
+// included, holds back every run off it, an inheriting one too (ruling 111). Left unset, the default
+// list holds back what is chosen (a named model, an env model) but not a run that inherits its
+// parent's model: the main model's own forks, /btw, /fork, /subtask, observers, model-less forked
+// skills and inheriting launches run on the session's own provider. Settings that can't be read are
+// not an unset list.
+function providerHeldBack(provider, inherited) {
+  const settings = readSettingsNow();
+  if (effectiveSubagentProviders(settings).includes(provider)) return false;
+  const unset = settings !== undefined && !subagentProvidersSaved(settings);
+  return !(inherited && unset && !envNamesSubagentModel());
+}
+
 // The no-switch refusal (B4): `requested` was asked for, and the resolution put `name`, a model of
 // another provider, in its place.
 const noSwitch = (requested, name) => `${requested.trim()} is not one of the allowed models, and a subagent does not switch to ${name} in its place; name an allowed model.`;
@@ -97,14 +119,15 @@ const noSwitch = (requested, name) => `${requested.trim()} is not one of the all
 // Why a launch on `entry` (the model's registry entry) must not run, or null. In order: a model of
 // ours was asked for and the resolution put a registry id in its place (upstream inherits the
 // parent's model when the asked one is not allowed: no silent switch of vendor); the provider is not
-// one subagents may use; the model settings do not allow it (`allowed`, upstream's own check, done
+// one subagents may use (providerHeldBack: an inheriting run only under a saved list); the model
+// settings do not allow it (`allowed`, upstream's own check, done
 // by the caller); not signed in now; not on the account's model list (the fetch would refuse it
 // mid-run); no committed docs facts, unless the subagent inherits the model (the session already
 // runs on it). The fake provider keeps no list (unlistedRefusal passes it) and has its facts.
 function refusalOf(entry, { requested, inherited, allowed }) {
   if (!asksNoModel(requested) && registryEntryOf(requested) === null) return noSwitch(requested, entry.displayName);
   const info = providerInfo(entry.provider);
-  if (!effectiveSubagentProviders(readSettingsNow()).includes(entry.provider)) return `${info.name} models are not allowed for subagents; Subagent providers in /config allows them.`;
+  if (providerHeldBack(entry.provider, inherited)) return `${info.name} models are not allowed for subagents; Subagent providers in /config allows them.`;
   if (allowed === false) return `${entry.displayName} is not allowed by this session's model settings (availableModels or a managed policy); name another model.`;
   if (!signedInNow(entry.provider)) return info.signedOut;
   const unlisted = unlistedRefusal(entry);

@@ -105,3 +105,74 @@ describe.skipIf(!BIN)("gemini subagents through the binary", () => {
     expect(result.isError).toBe(true);
   }, 60000);
 });
+
+// Ruling 133 (final review C1): Subagent providers applies to a run that inherits the session's own
+// main model only once the owner has saved a list. Left at its default, a Gemini main's own fork and
+// a model-less forked skill run on Gemini; a saved list, [] ("none") included, still refuses them
+// (ruling 111). The google face is FIFO: the parent's call, the run's reply, the parent's answer.
+describe.skipIf(!BIN)("a Gemini main's inheriting runs through the binary (ruling 133)", () => {
+  let fake, home, ENV;
+  const REFUSED = "Google models are not allowed for subagents; Subagent providers in /config allows them.";
+  beforeAll(async () => { fake = await startFakeProvider(); });
+  beforeEach(async () => {
+    fake.reset();
+    home = freshHome();
+    const { env } = await geminiHome(home, fake);
+    ENV = { MEOWCODE_FAKE_PROVIDER: fake.fakeUrl, ANTHROPIC_BASE_URL: fake.anthropicUrl, ANTHROPIC_API_KEY: "sk-ant-SEAMKEY", MEOWCODE_PROVIDER_TIME_SCALE: "0.01", ...env };
+  });
+  afterEach(() => home.cleanup());
+  afterAll(async () => { await fake?.close(); });
+
+  const generates = () => fake.requests("google").filter(isGenerate);
+  // The functionResponse the parent's last request carries for `id`, as JSON text.
+  const responseFor = (id) => {
+    const parts = (generates().at(-1)?.body.request.contents ?? []).flatMap((c) => c.parts);
+    const part = parts.find((p) => p.functionResponse?.id === id);
+    return part ? JSON.stringify(part.functionResponse.response) : null;
+  };
+  const geminiParent = (call, runReply) => {
+    fake.script("google", geminiReply([{ functionCall: call, thoughtSignature: "SIG-P" }, { text: "" }]));
+    if (runReply) fake.script("google", geminiReply([{ text: runReply }, { text: "", thoughtSignature: "SIG-R" }]));
+    fake.script("google", geminiReply([{ text: "parent done" }, { text: "", thoughtSignature: "SIG-D" }]));
+    return runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", "gemini-4-neon"], env: ENV, ...home, timeoutMs: 45000 });
+  };
+  const forkCall = { id: "call_fork", name: "Agent", args: { subagent_type: "fork", description: "fork", prompt: brief("FORK"), run_in_background: false } };
+  const skillCall = { id: "call_skill", name: "Skill", args: { skill: "probe" } };
+  const writeSkill = () => {
+    const dir = path.join(home.cwd, ".claude/skills/probe");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), "---\nname: probe\ndescription: answers one word for a model test\ncontext: fork\n---\nAnswer with the word SKILL_OK and nothing else.\n");
+  };
+
+  test("its Agent fork runs on Gemini with Subagent providers at its default", async () => {
+    const r = await geminiParent(forkCall, "FORK_OK");
+    expect(responseFor("call_fork"), r.stderr).not.toContain(REFUSED);
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(generates().length).toBe(3);
+    expect(generates()[1].body.model).toBe(generates()[0].body.model);           // the fork inherits the parent's wire id
+    expect(responseFor("call_fork")).toContain("FORK_OK");
+  }, 60000);
+
+  test("its model-less forked skill runs on Gemini with Subagent providers at its default", async () => {
+    writeSkill();
+    const r = await geminiParent(skillCall, "SKILL_OK");
+    expect(responseFor("call_skill"), r.stderr).not.toContain(REFUSED);
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(generates().length).toBe(3);
+    expect(responseFor("call_skill")).toContain("SKILL_OK");
+  }, 60000);
+
+  test("a saved empty list still refuses both, before any Google request of theirs", async () => {
+    setGlobalConfig(home, { subagentProviders: [] });
+    writeSkill();
+    const fork = await geminiParent(forkCall);
+    expect(fork.result?.result, fork.stderr).toBe("parent done");
+    expect(generates().length).toBe(2);
+    expect(responseFor("call_fork")).toContain(REFUSED);
+    fake.reset();
+    const skill = await geminiParent(skillCall);
+    expect(skill.result?.result, skill.stderr).toBe("parent done");
+    expect(generates().length).toBe(2);
+    expect(responseFor("call_skill")).toContain(REFUSED);
+  }, 90000);
+});

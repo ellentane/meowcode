@@ -289,11 +289,14 @@ export function signedInNow(provider) {
 // signed in at start, else none; the fake joins while MEOWCODE_FAKE_PROVIDER is set.
 export const SUBAGENT_PROVIDERS = ["openai", "google"];
 export function effectiveSubagentProviders(settings, { signedInAtStart: signedIn = signedInAtStart } = {}) {
-  const set = settings?.subagentProviders;
-  const list = Array.isArray(set) ? [...set] : signedIn("openai") ? ["openai"] : [];
+  const list = subagentProvidersSaved(settings) ? [...settings.subagentProviders] : signedIn("openai") ? ["openai"] : [];
   if (process.env.MEOWCODE_FAKE_PROVIDER) list.push("fake");
   return list;
 }
+// Whether the owner saved a list (ruling 133): the setting is an array, [] ("none") included. Unset
+// (null, the default) is the default list above, which holds back what a subagent is offered and
+// may choose, but not a run that inherits its parent's model (meow-subagent-guide.js refusalOf).
+export const subagentProvidersSaved = (settings) => Array.isArray(settings?.subagentProviders);
 
 // The placeholder for an alias with no listed target: conservative facts under the alias's name.
 const placeholders = new Map();

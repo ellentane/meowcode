@@ -357,8 +357,11 @@ the effort router stays off for Gemini. If the cache misses twice in a row Meowc
 
 The link record is `providers/google.json` in the config directory (mode 0600, no token); a Gemini
 model that is not linked stops with "Gemini models need `/gemini login`", and Meowcode never falls
-back to another model by itself. Subagents use Gemini only after `google` is added to "Subagent
-providers" in `/config`.
+back to another model by itself. The Agent tool offers Gemini to subagents, and a subagent may
+name it, only after `google` is added to "Subagent providers" in `/config`. A Gemini main session's
+own forks, `/btw`, `/fork`, `/subtask`, observers, model-less forked skills and launches that name
+no model run on Gemini while that setting is left at its default; once a list is saved there, "none"
+included, they run only if it holds `google`.
 
 ## How a release becomes a build
 
