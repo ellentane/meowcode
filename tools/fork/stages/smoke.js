@@ -534,6 +534,8 @@ export async function smokeGoogle({ bin, tree, configDir, upstream, agy = "agy",
       return true;
     };
 
+    // the order is by value, so that a cap cuts the cheapest checks: the tool run, the image and the
+    // resume, then the agy parity (the one check the plan exists for), then the compaction and xhigh
     steps: {
       const tool = await meow("tool", "Read a.txt and reply with its one word.");
       judge("tool", tool, "ALPHA");
@@ -545,20 +547,7 @@ export async function smokeGoogle({ bin, tree, configDir, upstream, agy = "agy",
       else {
         judge("resume", await meow("resume", "Without reading any file: what word did a.txt hold? Reply with the word only.", { extra: ["--resume", sessionId] }), null);
         if (relay.reached) break steps;
-        // `-p` takes a slash command whose command supports non-interactive use, and /compact does;
-        // an untagged summary makes upstream re-ask with the whole history (about 62K tokens each)
-        const compact = await meow("compact", "/compact", { extra: ["--resume", sessionId] });
-        judge("compact", compact, null);
-        const seen = relay.compactions.filter((c) => c.label === "compact");
-        console.log(compactionLine(seen));
-        if (compactionOf(seen).requests === 0) fail("the /compact run sent no summarization request");
-        if (relay.reached) break steps;
       }
-      // goes as `-xhigh` with no level (spec section 7); whether Google takes it is what this finds out
-      const xhigh = await meow("xhigh", "Reply with the word ready.", { effort: "xhigh" });
-      const xhighOk = judge("xhigh", xhigh, null);
-      console.log(`xhigh: ${xhighOk ? "succeeded" : "failed"} (${xhigh.records.map((x) => `${x.model} ${x.status}`).join(", ") || "no request"})`);
-      if (relay.reached) break steps;
 
       // parity with agy: the same two-file task, each in its own label; agy's checkpoint side calls
       // run on another model and fall away with the model filter
@@ -573,6 +562,22 @@ export async function smokeGoogle({ bin, tree, configDir, upstream, agy = "agy",
       const verdict = parityVerdict({ meow: usage("meow"), agy: usage("agy") });
       for (const line of verdict.lines) console.log(line);
       if (!verdict.ok) fail("the parity check failed");
+      if (relay.reached) break steps;
+
+      if (typeof sessionId === "string") {
+        // `-p` takes a slash command whose command supports non-interactive use, and /compact does;
+        // an untagged summary makes upstream re-ask with the whole history (about 62K tokens each)
+        const compact = await meow("compact", "/compact", { extra: ["--resume", sessionId] });
+        judge("compact", compact, null);
+        const seen = relay.compactions.filter((c) => c.label === "compact");
+        console.log(compactionLine(seen));
+        if (compactionOf(seen).requests === 0) fail("the /compact run sent no summarization request");
+        if (relay.reached) break steps;
+      }
+      // goes as `-xhigh` with no level (spec section 7); whether Google takes it is what this finds out
+      const xhigh = await meow("xhigh", "Reply with the word ready.", { effort: "xhigh" });
+      const xhighOk = judge("xhigh", xhigh, null);
+      console.log(`xhigh: ${xhighOk ? "succeeded" : "failed"} (${xhigh.records.map((x) => `${x.model} ${x.status}`).join(", ") || "no request"})`);
     }
     if (relay.reached) fail(`the relay reached its cap (${caps.requests} requests, ${caps.promptTokens} uncached prompt tokens): no step ran after it`);
     await quota("after");

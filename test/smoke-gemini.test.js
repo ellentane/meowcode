@@ -369,15 +369,17 @@ describe("smokeProviders, Google section, against local stand-ins", () => {
     const calls = logged();
     expect(calls.filter((c) => c.who === "meowcode").map((c) => c.prompt)).toEqual([
       "Read a.txt and reply with its one word.", "Read image.png and say its main colour in one word.",
-      "Without reading any file: what word did a.txt hold? Reply with the word only.", "/compact", "Reply with the word ready.", "Read a.txt and b.txt, then reply with the two words.",
+      "Without reading any file: what word did a.txt hold? Reply with the word only.", "Read a.txt and b.txt, then reply with the two words.", "/compact", "Reply with the word ready.",
     ]);
     const meows = calls.filter((c) => c.who === "meowcode");
     expect(meows.every((c) => c.nested === null && c.config === cfg && /^http:\/\/127\.0\.0\.1:\d+$/.test(c.base))).toBe(true);
     expect(meows[0].args).toEqual(expect.arrayContaining(["--model", "gemini-4-hydrogen", "--effort", "low", "--output-format", "json", "--strict-mcp-config", "--max-turns", "6"]));
-    expect(meows[2].args).toContain("--resume"); expect(meows[3].args).toContain("--resume");
-    expect(meows[3].args[meows[3].args.indexOf("--resume") + 1]).toBe(meows[2].args[meows[2].args.indexOf("--resume") + 1]);
-    expect(meows[4].args[meows[4].args.indexOf("--effort") + 1]).toBe("xhigh");
-    expect(meows[5].args[meows[5].args.indexOf("--effort") + 1]).toBe("low");
+    // the agy parity pair comes before the compaction and xhigh
+    expect(calls.filter((c) => c.who).map((c) => c.who + (c.prompt?.startsWith("Read a.txt and b.txt") ? ":parity" : ""))).toEqual(["meowcode", "meowcode", "meowcode", "agy", "meowcode:parity", "meowcode", "meowcode"]);
+    expect(meows[2].args).toContain("--resume"); expect(meows[4].args).toContain("--resume");
+    expect(meows[4].args[meows[4].args.indexOf("--resume") + 1]).toBe(meows[2].args[meows[2].args.indexOf("--resume") + 1]);
+    expect(meows[5].args[meows[5].args.indexOf("--effort") + 1]).toBe("xhigh");
+    expect(meows[3].args[meows[3].args.indexOf("--effort") + 1]).toBe("low");
     expect(calls.find((c) => c.who === "agy").cwd).not.toBe(process.cwd());
   });
 
@@ -503,6 +505,15 @@ describe("smokeProviders, Google section, against local stand-ins", () => {
     expect(out).toContain("FAILED: the relay reached its cap (2 requests, 1000000000 uncached prompt tokens): no step ran after it");
     expect(logged().filter((c) => c.who === "meowcode").length).toBe(1);
     expect(out).not.toContain("run image");
+  });
+
+  test("a cap reached after the parity pair costs only the compaction and xhigh", async () => {
+    // 12 generations: tool 2, image 2, resume 1, agy 3 and its checkpoint, Meowcode 3
+    const { code, out } = await run(["providers", "--provider", "google"], { caps: { requests: 12, promptTokens: 1e9 } });
+    expect(code).toBe(1);
+    expect(out).toContain("parity: ok");
+    expect(out).toContain("no step ran after it");
+    expect(out).not.toContain("run compact"); expect(out).not.toContain("run xhigh");
   });
 
   test("the section's caps are the plan's: 30 requests, 400000 uncached prompt tokens", () => {
