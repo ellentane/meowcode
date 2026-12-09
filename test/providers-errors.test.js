@@ -39,13 +39,14 @@ function firstStatement(text, needle) {
 // (which the linker cannot build). A fresh session: no ladder registered, nothing refused or
 // configured.
 const freshFallbackState = () => ({
-  ladders: new Map(), rungIndex: new Map(), refused: new Map(), answeredAt: new Map(), formerHeads: new Set(), configured: new Set(),
-  sessionFallbacks: [], tierMoveListeners: new Set(), checks: new Map(), conversationSizes: new Map(), failedChecks: new Map(),
+  ladders: new Map(), rungIndex: new Map(), refused: new Map(), unprovenRefusals: new Map(), answeredAt: new Map(), formerHeads: new Set(), configured: new Set(),
+  chainStepDowns: new Set(), sessionFallbacks: [], tierMoveListeners: new Set(), checks: new Map(), conversationSizes: new Map(), failedChecks: new Map(),
 });
 const FALLBACK_STANDS = { getModelAccessFallbackState: freshFallbackState };
-// formatApiErrorResult tests its error against this class, defined in the engine (the linker
-// takes functions and values, not classes)
-const FORMAT_STANDS = { DesignOauthLockContendedError: class extends Error {} };
+// formatApiErrorResult tests its error against these classes: DesignOauthLockContendedError and
+// ImageSizeError are defined in the engine (the linker takes functions and values, not classes);
+// ImageResizeError is imported, so it links for real
+const FORMAT_STANDS = { DesignOauthLockContendedError: class extends Error {}, ImageSizeError: class extends Error {} };
 
 const FIRST_PARTY = { shouldUseFirstPartyBaseUrl: () => true };
 
