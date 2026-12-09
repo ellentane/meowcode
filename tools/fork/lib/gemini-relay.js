@@ -12,7 +12,9 @@
 // The caps cover every forwarded generation request, side calls included: `requests` is how many,
 // `promptTokens` is the UNCACHED part of their prompts (promptTokenCount - cachedContentTokenCount),
 // because that is what the plan pays for (a cached read costs little). Once either is reached the
-// relay answers every further request itself with 429 SMOKE_CAP and forwards nothing.
+// relay answers every further request itself with 429 SMOKE_CAP and forwards nothing. `reached` is
+// set as soon as a reply is counted that brings either total to its cap, so a caller can stop before
+// it sends one more request; `capped` is set when a request was in fact refused.
 //
 // It keeps nothing but those numbers, and it logs only a non-2xx status and Google's own
 // `error.message`: no header, no body, no token, no project.
@@ -78,7 +80,7 @@ function errorMessage(text) {
 
 const isGenerate = (url) => /^\/[^?]*:streamGenerateContent(\?|$)/.test(url ?? "");
 
-// startGeminiRelay({ upstream, port, caps }) -> { url, label(name), records, compactions, capped, close() }.
+// startGeminiRelay({ upstream, port, caps }) -> { url, label(name), records, compactions, reached, capped, close() }.
 // `records` is { label, model, prompt, cached, status }[] in request order. `compactions` is one
 // { label, summarizes: true, summaryTagged } per summarization request seen (smoke.js's
 // compactionLine reads it): summaryTagged is whether the reply held a closed <summary> block, or
@@ -89,6 +91,7 @@ export async function startGeminiRelay({ upstream = GEMINI_HOST, port = 0, caps 
   const base = upstream.replace(/\/+$/, "");
   let current = "";
   let capped = false;
+  let reached = false;
   let forwarded = 0;
   let uncached = 0;
 
@@ -103,6 +106,7 @@ export async function startGeminiRelay({ upstream = GEMINI_HOST, port = 0, caps 
     const body = Buffer.concat(chunks);
     if (forwarded >= caps.requests || uncached >= caps.promptTokens) {
       capped = true;
+      reached = true;
       return refuse(res, 429, { code: 429, status: "SMOKE_CAP", message: "the smoke check's cap was reached" });
     }
     const generate = req.method === "POST" && isGenerate(req.url);
@@ -156,6 +160,8 @@ export async function startGeminiRelay({ upstream = GEMINI_HOST, port = 0, caps 
       if (record) Object.assign(record, usage);
       if (compaction) compaction.summaryTagged = /<summary>[\s\S]*<\/summary>/.test(replyText(text));
     }
+    // counted before the reply ends, so a caller that has read the whole reply sees the flag
+    if (forwarded >= caps.requests || uncached >= caps.promptTokens) reached = true;
     res.end();
   }
 
@@ -168,6 +174,7 @@ export async function startGeminiRelay({ upstream = GEMINI_HOST, port = 0, caps 
     label(name) { current = String(name); },
     records,
     compactions,
+    get reached() { return reached; },
     get capped() { return capped; },
     close() { server.close(); server.closeAllConnections?.(); },
   };

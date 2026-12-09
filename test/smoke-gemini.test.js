@@ -124,6 +124,22 @@ describe("the relay", () => {
     expect(hits.length).toBe(2);
   });
 
+  test("the cap is flagged as reached when the reply that reaches it is counted, before anything is refused", async () => {
+    const { relay } = await serve((req, res) => res.end(sse(10, 0)), { requests: 2, promptTokens: 1e9 });
+    await (await post(relay, { model: "m" })).text();
+    expect([relay.reached, relay.capped]).toEqual([false, false]);
+    await (await post(relay, { model: "m" })).text();
+    expect([relay.reached, relay.capped]).toEqual([true, false]);
+    expect((await post(relay, { model: "m" })).status).toBe(429);
+    expect([relay.reached, relay.capped]).toEqual([true, true]);
+  });
+
+  test("the uncached total reaching its cap flags it the same way", async () => {
+    const { relay } = await serve((req, res) => res.end(sse(1000, 0)), { requests: 99, promptTokens: 1000 });
+    await (await post(relay, { model: "m" })).text();
+    expect([relay.reached, relay.capped]).toEqual([true, false]);
+  });
+
   test("the uncached prompt tokens of every generation, side calls included, count towards the cap", async () => {
     const { relay, hits } = await serve((req, res) => res.end(sse(1000, 400)), { requests: 99, promptTokens: 1000 });
     const statuses = [];
@@ -474,10 +490,19 @@ describe("smokeProviders, Google section, against local stand-ins", () => {
     // the tool run costs 65160 uncached tokens and the image run's first request 2049 more
     const { code, out } = await run(["providers", "--provider", "google"], { caps: { requests: 30, promptTokens: 66000 } });
     expect(code).toBe(1);
-    expect(out).toContain("FAILED: the relay reached its cap (30 requests, 66000 uncached prompt tokens): the steps after it were not run");
-    expect(logged().filter((c) => c.who === "meowcode").length).toBeLessThanOrEqual(2);
+    expect(out).toContain("FAILED: the relay reached its cap (30 requests, 66000 uncached prompt tokens): no step ran after it");
+    expect(logged().filter((c) => c.who === "meowcode").length).toBe(2);
     expect(logged().some((c) => c.who === "agy")).toBe(false);
     expect(out).toContain("quota after:");
+  });
+
+  test("a last request that itself reaches the cap still stops the run and says so", async () => {
+    // the tool run is two requests, the second of which reaches a cap of two; nothing is refused
+    const { code, out } = await run(["providers", "--provider", "google"], { caps: { requests: 2, promptTokens: 1e9 } });
+    expect(code).toBe(1);
+    expect(out).toContain("FAILED: the relay reached its cap (2 requests, 1000000000 uncached prompt tokens): no step ran after it");
+    expect(logged().filter((c) => c.who === "meowcode").length).toBe(1);
+    expect(out).not.toContain("run image");
   });
 
   test("the section's caps are the plan's: 30 requests, 400000 uncached prompt tokens", () => {
