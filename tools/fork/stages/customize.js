@@ -77,6 +77,16 @@ function ownExportsOf(text) {
   return names;
 }
 
+// The tree files `text` (the module at `rel`) imports every one of `want` from, by relative import.
+function importSources(text, rel, want) {
+  const out = [];
+  for (const m of text.matchAll(/^import \{([^}]*)\} from "(\.\.?\/[^"]+)";$/gm)) {
+    const names = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean);
+    if (want.every((w) => names.includes(w))) out.push(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2])));
+  }
+  return out;
+}
+
 // Added files import carried modules by path, and carry decides the paths: a release can move a
 // module (2.1.301 split React out of the file that was vendor/react/react.js). An import whose
 // path is missing or doesn't export what it asks for is pointed at the one module that does,
@@ -97,6 +107,14 @@ export function resolveAddedImports(tree, files) {
       if (hits.length > 1) {
         const own = hits.filter((f) => { const names = ownExportsOf(tree.read(f)); return want.every((w) => names.has(w)); });
         if (own.length === 1) hits = own;
+        // several define the names (the carry can leave another function under the same name): the
+        // one the modules passing the names on import them from (2.1.337's session store re-exports
+        // currentSessionId from the module that defines it; a plugin module defines its own)
+        else if (own.length > 1) {
+          const sources = new Set(hits.filter((f) => !own.includes(f)).flatMap((f) => importSources(tree.read(f), f, want)));
+          const named = own.filter((f) => sources.has(f));
+          if (named.length === 1) hits = named;
+        }
       }
       if (hits.length !== 1) { problems.push(`${rel}: ${hits.length} modules export ${want.join(", ")} (${spec} doesn't)${hits.length ? `: ${hits.join(", ")}` : ""}`); return line; }
       let to = path.posix.relative(path.posix.dirname(rel), hits[0]);

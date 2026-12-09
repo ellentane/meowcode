@@ -49,6 +49,16 @@ describe("added-file imports", () => {
     expect(resolveAddedImports(t, ["meow.js"])).toEqual(["meow.js: ./ui/theme/provider.js -> ./theme/provider.js"]);
   });
 
+  test("of several modules defining the names, the one a module passing them on imports wins", () => {
+    const t = tree({
+      "state/session-store.js": 'import { currentSessionId } from "../lodash/moved.js";\nexport { currentSessionId };\n',
+      "lodash/moved.js": "function currentSessionId() {}\nexport { currentSessionId };\n",
+      "plugins/authoring.js": "function currentSessionId(e, n) {}\nexport { currentSessionId };\n",
+      "meow.js": 'import { currentSessionId } from "./lodash/is-equal.js";\n',
+    });
+    expect(resolveAddedImports(t, ["meow.js"])).toEqual(["meow.js: ./lodash/is-equal.js -> ./lodash/moved.js"]);
+  });
+
   test("no module, or more than one, is an error", () => {
     expect(() => resolveAddedImports(tree({ "meow.js": MASCOT }), ["meow.js"])).toThrow(/0 modules export useState, useEffect/);
     const two = tree({ "a.js": "export { useState, useEffect };\n", "b.js": "export { useEffect, useState };\n", "meow.js": MASCOT });
