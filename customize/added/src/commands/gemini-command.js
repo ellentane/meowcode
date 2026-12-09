@@ -38,13 +38,15 @@ const withoutDot = (text) => text.replace(/\.$/, "");
 // "HTTP 403" for a Code Assist reply, else the message
 const whyOf = (e) => (Number.isInteger(e?.status) ? `HTTP ${e.status}` : reasonOf(e));
 
-// deps = { auth, transport, now, run, settings } are the stand-ins a test passes; each defaults to
-// the process's own. `run` only starts `agy --version` (the auth has its own for the keyring).
+// deps = { auth, transport, now, run, which, settings } are the stand-ins a test passes; each
+// defaults to the process's own. `run` only starts `agy --version` (the auth has its own for the
+// keyring); `which` only tells whether agy is on PATH.
 function resolve(deps = {}) {
   return {
     auth: deps.auth ?? geminiAuth,
     now: deps.now ?? Date.now,
     run: deps.run ?? defaultGeminiDeps().run,
+    which: deps.which ?? defaultGeminiDeps().which,
     settings: deps.settings ?? readSubagentSettings,
     send: deps.transport ? { transport: deps.transport } : {},
     transport: deps.transport,
@@ -53,12 +55,14 @@ function resolve(deps = {}) {
 
 // ---- link -----------------------------------------------------------------------------------------
 
-// Links agy's login: the keyring and agy through the auth (its problems reject as a
+// Links agy's login: agy on PATH first (spec section 9, step 2: a fresh token would otherwise link
+// with no agy to refresh it later), the keyring and agy through the auth (its problems reject as a
 // GeminiAuthProblem), then the account's project and tier, the model list, and last the link record.
 // An account with no project links nothing. An empty model list writes nothing, so a cache with rows
 // is never emptied. Resolves { email, project, tier, models (the ids now cached), firstLink }.
 export async function linkAgyLogin(deps = {}) {
-  const { auth, now, send } = resolve(deps);
+  const { auth, now, send, which } = resolve(deps);
+  if (!which("agy")) throw new GeminiAuthProblem("agy_missing");
   // a token read for an old link must never go to a new account's project (controller ruling, m11)
   auth.forget();
   const login = await auth.login();

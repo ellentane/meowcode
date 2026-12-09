@@ -57,8 +57,10 @@ function deps(opts = {}) {
     return reply({}, 404);
   };
   const now = () => NOW;
-  const auth = authMod.createGeminiAuth({ run, which: () => "/fake/agy", now, platform: "linux", log() {} });
-  return { run, transport, now, auth, settings: () => opts.settings ?? {}, programs, requests };
+  // agy on PATH unless `opts.agyOnPath` is false: the auth's own lookup and /gemini login's agree
+  const which = (name) => (name === "agy" && opts.agyOnPath === false ? null : `/fake/${name}`);
+  const auth = authMod.createGeminiAuth({ run, which, now, platform: "linux", log() {} });
+  return { run, which, transport, now, auth, settings: () => opts.settings ?? {}, programs, requests };
 }
 const methods = (d) => d.requests.map((r) => r.method);
 
@@ -104,6 +106,16 @@ describe.skipIf(!present)("/gemini on the built tree", () => {
       expect(await cmd.geminiCommandText(["login"], d)).toBe(authMod.AUTH_MESSAGES[kind](kind === "keyring_missing" ? "secret-tool is not installed (package libsecret)" : undefined));
       expect(authMod.readLink()).toBeNull(); expect(d.requests).toEqual([]);
     }
+  });
+
+  // Final review minor 2 (spec section 9, login step 2): agy must be on PATH before the keyring is
+  // read, even when the token in it is fresh and no refresh would run agy.
+  test("login without agy on PATH says so before the keyring read, and links nothing", async () => {
+    const d = deps({ agyOnPath: false });
+    expect(await cmd.geminiCommandText(["login"], d)).toBe(authMod.AUTH_MESSAGES.agy_missing());
+    expect(d.programs).toEqual([]);                                      // neither secret-tool nor agy ran
+    expect(d.requests).toEqual([]);
+    expect(authMod.readLink()).toBeNull(); expect(modelsMod.readGoogleList()).toEqual([]);
   });
 
   test("login: a Code Assist failure says so, and links nothing", async () => {
