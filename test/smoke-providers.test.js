@@ -313,7 +313,9 @@ console.log(["a", "b", "c"].map((f) => fs.readFileSync(dir + "/" + f + ".txt", "
     const lines = [], real = console.log;
     console.log = (...a) => lines.push(a.join(" "));
     let code;
-    try { code = await smokeProviders(args, { bin: path.join(tmp, "meowcode"), codex: path.join(tmp, "codex"), upstream: `http://127.0.0.1:${openai.address().port}/v1`, ...more }); } finally { console.log = real; }
+    // the OpenAI section only: with no --provider the Google section would run beside it
+    const openaiOnly = [args[0], "--provider", "openai", ...args.slice(1)];
+    try { code = await smokeProviders(openaiOnly, { bin: path.join(tmp, "meowcode"), codex: path.join(tmp, "codex"), upstream: `http://127.0.0.1:${openai.address().port}/v1`, ...more }); } finally { console.log = real; }
     return { code, out: lines.join("\n") };
   };
   const logged = () => fs.readFileSync(process.env.FAKE_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
