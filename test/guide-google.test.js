@@ -1,7 +1,7 @@
 // guide-google: the Google side of the subagent guide. The pages are recorded in
-// test/fixtures/guide-docs/google (never the network).
+// test/fixtures/guide-docs/google (never the network); the registry cases use the committed facts.
 import "./support/gemini-env.js";
-import { expect, spyOn, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -14,6 +14,11 @@ import {
 import { refreshGuides, settleGuides, SOURCES } from "../tools/fork/stages/guides.js";
 import { brandLeft } from "../tools/fork/stages/guide.js";
 import { MODEL_DOCS } from "../customize/added/src/meow-subagent-models.js";
+import { DOCS_FACTS, FOREIGN_DOCS } from "../customize/added/src/meow-models-facts.js";
+import { foreignEntry } from "../customize/added/src/meow-subagent-guide.js";
+import { _resetRegistry, foreignProviderOf, registryEntry } from "../customize/added/src/meow-models.js";
+import { foreignValidation } from "../customize/added/src/meow-provider-choice.js";
+import { GOOGLE_ROWS, configDir, seedGoogle } from "./support/gemini-env.js";
 import { HAIKU, PLACEHOLDER, bothFetch, fakeAsk, gitLog, gitRepo, tmp } from "./support/guide-fixtures.js";
 
 const page = (f) => fs.readFileSync(`test/fixtures/guide-docs/google/${f}`, "utf8");
@@ -24,6 +29,8 @@ const CLAUDE_DOCS = [
   { family: "haiku", id: "claude-haiku-5-5", name: "Claude Haiku 5.5", price: "From $0.10 / $0.50", description: "For high-volume tasks" },
 ];
 const INPUTS = /^[0-9a-f]{16}$/;
+
+beforeEach(() => _resetRegistry());
 
 // ---- the pages ---------------------------------------------------------------------------------------
 test("google pages parse to 1c's facts shape", () => {
@@ -248,4 +255,25 @@ test("a failed build puts the shared facts module back once", async () => {
   const rs = await refreshGuides([HAIKU], { fetchImpl: bothFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), files, listOverride: GPT.concat(GOOGLE) });
   expect(settleGuides(rs, { ok: false, version: "2.1.999", repo })).toEqual(["restored", "restored", "restored"]);
   for (const f of Object.values(files)) expect(fs.readFileSync(f, "utf8")).toBe(PLACEHOLDER);
+});
+
+// ---- what the committed facts give the rest of the fork -----------------------------------------------------
+test("the committed facts hold the three Gemini models as Google's", () => {
+  for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]) {
+    expect(DOCS_FACTS[id]).toMatchObject({ provider: "google", contextWindow: 1048576, maxOutput: 65536 });
+    expect(FOREIGN_DOCS.find((d) => d.id === id)).toMatchObject({ provider: "google", alias: "gemini", plan: "Antigravity plan" });
+  }
+  expect(DOCS_FACTS["gemini-4-neon"].displayName).toBe("Gemini 4 Neon");
+  expect(DOCS_FACTS["gemini-4-carbon"].effortLevels).toEqual(["low", "medium", "high"]);
+});
+test("the guide entry names the plan only", () => {
+  const doc = FOREIGN_DOCS.find((d) => d.id === "gemini-4-neon");
+  expect(foreignEntry(doc, [])).toContain("**gemini: Gemini 4 Neon (Antigravity plan).**");
+  expect(foreignEntry(doc, [])).not.toMatch(/\$\d/);
+});
+test("with the facts committed, a facts-only Gemini id is owned but not listed", () => {
+  seedGoogle(configDir, { rows: GOOGLE_ROWS.filter((r) => r.id !== "gemini-4-hydrogen") }); _resetRegistry();
+  expect(foreignProviderOf("gemini-4-hydrogen")).toBe("google"); expect(registryEntry("gemini-4-hydrogen").listed).toBe(false);
+  expect(registryEntry("gemini-4-hydrogen").hasFacts).toBe(true);
+  expect(foreignValidation("gemini-4-hydrogen")).toEqual({ valid: false, error: "gemini-4-hydrogen is not on your Antigravity plan's model list; /gemini models shows the models you can use." });
 });

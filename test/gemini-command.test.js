@@ -202,9 +202,9 @@ describe.skipIf(!present)("/gemini on the built tree", () => {
   });
 
   const MODEL_LINES = [
-    "gemini-4-neon  Gemini 4 Neon  levels low/medium/high/xhigh (default high)  window 1,048,576  image yes pdf yes  facts no  subagents no",
-    "gemini-4-carbon  Gemini 4 Carbon  levels low/medium/high (default medium)  window 1,048,576  image yes pdf yes  facts no  subagents no",
-    "gemini-4-hydrogen  Gemini 4 Hydrogen  levels low/medium/high/xhigh (default high)  window 1,048,576  image yes pdf yes  facts no  subagents no",
+    "gemini-4-neon  Gemini 4 Neon  levels low/medium/high/xhigh (default high)  window 1,048,576  image yes pdf yes  facts yes  subagents no",
+    "gemini-4-carbon  Gemini 4 Carbon  levels low/medium/high (default medium)  window 1,048,576  image yes pdf yes  facts yes  subagents no",
+    "gemini-4-hydrogen  Gemini 4 Hydrogen  levels low/medium/high/xhigh (default high)  window 1,048,576  image yes pdf yes  facts yes  subagents no",
   ];
 
   test("models lists the cached rows with no request; --refresh fetches first", async () => {
@@ -245,9 +245,11 @@ describe.skipIf(!present)("/gemini on the built tree", () => {
   test("models: the subagents column follows Subagent providers and the docs facts", async () => {
     seedGoogle(configDir);
     const allowed = deps({ settings: { subagentProviders: ["openai", "google"] } });
-    expect((await cmd.geminiCommandText(["models"], allowed)).split("\n")[0]).toContain("facts no  subagents no");   // no committed facts for a Gemini id yet
+    expect((await cmd.geminiCommandText(["models"], allowed)).split("\n")[0]).toContain("facts yes  subagents yes");   // the docs facts are committed for the three ids
     const row = { ...GOOGLE_ROWS[0] };
-    expect(cmd.modelLine(row, { subagents: true })).toContain("facts no  subagents no");
+    expect(cmd.modelLine(row, { subagents: true })).toContain("facts yes  subagents yes");
+    expect(cmd.modelLine(row, { subagents: false })).toContain("facts yes  subagents no");
+    expect(cmd.modelLine({ ...row, id: "gemini-4-argon" }, { subagents: true })).toContain("facts no  subagents no");   // an id the docs facts don't hold
     expect(cmd.modelLine({ ...row, imageInput: false, pdfInput: false }, { subagents: false })).toContain("image no pdf no");
   });
 

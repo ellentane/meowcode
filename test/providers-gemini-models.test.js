@@ -367,7 +367,8 @@ test("a reload after refreshGoogleList lists a new row in the registry and in th
   expect(aliasTarget("gemini")).toBe("gemini-4-carbon");                                     // frozen now
   const index = { catalog: { models: [] }, entriesById: new Map(), catalogIdByProviderId: new Map() };
   addForeignEntries(index);
-  expect(index.entriesById.has("gemini-4-neon")).toBe(false);
+  expect(index.entriesById.has("gemini-4-neon")).toBe(true);                                 // a facts-only row: the docs facts are committed
+  expect(index.entriesById.get("gemini-4-neon").max_output_tokens.default).toBe(65536);      // the page's figure, until a list lists it
   expect(await refreshGoogleList({ token: "t", project: "p", transport: async () => new Response(JSON.stringify(LIST)), now: NOW, force: true })).toBe(true);
   expect(registryEntry("gemini-4-neon").listed).toBe(false);                                 // owned by its prefix, unlisted, until the reload
   reloadForeignList();
