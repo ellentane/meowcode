@@ -41,7 +41,7 @@ test("google pages parse to 1c's facts shape", () => {
   // what the page states: the unified window, the synchronous output cap, the thinking badge's levels, the input kinds
   expect(f).toEqual({
     id: "gemini-4-neon", name: "Gemini 4 Neon",
-    description: "Frontier-level intelligence with fast end-to-end task completion across complex software engineering, knowledge work",
+    description: "Frontier-level intelligence with fast end-to-end task completion across complex software engineering and knowledge work",
     contextWindow: 1048576, maxInput: null, maxOutput: 65536,
     effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: null,
     modalities: ["text", "image", "video", "audio", "documents"], knowledgeCutoff: null,
@@ -53,6 +53,17 @@ test("the other two pages: their own levels and descriptions", () => {
     description: "Our most capable reasoning model, built for complex software engineering, mathematical and scientific problem solving",
   });
   expect(parseGooglePage(page("gemini-4-hydrogen.md"))).toMatchObject({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "Cutting-edge intelligence to everyone, with speed and efficiency for everyday coding and agentic workflows", effortLevels: ["low", "medium", "high", "xhigh"], contextWindow: 1048576, maxOutput: 65536 });
+});
+test("a cut that drops the list's last item leaves no dangling list or conjunction", () => {
+  const lead = (t) => parseGooglePage(`# Gemini 9 X\n\n* Model code\n\n* \`gemini-9-x\`\n\nGemini 9 X (\`gemini-9-x\`) ${t}\n`).description;
+  // Neon's page: "..., knowledge work, and science workflows" cut after "knowledge work" is "engineering and knowledge work"
+  expect(parseGooglePage(page("gemini-4-neon.md")).description).toBe("Frontier-level intelligence with fast end-to-end task completion across complex software engineering and knowledge work");
+  // a tail that doesn't begin ", and" leaves the list as the page wrote it
+  expect(parseGooglePage(page("gemini-4-carbon.md")).description).toBe("Our most capable reasoning model, built for complex software engineering, mathematical and scientific problem solving");
+  expect(lead("is a model for planning ahead of time, writing long documents, reviewing pull requests of any size, and fixing the failing tests in a repository.")).toBe("A model for planning ahead of time, writing long documents and reviewing pull requests of any size");
+  expect(lead("is a model for planning ahead of time, writing long documents, reviewing pull requests of any size, fixing, and rewriting code in a very large repository.")).toBe("A model for planning ahead of time, writing long documents, reviewing pull requests of any size and fixing");   // the dropped ", and rewriting ..." becomes the kept list's "and"
+  expect(lead("is a model for agents and, featuring a window.")).toBe("A model for agents");        // never ends on a conjunction
+  expect(lead("is a fast model for coding with.")).toBe("A fast model for coding");                    // or a preposition
 });
 test("every description fits the guide's limit and has no markup", () => {
   for (const f of ["gemini-4-neon.md", "gemini-4-carbon.md", "gemini-4-hydrogen.md"]) {

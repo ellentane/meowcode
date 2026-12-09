@@ -14,18 +14,30 @@ const number = (s) => (s == null ? null : Number(s.replaceAll(",", "")));
 
 // The page's lead paragraph as a short description, in the page's own words: the "Name (`id`) " opening
 // and its verb left off ("brings ...", "is our ..."), the first sentence only, its ", featuring ..." tail
-// and then trailing clauses cut at a comma until it fits the guide's limit. null when nothing is left or
-// no comma allows it to fit.
+// and then trailing clauses cut at a comma until it fits the guide's limit. When the cut drops the
+// list's ", and X" (or ", or X"), the list that is kept ends "A and B" instead of "A, B" (if that still
+// fits). The description never ends on a conjunction, a preposition or an article. null when nothing is
+// left or no comma allows it to fit.
+const DANGLING = /[\s,;:]+(?:and|or|but|with|for|to|of|in|on|at|by|from|across|as|than|the|a|an)$/i;
 function describe(paragraph, name, id) {
   let t = paragraph.replace(`${name} (\`${id}\`)`, "").replace(/\s+/g, " ").trim();
   t = t.replace(/^(?:is|brings|offers|delivers|provides)\s+/, "");
   t = /^(.*?[a-z0-9)])\.(?:\s|$)/.exec(t)?.[1] ?? t.replace(/\.$/, "");
   t = t.replace(/,\s+featuring\b.*$/, "");
+  let dropped = "";
   while (t.length > LIMITS.descriptionChars) {
     const cut = t.lastIndexOf(", ", LIMITS.descriptionChars);
     if (cut <= 0) return null;
+    dropped = t.slice(cut);
     t = t.slice(0, cut);
   }
+  const conj = /^,\s+(and|or)\s/.exec(dropped)?.[1];
+  const last = t.lastIndexOf(", ");
+  if (conj && last > 0) {
+    const joined = `${t.slice(0, last)} ${conj} ${t.slice(last + 2)}`;
+    if (joined.length <= LIMITS.descriptionChars) t = joined;
+  }
+  while (DANGLING.test(t)) t = t.replace(DANGLING, "");
   return t ? t[0].toUpperCase() + t.slice(1) : null;
 }
 
