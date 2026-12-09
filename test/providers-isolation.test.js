@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { baseEnv } from "./support/run-meowcode.js";
+import { DEAD_BASE as SHARED_DEAD_BASE, PROVIDER_BASES } from "./support/temp-dir.js";
 
 const TEST_DIR = new URL(".", import.meta.url).pathname;
 const SRC_DIR = path.join(TEST_DIR, "..", "customize", "added", "src");
@@ -42,9 +43,52 @@ test("a binary run carries the test mark and reaches no session bus unless the c
   try {
     expect(baseEnv(process.env.CLAUDE_CONFIG_DIR).DBUS_SESSION_BUS_ADDRESS).toBe("unix:path=/nonexistent");
     // the test mark rides along as a second layer: the binary's Google auth then resolves no real program
-    expect(Object.entries(baseEnv(process.env.CLAUDE_CONFIG_DIR)).filter(([k]) => k.startsWith("MEOWCODE_"))).toEqual([["MEOWCODE_CAT", "off"], ["MEOWCODE_TEST", "1"]]);
+    expect(Object.entries(baseEnv(process.env.CLAUDE_CONFIG_DIR)).filter(([k]) => k.startsWith("MEOWCODE_"))).toEqual([["MEOWCODE_CAT", "off"], ["MEOWCODE_TEST", "1"], ...DEAD_BASES]);
   } finally {
     if (saved === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS; else process.env.DBUS_SESSION_BUS_ADDRESS = saved;
+  }
+});
+
+// Final review minor 4: every provider base a test could forget to set leads nowhere. The preload
+// defaults each override to a dead loopback port (the loopback rule honours it), so a test process
+// that sends without its own fake reaches no real provider host; a binary run gets the same from
+// baseEnv. A caller still overrides it, and a value already set is kept.
+const DEAD_BASE = "http://127.0.0.1:9";
+const BASE_KEYS = ["MEOWCODE_GEMINI_BASE_URL", "MEOWCODE_OPENAI_API_BASE", "MEOWCODE_OPENAI_AUTH_BASE"];
+test("the dead bases name every provider base override", () => {
+  expect(PROVIDER_BASES).toEqual(BASE_KEYS); expect(SHARED_DEAD_BASE).toBe(DEAD_BASE);
+});
+const DEAD_BASES = BASE_KEYS.map((key) => [key, DEAD_BASE]);
+test("the preload leaves every provider base on a dead loopback port", async () => {
+  // read in a fresh process: a test file here may have changed this one's
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !BASE_KEYS.includes(k)));
+  const proc = Bun.spawn([process.execPath, "--preload", path.join(TEST_DIR, "support", "preload.js"), "-e", `console.log(JSON.stringify(${JSON.stringify(BASE_KEYS)}.map((k) => [k, process.env[k]])))`], { env, stdout: "pipe", stderr: "pipe" });
+  const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  expect(JSON.parse(out)).toEqual(DEAD_BASES);
+  const { geminiBaseUrl } = await import("../customize/added/src/meow-gemini-api.js");
+  const { apiBase } = await import("../customize/added/src/meow-openai-wire.js");
+  const { authBase } = await import("../customize/added/src/meow-openai-auth.js");
+  const saved = Object.fromEntries(BASE_KEYS.map((k) => [k, process.env[k]]));
+  try {
+    for (const [k, v] of DEAD_BASES) process.env[k] = v;
+    expect([geminiBaseUrl(), apiBase(), authBase()]).toEqual([DEAD_BASE, DEAD_BASE, DEAD_BASE]);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
+test("the preload keeps a base already set", async () => {
+  const env = { ...process.env, MEOWCODE_GEMINI_BASE_URL: "http://127.0.0.1:4555/google" };
+  const proc = Bun.spawn([process.execPath, "--preload", path.join(TEST_DIR, "support", "preload.js"), "-e", "console.log(process.env.MEOWCODE_GEMINI_BASE_URL)"], { env, stdout: "pipe", stderr: "pipe" });
+  const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  expect(out.trim()).toBe("http://127.0.0.1:4555/google");
+});
+test("a binary run's provider bases lead nowhere unless the caller passes its own", () => {
+  const saved = process.env.MEOWCODE_GEMINI_BASE_URL; process.env.MEOWCODE_GEMINI_BASE_URL = "http://127.0.0.1:4555/google";
+  try {
+    const env = baseEnv(process.env.CLAUDE_CONFIG_DIR);
+    for (const [k, v] of DEAD_BASES) expect(env[k], k).toBe(v);                // the shell's value is dropped with every MEOWCODE_ variable
+  } finally {
+    if (saved === undefined) delete process.env.MEOWCODE_GEMINI_BASE_URL; else process.env.MEOWCODE_GEMINI_BASE_URL = saved;
   }
 });
 

@@ -1,10 +1,17 @@
 // Whether a path lands under the system's temp directory: the check every guard that keeps tests
 // off the owner's real config directory uses (preload.js, openai-env.js). And the cleanup of a
-// temp directory a test process keeps for its whole run (removeWhenGone).
+// temp directory a test process keeps for its whole run (removeWhenGone), and the dead provider
+// bases the preload and run-meowcode.js default to.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+// Every provider base override, and the dead loopback port a test defaults each to (final review
+// minor 4): nothing listens on port 9, and the loopback rule honours it, so a test that sends
+// without its own fake's base reaches no real host.
+export const DEAD_BASE = "http://127.0.0.1:9";
+export const PROVIDER_BASES = Object.freeze(["MEOWCODE_GEMINI_BASE_URL", "MEOWCODE_OPENAI_API_BASE", "MEOWCODE_OPENAI_AUTH_BASE"]);
 
 // realpath of the nearest existing ancestor plus the rest, so a path that is not there yet (or a
 // symlink into the real config) is judged by where it would really land.

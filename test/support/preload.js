@@ -13,16 +13,20 @@
 // to a path that cannot exist, so no test reaches the owner's real keyring or agy login. Child
 // processes a test starts with its environment inherit the mark. runMeowcode's binary runs drop
 // every MEOWCODE_ variable, then get the mark back (with only what the caller passes besides) and
-// a session bus that leads nowhere.
+// a session bus that leads nowhere, and every provider base on the dead port below.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { removeWhenGone, underTemp } from "./temp-dir.js";
+import { DEAD_BASE, PROVIDER_BASES, removeWhenGone, underTemp } from "./temp-dir.js";
 
 process.env.MEOWCODE_TEST = "1";
 // the test mark honours these overrides, so a value inherited from the shell must never reach a test
 delete process.env.MEOWCODE_SECRET_TOOL;
 delete process.env.MEOWCODE_AGY;
+// Every provider base defaults to a dead loopback port (final review minor 4), which the loopback
+// rule honours: a test that sends without setting its own fake's base reaches no real host, and its
+// fake token and agy User-Agent go nowhere. A base already set (a runner's, a test's) is kept.
+for (const key of PROVIDER_BASES) process.env[key] ||= DEAD_BASE;
 
 if (!process.env.CLAUDE_CONFIG_DIR || !underTemp(process.env.CLAUDE_CONFIG_DIR)) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-test-config-"));
