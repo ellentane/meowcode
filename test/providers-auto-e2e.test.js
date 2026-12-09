@@ -90,6 +90,10 @@ function setup({ consent = true, settings = {}, config = {} } = {}) {
 
 // One headless run (auto mode unless `mode` says otherwise), then what it left: the classifier
 // requests, the markers, the notice rows and every body either fake received.
+// A -p run whose classifier gave no verdict on an action: from 2.1.337 upstream ends it as an error
+// naming the unchecked action (CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR opts out), its reply kept
+const UNCHECKED = (result) => ({ is_error: true, result, errors: [expect.stringContaining("[auto_mode_unchecked]")] });
+
 async function autoRun(home, { model, env = {}, mode = "auto", prompt = "go", args = [] }) {
   const run = await runMeowcode({ args: ["-p", prompt, "--model", model, "--permission-mode", mode, ...args], env: { ...ENV, HOME: home.home, ...env }, cwd: home.cwd, configDir: home.configDir });
   const anthropic = fake.requests("anthropic"), openai = oa.requests("responses");
@@ -166,7 +170,8 @@ describe.skipIf(!BIN)("auto mode with GPT through the binary", () => {
         verdicts("sonnet", ALLOW_STAGED); // the review of the subagent's work on the main's own classifier model
         claudeMainGptSub();
         const t = await autoRun(home, { model: "claude-opus-5-5" });
-        expect(t.run.result, t.run.stderr).toMatchObject({ is_error: false, result: "parent done" });
+        // from 2.1.337 a -p run that auto mode could not check an action of ends as an error
+        expect(t.run.result, t.run.stderr).toMatchObject(verdict ? { is_error: false, result: "parent done" } : UNCHECKED("parent done"));
         const judged = t.judging("sub-marker");
         expect(judged.length).toBeGreaterThan(0);
         for (const q of judged) expect(q.body.model).toMatch(/^claude-haiku-/);
@@ -370,7 +375,7 @@ describe.skipIf(!BIN)("auto mode with GPT through the binary", () => {
       oa.script(oaBash("call_m", MAIN_CMD));
       oa.script(oaDone("gpt done"));
       const t = await autoRun(home, { model: "gpt-6.2-sol" });
-      expect(t.run.result, t.run.stderr).toMatchObject({ is_error: false, result: "gpt done" });
+      expect(t.run.result, t.run.stderr).toMatchObject(UNCHECKED("gpt done"));
       const judged = t.judging("main-marker");
       expect(judged.length).toBeGreaterThan(0);
       for (const q of judged) expect(q.body.model).toMatch(/^claude-haiku-/);
@@ -399,7 +404,7 @@ describe.skipIf(!BIN)("auto mode with GPT through the binary", () => {
         oa.script(oaBash("call_m", MAIN_CMD));
         oa.script(oaDone("gpt done"));
         const t = await autoRun(home, { model: "gpt-6.2-sol", env });
-        expect(t.run.result, t.run.stderr).toMatchObject({ is_error: false, result: "gpt done" });
+        expect(t.run.result, t.run.stderr).toMatchObject(UNCHECKED("gpt done"));
         const judged = t.judging("main-marker");
         expect(judged.length).toBeGreaterThan(0);
         for (const q of t.classifier) expect(q.body.model).toMatch(model);
