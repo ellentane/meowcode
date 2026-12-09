@@ -464,7 +464,13 @@ export const GOOGLE_WIRE_MODEL = `${GOOGLE_MODEL}-low`;
 export const GOOGLE_PARITY_TASK = "Read a.txt and b.txt, then reply with the two words.";
 
 // The tree a build was made from: <store>/work/<build id>/src, the id being the build's directory name.
-export const treeOfBuild = (bin) => path.join(STORE, "work", path.basename(path.dirname(path.resolve(bin))), "src");
+// The default bin is the installed build's symlink (meowcode-current), whose own directory is not the
+// build's, so the path is resolved first; one that is not there is taken as written.
+export const treeOfBuild = (bin) => {
+  let real = path.resolve(bin);
+  try { real = fs.realpathSync(real); } catch {}
+  return path.join(STORE, "work", path.basename(path.dirname(real)), "src");
+};
 
 // The quota line of `/gemini status`, or an unavailable note: the status text holds more (the
 // account, the token's age), which this prints none of.

@@ -472,6 +472,11 @@ describe("smokeProviders, Google section, against local stand-ins", () => {
     expect(none.code).toBe(0);
     expect(none.out).toContain("quota before: Quota: unavailable (no build tree at");
     expect(treeOfBuild("/x/builds/2.1.330-abc/meowcode")).toBe(path.join(STORE, "work", "2.1.330-abc", "src"));
+    // the installed build is a symlink to builds/<id>/meowcode: the id is the target's directory
+    fs.mkdirSync(path.join(tmp, "builds", "2.1.330-def"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "builds", "2.1.330-def", "meowcode"), "");
+    fs.symlinkSync(path.join(tmp, "builds", "2.1.330-def", "meowcode"), path.join(tmp, "meowcode-current"));
+    expect(treeOfBuild(path.join(tmp, "meowcode-current"))).toBe(path.join(STORE, "work", "2.1.330-def", "src"));
     expect(quotaLineOf("a\nQuota: b\nc")).toBe("Quota: b");
     expect(quotaLineOf("a")).toBe("Quota: no quota line in the status");
   });
