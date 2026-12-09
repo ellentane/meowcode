@@ -1,10 +1,12 @@
-// smoke: `bun fork smoke providers [--model <id>] [--effort <level>] [--skip-codex]`, by hand.
+// smoke: `bun fork smoke providers [--provider openai|google] [--bin <path>] [--tree <dir>] [--model <id>]
+//        [--effort <level>] [--skip-codex]`, by hand.
 //
-// A live check of every signed-in provider (OpenAI now) through a recording relay on 127.0.0.1:
-// the installed `meowcode` runs a tool turn, an image, a --resume and a /compact, then, unless
-// --skip-codex, the same three-file task goes through Meowcode and through `codex` and the two
-// cache shares are compared (spec section 6 (d)). Nothing here runs in the test suite except the
-// offline parts: the relay (against local servers), the stream readers, the share arithmetic and
+// A live check of every linked provider (OpenAI and Google) through a recording relay on 127.0.0.1:
+// the `meowcode` at --bin (default: the installed build) runs a tool turn, an image, a --resume and a
+// /compact, then, unless --skip-codex, the same three-file task goes through Meowcode and through
+// `codex` and the two cache shares are compared (spec section 6 (d)). The Google section (spec
+// section 16) is smokeGoogle below. Nothing here runs in the test suite except the offline parts:
+// the relays (against local servers), the stream readers, the share arithmetic, the verdicts and
 // the argument lists.
 //
 // The relay records what each request and reply carried and nothing else is kept: it prints no
@@ -19,7 +21,10 @@ import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { CURRENT, HOME } from "../lib/store.js";
+import { CURRENT, HOME, STORE } from "../lib/store.js";
+import { driveAgy, parityVerdict } from "../lib/acp-drive.js";
+import { GEMINI_SMOKE_CAPS, startGeminiRelay } from "../lib/gemini-relay.js";
+import { readLink } from "../../../customize/added/src/meow-gemini-auth.js";
 import { activeRecord, isSignedIn, readStore } from "../../../customize/added/src/meow-openai-auth.js";
 import { MODELS_FILE_NAME, readModelCache } from "../../../customize/added/src/meow-openai-models.js";
 
@@ -299,30 +304,45 @@ const keysMatch = (rs) => rs.length > 0 && rs.every((r) => r.sessionId !== null 
 
 // ---- the check -----------------------------------------------------------------------------------
 
+const PROVIDERS = ["openai", "google"];
+const USAGE = "usage: bun fork smoke providers [--provider openai|google] [--bin <path>] [--tree <dir>] [--model <id>] [--effort <level>] [--skip-codex]";
+
 function parseArgs(args) {
-  const o = { model: null, effort: "medium", skipCodex: false };
+  const o = { provider: null, bin: null, tree: null, model: null, effort: null, skipCodex: false };
   const rest = args[0] === "providers" ? args.slice(1) : args;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--skip-codex") o.skipCodex = true;
-    else if (a === "--model" || a === "--effort") {
+    else if (a === "--model" || a === "--effort" || a === "--provider" || a === "--bin" || a === "--tree") {
       const v = rest[++i];
       if (!v || v.startsWith("--")) throw new Error(`${a} needs a value`);
-      if (a === "--model") o.model = v; else o.effort = v;
+      if (a === "--model") o.model = v; else if (a === "--effort") o.effort = v; else if (a === "--provider") o.provider = v; else if (a === "--bin") o.bin = v; else o.tree = v;
     } else throw new Error(`unknown argument ${a}`);
   }
-  if (!EFFORTS.includes(o.effort)) throw new Error(`--effort is one of ${EFFORTS.join(", ")}`);
+  if (o.provider !== null && !PROVIDERS.includes(o.provider)) throw new Error(`--provider is one of ${PROVIDERS.join(", ")}`);
+  if (o.effort !== null && !EFFORTS.includes(o.effort)) throw new Error(`--effort is one of ${EFFORTS.join(", ")}`);
+  if (o.provider === "google" && (o.model !== null || o.effort !== null || o.skipCodex)) throw new Error("--model, --effort and --skip-codex are for the OpenAI section; the Google section fixes its own");
   return o;
 }
 
-// `bin`, `codex`, `upstream` and `configDir` are the installed build, the Codex command, the
-// provider's API base and the config directory (smokeConfigDir); the tests give them local stand-ins.
-export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex", upstream, configDir = smokeConfigDir() } = {}) {
+// `bin`, `codex`, `upstream`, `googleUpstream`, `agy` and `configDir` are the build under test (--bin
+// wins), the Codex command, the providers' API bases, the agy command and the config directory
+// (smokeConfigDir); the tests give them local stand-ins. `status` is the Google section's quota
+// reader and `caps` its relay's caps, likewise for tests. `--provider` is read first: a section
+// that was not asked for does not even look at its sign-in.
+export async function smokeProviders(args = [], { bin: binDep = CURRENT, codex = "codex", upstream, googleUpstream, agy = "agy", configDir = smokeConfigDir(), status, caps } = {}) {
   let opts;
-  try { opts = parseArgs(args); } catch (e) { console.error(`fork: ${e.message}\nusage: bun fork smoke providers [--model <id>] [--effort <level>] [--skip-codex]`); return 2; }
-
-  const tokenPath = path.join(configDir, "providers", "openai.json");
+  try { opts = parseArgs(args); } catch (e) { console.error(`fork: ${e.message}\n${USAGE}`); return 2; }
+  const bin = opts.bin ?? binDep;
   console.log(`config: ${configDir}`);
+  let code = 0;
+  if (opts.provider !== "google") code = Math.max(code, await smokeOpenAI({ ...opts, effort: opts.effort ?? "medium" }, { bin, codex, upstream, configDir }));
+  if (opts.provider !== "openai") code = Math.max(code, await smokeGoogle({ bin, tree: opts.tree, configDir, upstream: googleUpstream, agy, status, caps }));
+  return code;
+}
+
+async function smokeOpenAI(opts, { bin, codex, upstream, configDir }) {
+  const tokenPath = path.join(configDir, "providers", "openai.json");
   const store = readStore(tokenPath);
   if (!isSignedIn(store)) {
     console.log("OpenAI: not signed in, skipped");
@@ -330,7 +350,7 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
   }
   const model = opts.model ?? readModelCache(store.active_client_id, path.join(configDir, "providers", MODELS_FILE_NAME))?.rows[0]?.id;
   if (!model) { console.error("fork: OpenAI: no model list is cached yet; pass --model <id>"); return 1; }
-  if (!fs.existsSync(bin)) { console.error(`fork: no installed build at ${bin}; install one first (bun fork update <version> --force)`); return 1; }
+  if (!fs.existsSync(bin)) { console.error(`fork: no build at ${bin}; build one first (bun fork build) or pass --bin <path>`); return 1; }
 
   let dir, relay;
   let failed = false;
@@ -425,3 +445,146 @@ export async function smokeProviders(args = [], { bin = CURRENT, codex = "codex"
   console.log(failed ? "smoke: FAILED" : "smoke: passed");
   return failed ? 1 : 0;
 }
+
+// ---- the Google section ------------------------------------------------------------------------------
+
+// What the Google section reads and writes on the real machine (the owner's, when it runs live):
+//   reads   <configDir>/providers/google.json and models-google.json (the link and the model list),
+//           the keyring item agy keeps (service gemini, user antigravity; by `secret-tool lookup`, in
+//           the built binary and in the build's own /gemini status, never printed), agy's own login
+//           and settings (agy acp reads them itself);
+//   writes  under <configDir> only what a Meowcode run writes there (its session files, history and a
+//           refreshed models-google.json), a directory under the system temp dir (removed at the
+//           end), and, through agy itself, whatever `agy acp` and a token refresh (`agy models`, when
+//           the token is within 5 minutes of its expiry) keep in agy's own places.
+//   network Google's Code Assist through the relay (capped), and /gemini status's quota call.
+// The Meowcode runs get no token: the build reads the keyring through its own modules.
+export const GOOGLE_MODEL = "gemini-4-hydrogen";
+export const GOOGLE_WIRE_MODEL = `${GOOGLE_MODEL}-low`;
+export const GOOGLE_PARITY_TASK = "Read a.txt and b.txt, then reply with the two words.";
+
+// The tree a build was made from: <store>/work/<build id>/src, the id being the build's directory name.
+export const treeOfBuild = (bin) => path.join(STORE, "work", path.basename(path.dirname(path.resolve(bin))), "src");
+
+// The quota line of `/gemini status`, or an unavailable note: the status text holds more (the
+// account, the token's age), which this prints none of.
+export function quotaLineOf(text) {
+  return String(text).split(/\r?\n/).find((l) => l.startsWith("Quota")) ?? "Quota: no quota line in the status";
+}
+
+// `/gemini status` as the build under test words it, through the build's own tree (the product's
+// own path to the keyring and to Code Assist). agy is not started for its version.
+async function buildStatus(tree) {
+  const file = path.join(tree, "commands", "gemini-command.js");
+  if (!fs.existsSync(file)) throw new Error(`no build tree at ${tree} (pass --tree <dir>)`);
+  const { geminiCommandText } = await import(file);
+  return geminiCommandText(["status"], { run: async () => ({ missing: true, code: null, stdout: "", stderr: "", timedOut: false }) });
+}
+
+// The failure of a run, or null when it ended well and its result holds `want`.
+function failureOf({ r, res }, bin, want) {
+  const text = typeof res?.result === "string" ? res.result : "";
+  if (r.spawnError) return `could not start ${bin}`;
+  if (r.timedOut) return "timed out";
+  if (!res) return `${r.status !== 0 ? `exit ${r.status}, ` : ""}no JSON result`;
+  if (r.status !== 0 || res.is_error) return `exit ${r.status}${text ? `, ${text.slice(0, 300)}` : ""}`;
+  if (want && !text.includes(want)) return `the result did not hold "${want}": ${text.slice(0, 300)}`;
+  return null;
+}
+
+export async function smokeGoogle({ bin, tree, configDir, upstream, agy = "agy", status, caps = GEMINI_SMOKE_CAPS }) {
+  // the link, the keyring and the status read the config dir from the environment: point it at
+  // the one the run is for, first, and put the shell's back at the end
+  const priorConfig = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  let dir, relay;
+  let failed = false;
+  const fail = (why) => { failed = true; console.log(`  FAILED: ${why}`); };
+  try {
+    if (readLink() === null) {
+      console.log("Google: not linked, skipped");
+      return 0;
+    }
+    if (!fs.existsSync(bin)) { console.error(`fork: no build at ${bin}; build one first (bun fork build) or pass --bin <path>`); return 1; }
+    const quota = async (when) => {
+      let line;
+      try { line = quotaLineOf(await (status ?? (() => buildStatus(tree ?? treeOfBuild(bin))))()); }
+      catch (e) { line = `Quota: unavailable (${String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 160)})`; }
+      console.log(`quota ${when}: ${line}`);
+    };
+    await quota("before");
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-smoke-"));
+    fs.writeFileSync(path.join(dir, "a.txt"), "ALPHA\n");
+    fs.writeFileSync(path.join(dir, "b.txt"), "BRAVO\n");
+    fs.writeFileSync(path.join(dir, "image.png"), solidPng(32, [255, 0, 0]));
+    relay = await startGeminiRelay({ upstream, caps });
+    console.log(`Google: model ${GOOGLE_MODEL}, relay ${relay.url}`);
+    const env = envFor({ CLAUDE_CONFIG_DIR: configDir, MEOWCODE_GEMINI_BASE_URL: relay.url });
+    const meow = async (label, prompt, { effort = "low", extra = [] } = {}) => {
+      relay.label(label);
+      const r = await runBinary(bin, meowcodeArgs(prompt, { model: GOOGLE_MODEL, extra: ["--output-format", "json", "--effort", effort, ...extra] }), { cwd: dir, env });
+      return { label, r, res: resultOf(r.stdout), records: relay.records.filter((x) => x.label === label) };
+    };
+    // true when the run passed
+    const judge = (name, run, want) => {
+      console.log(`run ${name}: ${run.records.length} request(s)`);
+      const why = failureOf(run, bin, want);
+      if (why) { fail(why); return false; }
+      console.log("  ok");
+      return true;
+    };
+
+    steps: {
+      const tool = await meow("tool", "Read a.txt and reply with its one word.");
+      judge("tool", tool, "ALPHA");
+      if (relay.capped) break steps;
+      judge("image", await meow("image", "Read image.png and say its main colour in one word."), null);
+      if (relay.capped) break steps;
+      const sessionId = tool.res?.session_id;
+      if (typeof sessionId !== "string") fail("the tool run gave no session id, so the resume and the compaction were not run");
+      else {
+        judge("resume", await meow("resume", "Without reading any file: what word did a.txt hold? Reply with the word only.", { extra: ["--resume", sessionId] }), null);
+        if (relay.capped) break steps;
+        // `-p` takes a slash command whose command supports non-interactive use, and /compact does;
+        // an untagged summary makes upstream re-ask with the whole history (about 62K tokens each)
+        const compact = await meow("compact", "/compact", { extra: ["--resume", sessionId] });
+        judge("compact", compact, null);
+        const seen = relay.compactions.filter((c) => c.label === "compact");
+        console.log(compactionLine(seen));
+        if (compactionOf(seen).requests === 0) fail("the /compact run sent no summarization request");
+        if (relay.capped) break steps;
+      }
+      // goes as `-xhigh` with no level (spec section 7); whether Google takes it is what this finds out
+      const xhigh = await meow("xhigh", "Reply with the word ready.", { effort: "xhigh" });
+      const xhighOk = judge("xhigh", xhigh, null);
+      console.log(`xhigh: ${xhighOk ? "succeeded" : "failed"} (${xhigh.records.map((x) => `${x.model} ${x.status}`).join(", ") || "no request"})`);
+      if (relay.capped) break steps;
+
+      // parity with agy: the same two-file task, each in its own label; agy's checkpoint side calls
+      // run on another model and fall away with the model filter
+      relay.label("agy");
+      try { await driveAgy({ endpoint: relay.url, cwd: dir, model: GOOGLE_WIRE_MODEL, prompt: GOOGLE_PARITY_TASK, command: agy, env: envFor({}) }); }
+      catch (e) { fail(`agy: ${String(e?.message ?? e).slice(0, 200)}`); }
+      if (relay.capped) break steps;
+      const viaMeow = await meow("meow", GOOGLE_PARITY_TASK);
+      judge("meow (parity)", viaMeow, "ALPHA");
+      if (!String(viaMeow.res?.result ?? "").includes("BRAVO")) fail("the parity result did not hold BRAVO");
+      const usage = (label) => relay.records.filter((r) => r.label === label && r.model === GOOGLE_WIRE_MODEL && r.status >= 200 && r.status < 300).map(({ prompt, cached }) => ({ prompt, cached }));
+      const verdict = parityVerdict({ meow: usage("meow"), agy: usage("agy") });
+      for (const line of verdict.lines) console.log(line);
+      if (!verdict.ok) fail("the parity check failed");
+    }
+    if (relay.capped) fail(`the relay reached its cap (${caps.requests} requests, ${caps.promptTokens} uncached prompt tokens): the steps after it were not run`);
+    await quota("after");
+    const uncached = relay.records.reduce((n, r) => n + Math.max(0, r.prompt - r.cached), 0);
+    console.log(`relay: ${relay.records.length} record(s), ${uncached} uncached prompt tokens in them`);
+  } finally {
+    relay?.close();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    if (priorConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = priorConfig;
+  }
+  console.log(failed ? "smoke: FAILED" : "smoke: passed");
+  return failed ? 1 : 0;
+}
+
+export { parityVerdict, GEMINI_SMOKE_CAPS };

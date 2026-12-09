@@ -14,7 +14,8 @@
 //   guide                  regenerate the subagent guide's model entries and the gpt and gemini docs facts from the docs
 //   gc [--apply]           list (or delete) store data nothing needs anymore
 //   doctor                 launcher, updater, store health
-//   smoke providers        by hand: a live GPT tool turn, image, resume and the Codex cache parity check
+//   smoke providers        by hand: live GPT and Gemini checks (--provider openai|google, --bin <path>): tool turn, image, resume,
+//                          compaction, and the cache parity with Codex and with agy
 //
 // One update runs at a time (a lock); progress goes to state.json for /update and the statusline.
 import fs from "node:fs";
@@ -419,7 +420,7 @@ try {
   else if (cmd === "gc") cmdGc(args);
   else if (cmd === "doctor") cmdDoctor();
   else if (cmd === "smoke") {
-    if (args[0] !== "providers") { console.error("usage: bun fork smoke providers [--model <id>] [--effort <level>] [--skip-codex]"); process.exit(2); }
+    if (args[0] !== "providers") { console.error("usage: bun fork smoke providers [--provider openai|google] [--bin <path>] [--tree <dir>] [--model <id>] [--effort <level>] [--skip-codex]"); process.exit(2); }
     const { smokeProviders } = await import("./stages/smoke.js");
     process.exitCode = await smokeProviders(args);
   }

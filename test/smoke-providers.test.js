@@ -228,7 +228,7 @@ describe("smokeProviders without a sign-in", () => {
     let code;
     try { code = await smokeProviders(["providers", "--skip-codex"]); } finally { console.log = real; }
     expect(code).toBe(0);
-    expect(lines).toEqual([`config: ${dir}`, "OpenAI: not signed in, skipped"]);
+    expect(lines).toEqual([`config: ${dir}`, "OpenAI: not signed in, skipped", "Google: not linked, skipped"]);
   });
   // finding 2: from a plain shell (no CLAUDE_CONFIG_DIR) the smoke reads Meowcode's own config, as
   // the installed launcher does, not ~/.claude. Pure: nothing is read from that directory here.
