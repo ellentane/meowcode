@@ -2,7 +2,7 @@
 // DOCS_FACTS: each model's facts as its page states them (absent fields left out; modalities is the list of input
 // kinds). FOREIGN_DOCS: the subagent guide's entries, advice condensed from the vendor's prompting guide (null when it
 // has none).
-export const FOREIGN_DOCS_INPUTS = "efce2f1d9b735b39";
+export const FOREIGN_DOCS_INPUTS = {"openai":"efce2f1d9b735b39","google":"17c1e1ecec8363dc"};
 export const DOCS_FACTS = {
   "gpt-6.2-sol": {
     "provider": "openai",
@@ -126,6 +126,62 @@ export const DOCS_FACTS = {
       "image"
     ],
     "knowledgeCutoff": "May 2026"
+  },
+  "gemini-4-neon": {
+    "provider": "google",
+    "displayName": "Gemini 4 Neon",
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "effortLevels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "modalities": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "documents"
+    ]
+  },
+  "gemini-4-carbon": {
+    "provider": "google",
+    "displayName": "Gemini 4 Carbon",
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "effortLevels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "modalities": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "documents"
+    ]
+  },
+  "gemini-4-hydrogen": {
+    "provider": "google",
+    "displayName": "Gemini 4 Hydrogen",
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "effortLevels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "modalities": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "documents"
+    ]
   }
 };
 export const FOREIGN_DOCS = [
@@ -232,6 +288,51 @@ export const FOREIGN_DOCS = [
       "notFor": "demanding reasoning or long-horizon agentic work, which goes to fable or opus; complex multi-step coding, which goes to opus or sonnet; visual reasoning or polished writing, which goes to sonnet.",
       "failureModes": "it may stop to ask for approval instead of finishing the task. Add a line to the brief saying it is authorized to proceed on its own and should carry the task through to the end without checking in.",
       "effort": "low for one-shot lookups, extraction and classification, medium for focused tasks that need some judgment. Save high and xhigh for rare harder cases, and move work that needs them to another model."
+    }
+  },
+  {
+    "provider": "google",
+    "alias": "gemini",
+    "id": "gemini-4-neon",
+    "name": "Gemini 4 Neon",
+    "plan": "Antigravity plan",
+    "description": "Frontier-level intelligence with fast end-to-end task completion across complex software engineering, knowledge work",
+    "page": "https://aistudio.google.com/docs/models/gemini-4-neon",
+    "advice": {
+      "useFor": "complex coding, agentic execution with tool calls, and multimodal knowledge work; it also handles interactive coding, live UI prototyping and high-throughput processing at lower effort.",
+      "notFor": "simple fact lookups, classification and text or JSON extraction at volume, which go to haiku because they are cheaper there and deep thinking on them can overthink.",
+      "failureModes": "at xhigh it can overthink simple prompts or run out of output before answering, so keep xhigh for hard problems. When the subagent must write long output, tell it in the brief to think briefly.",
+      "effort": "low for fast, high-throughput processing, medium for interactive coding, UI prototyping and quick tool calls, high for most complex coding and agentic work, and xhigh only for hard multi-step problems where high falls short."
+    }
+  },
+  {
+    "provider": "google",
+    "alias": "gemini",
+    "id": "gemini-4-carbon",
+    "name": "Gemini 4 Carbon",
+    "plan": "Antigravity plan",
+    "description": "Our most capable reasoning model, built for complex software engineering, mathematical and scientific problem solving",
+    "page": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+    "advice": {
+      "useFor": "complex software engineering, mathematical and scientific problem solving, multi-step planning, and interactive coding or latency-sensitive tool calls at its default medium level.",
+      "notFor": "high-volume classification, extraction and routing, which go to haiku. Long-running or long-horizon agentic work goes to opus or fable.",
+      "failureModes": "thinking spends tokens even when the output is long, so for long write-ups add a brief line asking it to think less. Higher levels add latency and tokens, so pick the lowest level that meets the quality bar.",
+      "effort": "low for fast, high-throughput or cost-sensitive work (still capable on agentic tasks), medium (its default) for interactive coding and quick tool calls, high for advanced coding, math and multi-step planning. High is its deepest level and it has no xhigh."
+    }
+  },
+  {
+    "provider": "google",
+    "alias": "gemini",
+    "id": "gemini-4-hydrogen",
+    "name": "Gemini 4 Hydrogen",
+    "plan": "Antigravity plan",
+    "description": "Cutting-edge intelligence to everyone, with speed and efficiency for everyday coding and agentic workflows",
+    "page": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+    "advice": {
+      "useFor": "everyday and complex coding, agentic execution with tool calls, and multimodal knowledge work; at low effort it also handles fast, high-throughput processing while staying capable on agentic tasks.",
+      "notFor": "high-volume classification, extraction and routing, which suit haiku; the most demanding reasoning and long-horizon agentic work, which suit fable.",
+      "failureModes": "at xhigh it can overthink simple prompts like text or JSON extraction and run out of output, so keep simple work at low or medium; for lengthy outputs, add a brief line asking it to think less.",
+      "effort": "low for fast, cost-sensitive bulk work; medium for interactive coding, UI prototyping and latency-sensitive tool calls; high for most complex coding and agentic tasks; xhigh only for hard multi-step problems where high falls short."
     }
   }
 ];
