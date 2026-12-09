@@ -827,7 +827,7 @@ suite("a resumed agent's model", () => {
     expect(registryEntry("codex-mini-latest")).toBeNull();
     expect(resumedModel(saved)).toEqual({ provider: "openai", refuse: NOT_LISTED("codex-mini-latest") });
     // another provider owns the id now: it is the one it ran on that answers (Google keeps no list here)
-    expect(resumedModel({ meowModel: { id: "gpt-6.2-sol", provider: "google" } })).toEqual({ provider: "google", refuse: "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models" });
+    expect(resumedModel({ meowModel: { id: "gpt-6.2-sol", provider: "google" } })).toEqual({ provider: "google", refuse: "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models --refresh" });
   });
   test("a resume never lands on another provider's model (ruling 105)", () => {
     const ours = sidecar("claude-opus-5-5"), gpt = sidecar("gpt-6.2-sol");

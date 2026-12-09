@@ -5,8 +5,8 @@
 // One row per provider: names, the model family the texts the user reads call it by (null for
 // the fake provider: no real family), sign-in command, the messages upstream shows, the id tag
 // (`req-<tag>-...`, `msg-<tag>-...`), the plan line and usage link a plan-limit error ends
-// with (null where the provider has none), and the name of the model list and the command that
-// shows it.
+// with (null where the provider has none), the name of the model list, the command that shows it
+// and the one that fetches it (/openai models does both; /gemini models needs --refresh).
 export const PROVIDERS = {
   openai: {
     name: "OpenAI",
@@ -20,6 +20,7 @@ export const PROVIDERS = {
     manageUsageUrl: "https://chatgpt.com/settings/usage",
     listName: "ChatGPT",
     modelsCommand: "/openai models",
+    fetchCommand: "/openai models",
   },
   google: {
     name: "Google",
@@ -33,6 +34,7 @@ export const PROVIDERS = {
     manageUsageUrl: null,
     listName: "Antigravity",
     modelsCommand: "/gemini models",
+    fetchCommand: "/gemini models --refresh",
   },
   fake: {
     name: "Fake provider",
@@ -46,6 +48,7 @@ export const PROVIDERS = {
     manageUsageUrl: null,
     listName: "fake",
     modelsCommand: null,
+    fetchCommand: null,
   },
 };
 

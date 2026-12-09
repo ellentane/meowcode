@@ -231,11 +231,12 @@ export const hasForeignList = (provider) => listedIds(provider).length > 0;
 // Why the provider fetch refuses an entry ({ code, message }), or null when it may be sent: an id the list does not
 // hold is never sent (a GPT conversation never reaches another route, and a request the plan
 // refuses wastes nothing). The fake keeps no list. With no list at all (none fetched yet, or the
-// gpt alias with no target) the answer says so instead.
+// gpt alias with no target) the answer says so instead, and names the command that fetches it
+// (fetchCommand: plain /gemini models only shows the cache).
 export function unlistedRefusal(entry) {
   if (!entry || entry.listed || entry.provider === "fake") return null;
   const info = providerInfo(entry.provider);
-  if (!hasForeignList(entry.provider)) return { code: "no_model_list", message: `${info.name} is unavailable right now: the ${info.listName} model list hasn't been fetched yet; run ${info.modelsCommand}` };
+  if (!hasForeignList(entry.provider)) return { code: "no_model_list", message: `${info.name} is unavailable right now: the ${info.listName} model list hasn't been fetched yet; run ${info.fetchCommand}` };
   return { code: "not_listed", message: notListedText(entry) };
 }
 export const notListedText = (entry) => `${entry.id} is not on your ${entry.planLabel}'s model list; ${providerInfo(entry.provider).modelsCommand} shows the models you can use.`;

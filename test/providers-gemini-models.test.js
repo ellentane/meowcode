@@ -247,7 +247,7 @@ test("retrieveQuotaSummary: its body, and malformed parts", async () => {
 
 // ---- Google in the registry and in model choice ---------------------------------------------------
 
-const NO_LIST = "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models";
+const NO_LIST = "Google is unavailable right now: the Antigravity model list hasn't been fetched yet; run /gemini models --refresh";   // final review minor 3: plain /gemini models only shows the cache
 const NOT_LISTED = (id) => `${id} is not on your Antigravity plan's model list; /gemini models shows the models you can use.`;
 const ORBIT = { ...GOOGLE_ROWS[0], id: "orbit-1", displayName: "Orbit 1" };   // a Google id the gemini- prefix does not own
 
@@ -329,6 +329,8 @@ test("validation and picker rows for Google", () => {                       // R
     { value: "gemini-4-carbon", label: "Gemini 4 Carbon \u00b7 Antigravity plan", description: "Using Antigravity plan" },
     { value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen \u00b7 Antigravity plan", description: "Using Antigravity plan" }]);
   expect(providerInfo("google").modelsCommand).toBe("/gemini models"); expect(providerInfo("openai").modelsCommand).toBe("/openai models");
+  // the command that fetches the list, for the no-list text: /openai models fetches, plain /gemini models does not
+  expect(providerInfo("google").fetchCommand).toBe("/gemini models --refresh"); expect(providerInfo("openai").fetchCommand).toBe("/openai models");
   expect(foreignPickerRows([{ value: "Gemini-4-Carbon" }]).map((r) => r.value)).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
 });
 test("a list cached while the process started unlinked offers no picker row", () => {
