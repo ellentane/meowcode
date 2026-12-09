@@ -38,11 +38,11 @@ suite("subagent settings", () => {
     for (const v of [undefined, "openai", ["anthropic"], ["openai", 3], null, {}]) expect(normalizeSubagentSettings({ subagentProviders: v }).subagentProviders).toBeNull();
   });
   test("the /config choices map both ways", () => {
-    expect(SUBAGENT_PROVIDER_CHOICES).toEqual(["default", "none", "openai", "openai + google"]);
-    for (const [choice, value] of [["default", null], ["none", []], ["openai", ["openai"]], ["openai + google", ["openai", "google"]]]) {
+    expect(SUBAGENT_PROVIDER_CHOICES).toEqual(["default", "none", "openai", "google", "openai + google"]);
+    for (const [choice, value] of [["default", null], ["none", []], ["openai", ["openai"]], ["google", ["google"]], ["openai + google", ["openai", "google"]]]) {
       expect(subagentProvidersValue(choice)).toEqual(value); expect(subagentProvidersChoice(value)).toBe(choice);
     }
-    expect(subagentProvidersChoice(["google"])).toBe("google");
+    expect(subagentProvidersChoice(["google", "openai"])).toBe("openai + google");
   });
   test("foreignAutoMode keeps yolo and classifier, anything else is yolo", () => {
     expect(FOREIGN_AUTO_MODE_CHOICES).toEqual(["yolo", "classifier"]);

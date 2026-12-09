@@ -2,7 +2,7 @@
 // the same way (an enum row, saved to the global config, the row's value re-read on each draw):
 //   Subagent max model            off / haiku / sonnet / opus / fable      subagentMaxModel
 //   Subagent max effort           off / low / medium / high / xhigh        subagentMaxEffort
-//   Subagent providers            default / none / openai / openai + google  subagentProviders
+//   Subagent providers            default / none / openai / google / openai + google  subagentProviders
 //   Foreign classifier model      haiku / sonnet / opus / fable            foreignClassifierModel
 //   Foreign models in auto mode   yolo / classifier                        foreignAutoMode
 //   Subagent prompt check         on / warn only / off                     subagentPromptCheck
@@ -24,7 +24,7 @@ const ANCHOR = '"Dynamic workflow size"';
 const LABELS = ["Subagent max model", "Subagent max effort", "Subagent providers", "Foreign classifier model", "Foreign models in auto mode", "Subagent prompt check", "Effort router", "Router model", "Router timing", "Router transcript rows", "Cat"];
 // the same lists meow-subagent-settings.js exports (that module imports upstream files, so a patch
 // can't load it); the settings test checks they agree
-const SUBAGENT_PROVIDER_CHOICES = ["default", "none", "openai", "openai + google"];
+const SUBAGENT_PROVIDER_CHOICES = ["default", "none", "openai", "google", "openai + google"];
 const FOREIGN_AUTO_MODE_CHOICES = ["yolo", "classifier"];
 const MARK = "// meowcode: subagent config";
 

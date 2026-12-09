@@ -37,7 +37,7 @@ export const PROMPT_CHECKS = ["on", "warn", "off"];
 export const ROUTER_MODES = ["off", "shadow", "on"];
 export const ROUTER_TIMINGS = ["step", "points"];
 export const FOREIGN_AUTO_MODE_CHOICES = ["yolo", "classifier"];
-export const SUBAGENT_PROVIDER_CHOICES = ["default", "none", "openai", "openai + google"];
+export const SUBAGENT_PROVIDER_CHOICES = ["default", "none", "openai", "google", "openai + google"];
 
 const pick = (list, value, fallback) => (list.includes(value) ? value : fallback);
 // a dollar budget: a finite number, zero or more
@@ -62,6 +62,7 @@ const providerList = (value) =>
 export function subagentProvidersValue(choice) {
   if (choice === "none") return [];
   if (choice === "openai") return ["openai"];
+  if (choice === "google") return ["google"];
   if (choice === "openai + google") return ["openai", "google"];
   return null;
 }
