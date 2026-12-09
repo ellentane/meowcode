@@ -1,0 +1,8 @@
+# Example Developer Documentation
+
+- [Prompting Claude Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2.md)
+- [Prompting Claude Haiku 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5.md)
+- [Claude Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview.md)
+- [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview.md)
+- [Claude Sonnet 4.6](https://platform.claude.com/docs/en/models/sonnet-4-6/overview.md)
+- [Models overview](https://platform.claude.com/docs/en/models/overview.md)

@@ -43,17 +43,17 @@ describe("a model's page", () => {
     expect(parseModelPage(page("model-fable-5-2.md"))).toEqual({
       name: "Claude Fable 5.2",
       id: "claude-fable-5-2",
-      description: "For demanding reasoning and long-horizon agentic work",
-      price: "$8 / $40",
+      description: "For deep analysis and extended multi-hour agent runs",
+      price: "$9 / $45",
       prompting: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2",
     });
     // a tiered price, as the comparison table gives it
-    expect(parseModelPage(page("model-haiku-5-5.md")).price).toBe("From $0.10 / $0.50");
+    expect(parseModelPage(page("model-haiku-5-5.md")).price).toBe("From $0.20 / $0.80");
   });
 
   test("a legacy page has no description and, here, no prompting guide", () => {
     const p = parseModelPage(page("model-sonnet-4-6.md"));
-    expect(p).toMatchObject({ name: "Claude Sonnet 4.6", id: "claude-sonnet-4-6", description: null, price: "$3 / $15", prompting: null });
+    expect(p).toMatchObject({ name: "Claude Sonnet 4.6", id: "claude-sonnet-4-6", description: null, price: "$2.50 / $12", prompting: null });
   });
 
   test("only the model's own prompting guide counts, not another model's linked above it", () => {
@@ -86,12 +86,12 @@ describe("a model's page", () => {
   });
 
   test("a row price that isn't the pricing line's is an error", () => {
-    const md = page("model-fable-5-2.md").replace("| **Claude Fable 5.2** (this model) | 1M | 128K | $8 / $40 |", "| **Claude Fable 5.2** (this model) | 1M | 128K | $10 / $50 |");
-    expect(() => parseModelPage(md)).toThrow(/row says \$10 \/ \$50, the pricing line \$8 \/ \$40/);
+    const md = page("model-fable-5-2.md").replace("| **Claude Fable 5.2** (this model) | 500K | 64K | $9 / $45 |", "| **Claude Fable 5.2** (this model) | 500K | 64K | $11 / $55 |");
+    expect(() => parseModelPage(md)).toThrow(/row says \$11 \/ \$55, the pricing line \$9 \/ \$45/);
   });
 
   test("a latest model's page without its one-line description is an error; a legacy page's isn't", () => {
-    const md = page("model-fable-5-2.md").replace("For demanding reasoning and long-horizon agentic work\n", "For demanding reasoning and long-horizon agentic work\n\nAvailable on all platforms.\n");
+    const md = page("model-fable-5-2.md").replace("For deep analysis and extended multi-hour agent runs\n", "For deep analysis and extended multi-hour agent runs\n\nAvailable on all platforms.\n");
     expect(() => parseModelPage(md)).toThrow(/latest model has no one-line description/);
     expect(parseModelPage(page("model-sonnet-4-6.md")).description).toBe(null);
   });
@@ -116,10 +116,10 @@ describe("generating the entries", () => {
     const fetchImpl = docsFetch(), ask = fakeAsk();
     const r = await generate([HAIKU, FABLE], { fetchImpl, ask, dir: tmp("guide-") });
     expect(r.entries.map((e) => [e.family, e.id, e.name, e.price])).toEqual([
-      ["haiku", "claude-haiku-5-5", "Claude Haiku 5.5", "From $0.10 / $0.50"],
-      ["fable", "claude-fable-5-2", "Claude Fable 5.2", "$8 / $40"],
+      ["haiku", "claude-haiku-5-5", "Claude Haiku 5.5", "From $0.20 / $0.80"],
+      ["fable", "claude-fable-5-2", "Claude Fable 5.2", "$9 / $45"],
     ]);
-    expect(r.entries[1].description).toBe("For demanding reasoning and long-horizon agentic work");
+    expect(r.entries[1].description).toBe("For deep analysis and extended multi-hour agent runs");
     expect(r.entries[1].advice).toEqual(ADVICE);
     expect(r.cost).toBe(0.5);
     // the prompt carries the guide's text and the lineup
@@ -132,11 +132,11 @@ describe("generating the entries", () => {
     const ask = fakeAsk();
     const r = await generate([SONNET_46], { fetchImpl: docsFetch(), ask, dir: tmp("guide-") });
     expect(r.entries).toEqual([{
-      family: "sonnet", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", price: "$3 / $15", description: null,
+      family: "sonnet", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", price: "$2.50 / $12", description: null,
       page: "https://platform.claude.com/docs/en/models/sonnet-4-6/overview", prompting: null, advice: null,
     }]);
     expect(ask.prompts).toEqual([]);
-    expect(modelsSection(r.entries, MEASURED)).toEndWith("\n\n- **sonnet: Claude Sonnet 4.6 ($3 / $15).**");
+    expect(modelsSection(r.entries, MEASURED)).toEndWith("\n\n- **sonnet: Claude Sonnet 4.6 ($2.50 / $12).**");
   });
 
   test("the model step's answer is cached by the prompt", async () => {
@@ -170,7 +170,7 @@ describe("the generated module", () => {
   test("the hand-kept entries for an older model are dropped under the newer one", async () => {
     const r = await generate([HAIKU, FABLE], { fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("guide-") });
     const text = modelsSection(r.entries, MEASURED);
-    expect(text).toContain("- **fable: Claude Fable 5.2 ($8 / $40).** For demanding reasoning and long-horizon agentic work. *Use for:* hard multistep work.");
+    expect(text).toContain("- **fable: Claude Fable 5.2 ($9 / $45).** For deep analysis and extended multi-hour agent runs. *Use for:* hard multistep work.");
     // tagged claude-fable-5-1 (and opus, which these entries don't describe either)
     expect(text).not.toContain("Only when the user asks for Fable by name");
     // haiku's own scores stay; its comparison with sonnet goes, no current sonnet here
@@ -299,7 +299,7 @@ describe("refreshing", () => {
       fs.writeFileSync(file, "// committed\n");
       const base = docsFetch();
       const fetchImpl = async (url, opts) => url.endsWith("/models/fable-5-2/overview.md")
-        ? new Response(page("model-fable-5-2.md").replace("For demanding reasoning and long-horizon agentic work\n", `${desc}\n`))
+        ? new Response(page("model-fable-5-2.md").replace("For deep analysis and extended multi-hour agent runs\n", `${desc}\n`))
         : base(url, opts);
       const r = await refreshGuide([FABLE], { file, fetchImpl, ask: fakeAsk(), dir });
       expect(r.status).toBe("failed");

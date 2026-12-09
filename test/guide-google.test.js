@@ -41,25 +41,25 @@ test("google pages parse to 1c's facts shape", () => {
   // what the page states: the unified window, the synchronous output cap, the thinking badge's levels, the input kinds
   expect(f).toEqual({
     id: "gemini-4-neon", name: "Gemini 4 Neon",
-    description: "Frontier-level intelligence with fast end-to-end task completion across complex software engineering and knowledge work",
-    contextWindow: 1048576, maxInput: null, maxOutput: 65536,
+    description: "Balanced reasoning with quick turnaround across large codebase refactoring jobs and long document review",
+    contextWindow: 524288, maxInput: null, maxOutput: 32768,
     effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: null,
     modalities: ["text", "image", "video", "audio", "documents"], knowledgeCutoff: null,
   });
 });
 test("the other two pages: their own levels and descriptions", () => {
   expect(parseGooglePage(page("gemini-4-carbon.md"))).toMatchObject({
-    id: "gemini-4-carbon", name: "Gemini 4 Carbon", effortLevels: ["low", "medium", "high"], contextWindow: 1048576, maxOutput: 65536,
-    description: "Our most capable reasoning model, built for complex software engineering, mathematical and scientific problem solving",
+    id: "gemini-4-carbon", name: "Gemini 4 Carbon", effortLevels: ["low", "medium", "high"], contextWindow: 524288, maxOutput: 32768,
+    description: "Our deepest planning model, built for long refactoring work, proof checking and lab notebook analysis",
   });
-  expect(parseGooglePage(page("gemini-4-hydrogen.md"))).toMatchObject({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "Cutting-edge intelligence to everyone, with speed and efficiency for everyday coding and agentic workflows", effortLevels: ["low", "medium", "high", "xhigh"], contextWindow: 1048576, maxOutput: 65536 });
+  expect(parseGooglePage(page("gemini-4-hydrogen.md"))).toMatchObject({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "Fast, low-cost reasoning to everyone, with speed and efficiency for routine coding and agentic workflows", effortLevels: ["low", "medium", "high", "xhigh"], contextWindow: 524288, maxOutput: 32768 });
 });
 test("a cut that drops the list's last item leaves no dangling list or conjunction", () => {
   const lead = (t) => parseGooglePage(`# Gemini 9 X\n\n* Model code\n\n* \`gemini-9-x\`\n\nGemini 9 X (\`gemini-9-x\`) ${t}\n`).description;
-  // Neon's page: "..., knowledge work, and science workflows" cut after "knowledge work" is "engineering and knowledge work"
-  expect(parseGooglePage(page("gemini-4-neon.md")).description).toBe("Frontier-level intelligence with fast end-to-end task completion across complex software engineering and knowledge work");
+  // Neon's page: "..., long document review, and data analysis tasks" cut after "long document review" is "jobs and long document review"
+  expect(parseGooglePage(page("gemini-4-neon.md")).description).toBe("Balanced reasoning with quick turnaround across large codebase refactoring jobs and long document review");
   // a tail that doesn't begin ", and" leaves the list as the page wrote it
-  expect(parseGooglePage(page("gemini-4-carbon.md")).description).toBe("Our most capable reasoning model, built for complex software engineering, mathematical and scientific problem solving");
+  expect(parseGooglePage(page("gemini-4-carbon.md")).description).toBe("Our deepest planning model, built for long refactoring work, proof checking and lab notebook analysis");
   expect(lead("is a model for planning ahead of time, writing long documents, reviewing pull requests of any size, and fixing the failing tests in a repository.")).toBe("A model for planning ahead of time, writing long documents and reviewing pull requests of any size");
   expect(lead("is a model for planning ahead of time, writing long documents, reviewing pull requests of any size, fixing, and rewriting code in a very large repository.")).toBe("A model for planning ahead of time, writing long documents, reviewing pull requests of any size and fixing");   // the dropped ", and rewriting ..." becomes the kept list's "and"
   expect(lead("is a model for agents and, featuring a window.")).toBe("A model for agents");        // never ends on a conjunction
@@ -151,7 +151,7 @@ test("generateForeign with the Google source: facts from the pages, advice from 
   const ask = fakeAsk();
   const r = await generateForeign(GOOGLE, { source: GOOGLE_SOURCE, fetchImpl: googleFetch(), ask, dir: tmp("gfacts-"), committed: { DOCS_FACTS: {}, FOREIGN_DOCS: [] } });
   expect(r.kept).toEqual([]); expect(Object.keys(r.facts)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]);
-  expect(r.facts["gemini-4-neon"]).toEqual({ provider: "google", displayName: "Gemini 4 Neon", contextWindow: 1048576, maxOutput: 65536,
+  expect(r.facts["gemini-4-neon"]).toEqual({ provider: "google", displayName: "Gemini 4 Neon", contextWindow: 524288, maxOutput: 32768,
     effortLevels: ["low", "medium", "high", "xhigh"], modalities: ["text", "image", "video", "audio", "documents"] });
   expect(r.docs.map((d) => [d.id, d.alias, d.plan, d.name, d.page])).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"].map((id) =>
     [id, "gemini", "Antigravity plan", `Gemini 4 ${id.split("-")[2][0].toUpperCase()}${id.split("-")[2].slice(1)}`, `https://aistudio.google.com/docs/models/${id}`]));
@@ -220,7 +220,7 @@ test("a source refuses a list that isn't its provider's", async () => {
   expect(fs.readFileSync(file, "utf8")).toBe(before);
 });
 test("an unfetchable page keeps the committed entry", async () => {
-  const committed = { DOCS_FACTS: { "gemini-4-carbon": { provider: "google", displayName: "Gemini 4 Carbon", contextWindow: 1048576 } },
+  const committed = { DOCS_FACTS: { "gemini-4-carbon": { provider: "google", displayName: "Gemini 4 Carbon", contextWindow: 524288 } },
     FOREIGN_DOCS: [{ provider: "google", alias: "gemini", id: "gemini-4-carbon", name: "Gemini 4 Carbon", plan: "Antigravity plan", description: "d", page: "p", advice: null }] };
   const r = await generateForeign(GOOGLE, { source: GOOGLE_SOURCE, fetchImpl: googleFetch(["gemini-4-carbon.md"]), ask: fakeAsk(), dir: tmp("gfacts-"), committed });
   expect(r.kept).toEqual([{ id: "gemini-4-carbon", why: expect.stringMatching(/gemini-4-carbon: HTTP 404/) }]);

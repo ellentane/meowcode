@@ -22,12 +22,12 @@ const CLAUDE_DOCS = [
 ];
 
 test("the 6.1 Sol page's facts", () => {
-  expect(parseOpenAIPage(page("gpt-6.1-sol.md"))).toEqual({ id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "Near-Astra performance for complex work at a lower cost.",
-    contextWindow: 1050000, maxInput: 922000, maxOutput: 128000, effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium",
-    modalities: ["text", "image"], knowledgeCutoff: "April 2026" });
+  expect(parseOpenAIPage(page("gpt-6.1-sol.md"))).toEqual({ id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "Strong everyday performance for planning and coding at a moderate cost.",
+    contextWindow: 400000, maxInput: 272000, maxOutput: 96000, effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "high",
+    modalities: ["text", "image"], knowledgeCutoff: "March 2026" });
 });
 test("a page without an effort sentence has no levels", () => {
-  expect(parseOpenAIPage(page("gpt-6.2-sol.md"))).toMatchObject({ id: "gpt-6.2-sol", name: "GPT-6.2 Sol", contextWindow: 1050000, maxOutput: 128000, effortLevels: [], defaultEffort: null, knowledgeCutoff: "June 2026" });
+  expect(parseOpenAIPage(page("gpt-6.2-sol.md"))).toMatchObject({ id: "gpt-6.2-sol", name: "GPT-6.2 Sol", contextWindow: 256000, maxOutput: 64000, effortLevels: [], defaultEffort: null, knowledgeCutoff: "May 2026" });
 });
 test("what isn't a model page", () => { for (const md of ["", "# Page not found\n", "no heading"]) expect(parseOpenAIPage(md)).toBeNull(); });
 test("lines a page lacks give null, modalities keep the page's order", () => {
@@ -44,6 +44,7 @@ test("sections", () => {
   expect(sectionText(md, "Using GPT-6")).toBe("intro"); expect(sectionText(md, "Limitations")).toBe("lim"); expect(sectionText(md, "Sub")).toBe("sub"); expect(sectionText(md, "Nope")).toBeNull();
   const src = adviceSource(page("gpt-6-astra-guide.md"), ["Using GPT-6", "Limitations", "Update API and model parameters"]);
   expect(src.match(/^## /gm).length).toBe(3); expect(src).toContain("## Limitations\n");
+  expect(src).toContain("# set the effort per request");       // a # line in a fence stays inside its section
   expect(adviceSource("# x\ny", ["Limitations"])).toBeNull();
 });
 test("a # line in a code fence is code, not a heading; page furniture is left out of the source", () => {
@@ -51,7 +52,7 @@ test("a # line in a code fence is code, not a heading; page furniture is left ou
   expect(sectionText(md, "A")).toBe("before\n```sh\n# not a heading\n```\nafter");
   expect(sectionText(md, "not a heading")).toBeNull();
   const src = adviceSource(page("gpt-6-astra-guide.md"), ["Using GPT-6"]);
-  expect(src).not.toContain("<a id="); expect(src).not.toContain("complete documentation index"); expect(src).toContain("Use GPT-6 Astra for the most demanding work");
+  expect(src).not.toContain("<a id="); expect(src).not.toContain("complete documentation index"); expect(src).toContain("Use GPT-6 Astra for the heaviest planning work");
 });
 test("foreign-models.json", () => {
   const list = readForeignModels();
@@ -141,8 +142,8 @@ const NONE = { DOCS_FACTS: {}, FOREIGN_DOCS: [] };
 
 test("generateForeign: facts from the pages, advice from the cached ask", async () => {
   const r = await generateForeign(LIST, { fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), committed: NONE });
-  expect(r.facts["gpt-6.1-sol"]).toEqual({ provider: "openai", displayName: "GPT-6.1 Sol", contextWindow: 1050000, maxInput: 922000, maxOutput: 128000,
-    effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium", modalities: ["text", "image"], knowledgeCutoff: "April 2026" });
+  expect(r.facts["gpt-6.1-sol"]).toEqual({ provider: "openai", displayName: "GPT-6.1 Sol", contextWindow: 400000, maxInput: 272000, maxOutput: 96000,
+    effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "high", modalities: ["text", "image"], knowledgeCutoff: "March 2026" });
   expect("effortLevels" in r.facts["gpt-6.2-sol"]).toBe(false); expect("defaultEffort" in r.facts["gpt-6.2-sol"]).toBe(false);
   expect(r.docs.map((d) => [d.id, d.alias, d.plan, d.name])).toEqual([["gpt-6.2-sol", "gpt", "ChatGPT plan", "GPT-6.2 Sol"], ["gpt-6.1-sol", "gpt", "ChatGPT plan", "GPT-6.1 Sol"]]);
   expect(r.docs[0].advice).toEqual(Object.fromEntries(Object.entries(ADVICE).map(([k, v]) => [k, brand(v)])));
