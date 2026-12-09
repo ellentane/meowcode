@@ -9,7 +9,8 @@
 //   - PromptInput (main-session.js): right after its props are destructured, its submit handler is
 //     wrapped (`onSubmit = wrapSubmit(onSubmit);`, the props are `let`) so a sent prompt is checked
 //     for the cat's name; after the lines that read the draft's value and cursor (the selectors
-//     `x => x.value` and `x => x.cursorOffset`), useCatTypingSense(value, cursor);
+//     `x => x.value` and `x => x.cursorOffset`, or the one hook reading the draft whole,
+//     `let { value, cursorOffset, ... } = <hook>(draft);`), useCatTypingSense(value, cursor);
 //   - executeToolUse (the function in the engine that logs "tengu_tool_use_success"): its first
 //     statement reports the tool's start; before its success log and each of its
 //     "tengu_tool_use_error" logs, the tool's end. The tool and the tool use context are the
@@ -45,7 +46,8 @@ const need = (keys, key, what) => {
 
 // ---- the status reporter ------------------------------------------------------------------------
 const REPORTER = "function ProgramStatusReporter(";
-const turnEndSelector = (text) => /^function ([\w$]+)\(([\w$]+)\) \{\n {2}return \2\.lastTurnEnd;\n\}$/m.exec(text)?.[1];
+// (upstream may define several such selectors: 2.1.337 has three; the reporter reads with one of them)
+const turnEndSelectors = (text) => [...text.matchAll(/^function ([\w$]+)\(([\w$]+)\) \{\n {2}return \2\.lastTurnEnd;\n\}$/gm)].map((m) => m[1]);
 
 async function reporter(tree) {
   const fn = await functionContaining(tree, REPORTER);
@@ -56,9 +58,10 @@ async function reporter(tree) {
   const turn = need(props.keys, "turn", what);
   const status = need(props.keys, "status", what);
   const blockedOn = need(props.keys, "blockedOn", what);
-  const sel = turnEndSelector(text);
-  if (!sel) throw new AnchorMissing(`${fn.file}: the selector returning the turn store's lastTurnEnd`);
-  const end = new RegExp(`^( *)let ([\\w$]+) = [\\w$]+\\(${escapeRe(turn)}, ${escapeRe(sel)}\\);\\n`, "m").exec(body.slice(props.end));
+  const sels = turnEndSelectors(text);
+  if (!sels.length) throw new AnchorMissing(`${fn.file}: the selector returning the turn store's lastTurnEnd`);
+  const sel = sels.length === 1 ? sels[0] : `(${sels.join("|")})`;
+  const end = new RegExp(`^( *)let ([\\w$]+) = [\\w$]+\\(${escapeRe(turn)}, (?:${sels.map(escapeRe).join("|")})\\);\\n`, "m").exec(body.slice(props.end));
   if (!end) throw new AnchorMissing(`${what}: the line reading the last turn end (let x = select(${turn}, ${sel});)`);
   const at = fn.bodyStart + props.end + end.index + end[0].length;
   return { fn, text, at, line: `${end[1]}useCatSessionSense(${status}, ${blockedOn}, ${end[2]}); ${MARK}\n` };
@@ -78,12 +81,21 @@ async function prompt(tree) {
   const draft = need(props.keys, "draft", what);
   const valueSel = selectorOf(text, "value");
   const cursorSel = selectorOf(text, "cursorOffset");
-  if (!valueSel || !cursorSel) throw new AnchorMissing(`${fn.file}: the draft selectors (x => x.value, x => x.cursorOffset)`);
-  const read = (sel) => new RegExp(`^( *)let ([\\w$]+) = [\\w$]+\\(${escapeRe(draft)}, ${escapeRe(sel)}\\);\\n`, "m").exec(body.slice(props.end));
-  const value = read(valueSel);
-  const cursor = read(cursorSel);
-  if (!value || !cursor) throw new AnchorMissing(`${what}: the lines reading the draft's value and cursor`);
-  const later = value.index > cursor.index ? value : cursor;
+  let value, cursor, later;
+  // or (2.1.337) the whole draft read through one hook: `let { value: <v>, cursorOffset: <c>, ... } = <hook>(<draft>);`
+  const whole = new RegExp(`^( *)let \\{\\n((?:\\1  [^\\n]*\\n)*?)\\1\\} = [\\w$]+\\(${escapeRe(draft)}\\);\\n`, "m").exec(body.slice(props.end));
+  const key = (k) => whole && new RegExp(`^ *${k}(?:: ([\\w$]+))?,?$`, "m").exec(whole[2]);
+  if (valueSel && cursorSel) {
+    const read = (sel) => new RegExp(`^( *)let ([\\w$]+) = [\\w$]+\\(${escapeRe(draft)}, ${escapeRe(sel)}\\);\\n`, "m").exec(body.slice(props.end));
+    value = read(valueSel);
+    cursor = read(cursorSel);
+    if (!value || !cursor) throw new AnchorMissing(`${what}: the lines reading the draft's value and cursor`);
+    later = value.index > cursor.index ? value : cursor;
+  } else if (key("value") && key("cursorOffset")) {
+    value = { 2: key("value")[1] ?? "value" };
+    cursor = { 2: key("cursorOffset")[1] ?? "cursorOffset" };
+    later = whole;
+  } else throw new AnchorMissing(`${fn.file}: the draft selectors (x => x.value, x => x.cursorOffset), or the draft read whole (let { value, cursorOffset } = useDraft(draft);)`);
   return {
     fn,
     text,

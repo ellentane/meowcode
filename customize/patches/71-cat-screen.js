@@ -25,8 +25,8 @@
 //     is exiting (`this.isExiting`, set before the last frame unmount draws) catOutput deletes the
 //     kitty cat instead, as no frame follows to do it;
 //   - the frame's overlay flag (`overlayActive` in the renderer call, or in the paint call handed
-//     the renderer) is also set while the cat is on screen, so a scrolling frame isn't made by
-//     copying the last one, cat and all;
+//     the renderer, or in that call's options object built just before it) is also set while the
+//     cat is on screen, so a scrolling frame isn't made by copying the last one, cat and all;
 //   - the pointer: handlePointerPress (after its alt-screen check), handlePointerDrag and
 //     handlePointerRelease (first thing) give the event to the cat first; a press on the cat picks
 //     it up, a drag carries it, a release drops or pets it;
@@ -48,11 +48,25 @@ const WRITER_RE = /^function ([\w$]+)\(([\w$]+), [\w$]+, [\w$]+, [\w$]+\) \{\n(?
 const importOf = (file) => `import { catFrame, catOutput, catPointer, catClick, catOverlay, catSuspend, frameTop } from "${specifier(file, "meow-pet/screen-view.js")}";`;
 const PLACE = "this.terminalImages.placeIterm(";
 // the frame's uploads, put ahead of its operations: `let <x> = this.terminalImages.drain();
-// if (<x> !== "") { <operations>.unshift(`
-const DRAIN_RE = /^( *)let ([\w$]+) = this\.terminalImages\.drain\(\);\n *if \(\2 !== ""\) \{\n *([\w$]+)\.unshift\(/m;
+// if (<x> !== "") { <operations>.unshift(`, or (2.1.337) through a helper that puts it first,
+// `<prepend>(<operations>, `
+const DRAIN_RE = /^( *)let ([\w$]+) = this\.terminalImages\.drain\(\);\n *if \(\2 !== ""\) \{\n *(?:([\w$]+)\.unshift\(|[\w$]+\(([\w$]+), )/m;
 // the frame's overlay flag in the renderer call: `this.renderer({ ..., overlayActive: <x>\n })`, or in
 // the paint call handed the renderer: `this.<layout>.paint(this.renderer, <x>, { ..., overlayActive: <x>,\n`
 const OVERLAY_RE = /((?:this\.renderer\(|this\.[\w$]+\.paint\(this\.renderer, [\w$]+, )\{\n(?:[ \t]+[^\n]*\n)*?[ \t]+overlayActive: )([\w$]+),?\n/;
+// or (2.1.337) in the paint call's options built just before it: `let <opts> = { ..., overlayActive: <x>,\n`
+// and then `this.<layout>.paint(this.renderer, <x>, <opts>)`
+const OVERLAY_LET_RE = /(^( *)let ([\w$]+) = \{\n(?:\2  [^\n]*\n)*?\2  overlayActive: )([\w$]+),?\n/gm;
+
+// where the frame's overlay flag is given: [match, the text before its value, its value]
+function overlayFlag(text) {
+  const inline = OVERLAY_RE.exec(text);
+  if (inline) return inline;
+  const built = [...text.matchAll(OVERLAY_LET_RE)].filter((m) => new RegExp(`\\bthis\\.[\\w$]+\\.paint\\(this\\.renderer, [\\w$]+, ${escapeRe(m[3])}\\)`).test(text));
+  if (built.length !== 1) return null;
+  const [m] = built;
+  return Object.assign([m[0], m[1], m[4]], { index: m.index });
+}
 // the renderer's exiting flag, a field of the class: `isExiting = false;`
 const EXITING_RE = /^ +isExiting = false;$/m;
 // the suspend handler, and upstream's write to the terminal in it
@@ -115,8 +129,9 @@ function outputSite(text, file, frame) {
   const pos = callArgs(text, at + PLACE.length - 1, file)[2];
   if (!pos) throw new AnchorMissing(`${file}: placeIterm's call has no third argument (where images go)`);
   const drain = DRAIN_RE.exec(text.slice(at));
-  if (!drain) throw new AnchorMissing(`${file}: the frame's image drain after placeIterm (let x = this.terminalImages.drain(); if (x !== "") { operations.unshift(`);
-  const [, indent, , ops] = drain;
+  if (!drain) throw new AnchorMissing(`${file}: the frame's image drain after placeIterm (let x = this.terminalImages.drain(); if (x !== "") { operations.unshift( or prepend(operations, `);
+  const [, indent, , unshifted, prepended] = drain;
+  const ops = unshifted ?? prepended;
   const caps = imported(text, "getTerminalCapabilities", file);
   const env = imported(text, "env", file);
   // the rows scrolled out, read the way placeIterm's positions read them, and the frame it reads
@@ -144,7 +159,8 @@ function framePlaced(text, at, frame) {
 // a class method's signature line and the text right after it; a method that only hands the call
 // on to its namesake elsewhere (`return this.<x>.<name>(...);`) is not the one
 function method(text, name, file) {
-  const re = new RegExp(`^( *)${name}\\(([\\w$]+), ([\\w$]+)(?:, [\\w$]+)*\\) \\{\\n(?! *return this\\.[\\w$]+\\.${name}\\()`, "gm");
+  // (later parameters may have defaults: `dispatchMouseClick(col, row, blank, mods, at, trails = false)`)
+  const re = new RegExp(`^( *)${name}\\(([\\w$]+), ([\\w$]+)(?:, [\\w$]+(?: = [\\w$"]+)?)*\\) \\{\\n(?! *return this\\.[\\w$]+\\.${name}\\()`, "gm");
   const all = [...text.matchAll(re)];
   if (all.length !== 1) throw new AnchorMissing(`${file}: ${all.length} methods ${name}(col, row, ...)`);
   const m = all[0];
@@ -172,8 +188,8 @@ function sites(text, file) {
   const frameLine = `${indent}catFrame(${frame}.screen, this.stylePool, ${cellAt}, ${writer[1]}, ${ctx}); ${MARK}\n`;
   const out = [{ at: scrim.index, text: frameLine }, { at: output.at, text: output.text }];
   // a frame with the cat in it is not scroll-copied: the copy would shift the cat's cells with it
-  const ov = OVERLAY_RE.exec(text);
-  if (!ov) throw new AnchorMissing(`${file}: the renderer call's overlayActive (this.renderer({ ..., overlayActive: x }))`);
+  const ov = overlayFlag(text);
+  if (!ov) throw new AnchorMissing(`${file}: the renderer call's overlayActive (this.renderer({ ..., overlayActive: x }), or the paint call's options: let opts = { ..., overlayActive: x }; this.layout.paint(this.renderer, root, opts))`);
   out.push({ at: ov.index + ov[1].length + ov[2].length, text: " || catOverlay()" });
 
   const press = method(text, "handlePointerPress", file);

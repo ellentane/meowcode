@@ -4,15 +4,19 @@
 //   - after rendering, right before the renderer widens the frame's damage for its own overlays:
 //     fade the frame around the dialog, with the renderer's own cell accessors.
 // Everything is found by what upstream can't rename: the `prevFrameContaminated`, `layoutShifted`
-// and `withSelectionBg` properties. Binding names (the frame variable, the cell helpers) are read
+// and `withUnderline` properties. Binding names (the frame variable, the cell helpers) are read
 // from the code each time.
 import { ensureImport, fileWith, specifier, escapeRe, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 const NEEDLE = "this.prevFrameContaminated || ";
-const START_RE = /^([ \t]*)let \w+ = this\.prevFrameContaminated \|\| /gm;
+// `let contaminated = this.floats.begin() || this.prevFrameContaminated || ...` (the float layer's
+// begin() came in front of it in 2.1.337)
+const START_RE = /^([ \t]*)let \w+ = (?:[\w.]+\(\) \|\| )?this\.prevFrameContaminated \|\| /gm;
 const DAMAGE_RE = /^([ \t]*)if \((\w+)\.layoutShifted \|\| /gm;
-// in the selection highlighter: `let cell = getCell(buffer, i); setStyle(buffer, col, row, pool.withSelectionBg(cell.styleId))`
-const CELLS_RE = /let \w+ = (\w+)\(\w+, \w+\);\s*(\w+)\(\w+, \w+, \w+, \w+\.withSelectionBg\(/g;
+// in the hovered link's underliner: `let cell = getCell(screen, row * screen.width + col);
+// setStyle(screen, col, span.row, pool.withUnderline(cell.styleId))` (the selection highlighter,
+// the anchor until 2.1.330, now styles a whole row span through one helper)
+const CELLS_RE = /let \w+ = (\w+)\(\w+, [^;\n]+\);\s*(\w+)\(\w+, \w+, [\w.]+, \w+\.withUnderline\(/g;
 
 const START = "if (scrimFrameStart()) this.prevFrameContaminated = true; // meowcode: dialog scrim\n";
 const APPLY = (frame, cellAt, setStyle) => `scrimFrame(${frame}.screen, this.stylePool, ${cellAt}, ${setStyle}); // meowcode: dialog scrim\n`;
@@ -29,7 +33,7 @@ function one(text, re, what) {
 function anchors(text) {
   const start = one(text, START_RE, "the frame's contamination check");
   const damage = one(text, DAMAGE_RE, "the frame's damage widening");
-  const cells = one(text, CELLS_RE, "the selection highlighter's cell accessors");
+  const cells = one(text, CELLS_RE, "the link underliner's cell accessors");
   return { start, damage, frame: damage[2], cellAt: cells[1], setStyle: cells[2] };
 }
 

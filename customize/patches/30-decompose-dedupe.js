@@ -1,21 +1,22 @@
 // Slash-command suggestion ids double as React keys; a skill and a legacy
 // commands/ file of the same name share an id and leave stale rows in the menu
-// (the duplicating /decompose bug). Upstream now keeps the first command per id
-// (`let <commands> = uniqBy(<list>, getCommandId);` in the suggestions, and again
-// in the search index it builds from the same list); before that, the list is
-// deduped by id preferring the skill, so both keep it. Anchored by getCommandId
-// (where the ids come from) and upstream's dedupe in the suggestions.
+// (the duplicating /decompose bug). Upstream now keeps the first command per
+// type and name in the suggestions (`let <commands> = <list>.filter(<c> => {...
+// return <seen>.add(<c>.name).size > <before>; });`) and the first per id in the
+// search index it builds from the same list; before that, the list is deduped by
+// id preferring the skill, so both keep it. Anchored by getCommandId (where the
+// ids come from) and upstream's dedupe in the suggestions.
 import { insertAfterFunction, fileWith, AnchorMissing } from "../../tools/fork/lib/patch.js";
 
 // found by content, last release's path first
 const target = (tree) => fileWith(tree, "function getCommandId(", "ui/screens/main-session.js");
-// upstream's own dedupe by id of the suggestions' command list
-const UNIQ_RE = /^( *)let [\w$]+ = [\w$]+\(([\w$]+), getCommandId\);\n/m;
+// upstream's own dedupe of the suggestions' command list, by type and name
+const UNIQ_RE = /^( *)let [\w$]+ = ([\w$]+)\.filter\(([\w$]+) => \{\n(?:\1  .*\n)*?\1  return [\w$]+\.add\(\3\.name\)\.size > [\w$]+;\n\1\}\);\n/m;
 const call = (indent, list) => `${indent}${list} = dedupeCommandsById(${list});\n`;
 
 function site(text, file) {
   const all = [...text.matchAll(new RegExp(UNIQ_RE.source, "gm"))];
-  if (all.length !== 1) throw new AnchorMissing(`${file}: ${all.length} dedupes of the suggestions by id (let commands = uniqBy(list, getCommandId);), not one`);
+  if (all.length !== 1) throw new AnchorMissing(`${file}: ${all.length} dedupes of the suggestions by type and name (let commands = list.filter(c => { ... return seen.add(c.name).size > before; });), not one`);
   const [line, indent, list] = all[0];
   return { at: all[0].index, line, text: call(indent, list) };
 }
