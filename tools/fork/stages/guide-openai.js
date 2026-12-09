@@ -361,13 +361,23 @@ export function parseFactsModule(text) {
   return ok ? { DOCS_FACTS: facts ?? {}, FOREIGN_DOCS: docs ?? [] } : null;
 }
 
+// The providers foreign-models.json names, in its order, then any other the module holds (in the order
+// it has them): the order every provider's rows and hash go in, so a module written one provider at a
+// time is the one a from-scratch run writes.
+function providerOrder(present, file = FOREIGN_MODELS_FILE) {
+  let named = [];
+  try { named = Object.keys(JSON.parse(fs.readFileSync(file, "utf8"))); } catch {}
+  const here = [...new Set(present)];
+  return [...named.filter((p) => here.includes(p)), ...here.filter((p) => !named.includes(p))];
+}
+
+const inputsInOrder = (map) => Object.fromEntries(providerOrder(Object.keys(map)).map((p) => [p, map[p]]));
+
 // The module holds every provider's rows; this source writes only its own provider's and keeps the
 // others' committed rows as they are (spec section 13: each provider's source writes the one module, keeping the
-// rest). Providers stay in the order the module has them; a new one goes last.
+// rest). Providers go in providerOrder's order.
 function mergeProvider(committed, provider, facts, docs) {
-  const order = [];
-  for (const p of [...Object.values(committed.DOCS_FACTS).map((r) => r?.provider), ...committed.FOREIGN_DOCS.map((d) => d?.provider)]) if (!order.includes(p)) order.push(p);
-  if (!order.includes(provider)) order.push(provider);
+  const order = providerOrder([...Object.values(committed.DOCS_FACTS).map((r) => r?.provider), ...committed.FOREIGN_DOCS.map((d) => d?.provider), provider]);
   const outFacts = {}, outDocs = [];
   for (const p of order) {
     if (p === provider) { Object.assign(outFacts, facts); outDocs.push(...docs); continue; }
@@ -406,7 +416,7 @@ export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, 
       log(`${vendor.subject} docs facts: ${k.id}: ${what} (${k.why})`);
     }
     const merged = mergeProvider(committed, provider, r.facts, r.docs);
-    const text = renderFactsModule({ ...merged, inputs: { ...recordedInputsMap(old), [provider]: r.inputs } });
+    const text = renderFactsModule({ ...merged, inputs: inputsInOrder({ ...recordedInputsMap(old), [provider]: r.inputs }) });
     const left = brandLeft(text);
     if (left.length) throw new Error(`the facts would fail customize's brand gate: ${left.join(", ")}`);
     // The same rows under another hash: a stale recorded hash is rewritten (else every update would

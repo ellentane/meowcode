@@ -246,8 +246,9 @@ test("the source writes its own provider's rows and keeps the others' committed 
   fs.writeFileSync(file, renderFactsModule({ facts: { "gem-a": google, "gpt-old": stale }, docs: [googleDoc, { ...googleDoc, provider: "openai", id: "gpt-old" }], inputs: "0000000000000000" }));
   expect((await refreshForeignFacts({ file, fetchImpl: docsFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: LIST })).status).toBe("written");
   const m = parseFactsModule(fs.readFileSync(file, "utf8"));
-  expect(Object.keys(m.DOCS_FACTS)).toEqual(["gem-a", "gpt-6.2-sol", "gpt-6.1-sol"]); expect(m.DOCS_FACTS["gem-a"]).toEqual(google);
-  expect(m.FOREIGN_DOCS.map((d) => d.id)).toEqual(["gem-a", "gpt-6.2-sol", "gpt-6.1-sol"]); expect(m.FOREIGN_DOCS[0]).toEqual(googleDoc);
+  // providers go in foreign-models.json's order (openai, then google), whatever order the module had
+  expect(Object.keys(m.DOCS_FACTS)).toEqual(["gpt-6.2-sol", "gpt-6.1-sol", "gem-a"]); expect(m.DOCS_FACTS["gem-a"]).toEqual(google);
+  expect(m.FOREIGN_DOCS.map((d) => d.id)).toEqual(["gpt-6.2-sol", "gpt-6.1-sol", "gem-a"]); expect(m.FOREIGN_DOCS[2]).toEqual(googleDoc);
 });
 test("a module that can't be read is left as it is, other providers' rows and all", async () => {
   const file = path.join(tmp("gfacts-"), "facts.js");

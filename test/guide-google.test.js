@@ -197,6 +197,22 @@ test("a GPT run after a Google one keeps Google's rows and its hash", async () =
   expect(recordedForeignInputs(text, "google")).toBe(googleHash); expect(recordedForeignInputs(text, "openai")).toMatch(INPUTS);
   expect(recordedForeignInputs(text, "openai")).not.toBe("0123456789abcdef");
 });
+test("an incremental write equals a from-scratch one: providers go in foreign-models.json's order", async () => {
+  const dir = tmp("gfacts-"), a = path.join(tmp("gfacts-"), "facts.js"), b = path.join(tmp("gfacts-"), "facts.js");
+  const run = (file, source, list) => refreshForeignFacts({ file, source, fetchImpl: bothFetch(), ask: fakeAsk(), dir, listOverride: list });
+  await run(a, GOOGLE_SOURCE, GOOGLE); await run(a, OPENAI_SOURCE, GPT);            // Google first, then GPT
+  await run(b, OPENAI_SOURCE, GPT); await run(b, GOOGLE_SOURCE, GOOGLE);            // GPT first, then Google
+  const text = fs.readFileSync(b, "utf8");
+  expect(fs.readFileSync(a, "utf8")).toBe(text);
+  const m = parseFactsModule(text);
+  expect(Object.keys(m.DOCS_FACTS)).toEqual(["gpt-6.2-sol", "gpt-6.1-sol", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]);
+  expect(Object.keys(JSON.parse(/^export const FOREIGN_DOCS_INPUTS = (.+);$/m.exec(text)[1]))).toEqual(["openai", "google"]);
+  // a provider foreign-models.json doesn't name goes after the ones it names
+  const odd = path.join(tmp("gfacts-"), "facts.js");
+  fs.writeFileSync(odd, renderFactsModule({ facts: { "x-1": { provider: "zzz" } }, docs: [{ provider: "zzz", id: "x-1" }], inputs: { zzz: "0123456789abcdef" } }));
+  await run(odd, GOOGLE_SOURCE, GOOGLE); await run(odd, OPENAI_SOURCE, GPT);
+  expect(Object.values(parseFactsModule(fs.readFileSync(odd, "utf8")).DOCS_FACTS).map((r) => r.provider).filter((p, i, all) => all.indexOf(p) === i)).toEqual(["openai", "google", "zzz"]);
+});
 test("a source refuses a list that isn't its provider's", async () => {
   const { file } = GPT_ROWS(), before = fs.readFileSync(file, "utf8");
   expect(await refreshGoogleFacts({ file, fetchImpl: googleFetch(), ask: fakeAsk(), dir: tmp("gfacts-"), listOverride: GPT }))
