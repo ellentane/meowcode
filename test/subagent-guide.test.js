@@ -8,10 +8,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileWith } from "../tools/fork/lib/patch.js";
 import { linked } from "./support/upstream.js";
-// the tree under test: the generated src/ by default, or the one verify just built
-const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+// the tree under test: the one MEOWCODE_SRC names; every case skips without it
+const SRC = process.env.MEOWCODE_SRC ? process.env.MEOWCODE_SRC : null;
 // src/ is the installed build's tree: until a build with this module is installed it lacks it
-const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
+const present = SRC !== null && fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
 const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, runRefusal, forkKeepsEffort, FORK_KEEPS_EFFORT, forkEffortGuide, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
@@ -285,7 +285,7 @@ suite("the offered gpt alias", () => {
   beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
   afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
   const sol = () => FOREIGN_DOCS.find((d) => d.id === "gpt-6.2-sol");
-  const FORK_EFFORT_GUIDE = forkEffortGuide(["GPT"]);
+  const FORK_EFFORT_GUIDE = present ? forkEffortGuide(["GPT"]) : null;   // a skipped suite still runs its body
 
   test("Task 3 committed the facts these cases use", () => {           // a failure here is Task 3's, not this task's
     expect(FOREIGN_DOCS.some((d) => d.id === "gpt-6.2-sol")).toBe(true); expect(registryEntry("gpt-6.2-sol").hasFacts).toBe(true);

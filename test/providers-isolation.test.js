@@ -85,7 +85,8 @@ test("the preload keeps a base already set", async () => {
 // Ruling 135 (m4): two files delete the bases in their own beforeEach to test the defaults. The
 // preload's global hooks put the dead bases back around every test, so a file that runs after them
 // in the same process still finds them (the probe checks at load and in its test).
-test("the dead bases survive files that delete them, in one bun test process", async () => {
+// the two model files import the built tree, so the run needs one
+test.skipIf(!process.env.MEOWCODE_SRC)("the dead bases survive files that delete them, in one bun test process", async () => {
   const files = ["test/providers-gemini-models.test.js", "test/providers-openai-models.test.js", "test/fixtures/dead-bases/probe.test.js"];
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !BASE_KEYS.includes(k)));
   const proc = Bun.spawn([process.execPath, "test", ...files.map((f) => `./${f}`)], { cwd: path.join(TEST_DIR, ".."), env, stdout: "pipe", stderr: "pipe" });

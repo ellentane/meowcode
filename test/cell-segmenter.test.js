@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-// the tree under test: the generated src/ by default, or the one verify just built
-const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
-const { CellSegmenter } = await import(`${SRC}/cell-segmenter.js`);
+import fs from "node:fs";
+// the tree under test: the one MEOWCODE_SRC names; every case skips without it
+const SRC = process.env.MEOWCODE_SRC ? process.env.MEOWCODE_SRC : null;
+const present = SRC !== null && fs.existsSync(`${SRC}/cell-segmenter.js`);
+const suite = present ? describe : describe.skip;
+const { CellSegmenter } = present ? await import(`${SRC}/cell-segmenter.js`) : {};
 
 // Exactly what createCellSegmenter() in src/vendor/ink/screen-renderer.js passes.
 const SUBSTITUTE = [
@@ -99,7 +102,7 @@ function paintText(s, dest, w, col, r, text, styleBase = 1) {
   return decode(s.paint(dest, w, col, r, raw, n, undefined, charIdx, words));
 }
 
-describe("segment: text and widths", () => {
+suite("segment: text and widths", () => {
   test("plain ASCII is one cell per char, advance 1, run 0", () => {
     const s = make();
     const { cells, runs } = seg(s, "hello");
@@ -207,7 +210,7 @@ describe("segment: text and widths", () => {
   });
 });
 
-describe("segment: a measuring segmenter, made without a screen", () => {
+suite("segment: a measuring segmenter, made without a screen", () => {
   // 2.1.330's width cache and line truncation make one with no screen (createCellSegmenter([]) in
   // ink/ansi/...), and read only segment(), graphemes and each cell's width in its low 8 bits
   test("is made, and segments with the widths a screen segmenter gives", () => {
@@ -229,7 +232,7 @@ describe("segment: a measuring segmenter, made without a screen", () => {
   });
 });
 
-describe("segment: styles and runs", () => {
+suite("segment: styles and runs", () => {
   test("a style change starts a new run; keys split per parameter", () => {
     const s = make();
     const { cells, runs } = seg(s, "ab\x1b[1;31mcd\x1b[0me");
@@ -294,7 +297,7 @@ describe("segment: styles and runs", () => {
   });
 });
 
-describe("segment: hyperlinks", () => {
+suite("segment: hyperlinks", () => {
   test("OSC 8 opens a run with a uri index; empty uri closes it", () => {
     const s = make();
     const { cells, runs } = seg(s, "a\x1b]8;;http://x\x07b\x1b]8;;\x07c");
@@ -324,7 +327,7 @@ describe("segment: hyperlinks", () => {
   });
 });
 
-describe("segment: capacity negotiation", () => {
+suite("segment: capacity negotiation", () => {
   test("too-small arrays return a negative requirement and write nothing", () => {
     const s = make();
     const cells = new Int32Array(4);
@@ -363,7 +366,7 @@ describe("segment: capacity negotiation", () => {
   });
 });
 
-describe("paint", () => {
+suite("paint", () => {
   test("ASCII lands cell by cell with run words plus narrow kind", () => {
     const s = make();
     const w = 8;
@@ -517,7 +520,7 @@ describe("paint", () => {
   });
 });
 
-describe("setCell", () => {
+suite("setCell", () => {
   test("narrow write and return encoding", () => {
     const s = make();
     const w = 5;
@@ -559,7 +562,7 @@ describe("setCell", () => {
   });
 });
 
-describe("installation", () => {
+suite("installation", () => {
   test("importing the module installs the class on Bun.ant", () => {
     expect(typeof Bun.ant?.CellSegmenter).toBe("function");
     const inst = new Bun.ant.CellSegmenter({ ambiguousIsNarrow: true, substitute: SUBSTITUTE, screen: SCREEN });

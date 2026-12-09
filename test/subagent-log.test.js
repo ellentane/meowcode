@@ -6,12 +6,12 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-// the tree under test: the generated src/ by default, or the one verify just built
-const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
-const present = fs.existsSync(`${SRC}/meow-subagent-log.js`);
+// the tree under test: the one MEOWCODE_SRC names; every case skips without it
+const SRC = process.env.MEOWCODE_SRC ? process.env.MEOWCODE_SRC : null;
+const present = SRC !== null && fs.existsSync(`${SRC}/meow-subagent-log.js`);
 const suite = present ? describe : describe.skip;
 const { subagentLogPath, readSubagentLog, launchEntry, outcomeEntry, logSubagentLaunch, logPromptBounce, recordSubagentRequest, recordSubagentSettled, resetSubagentLog, summarizeSubagentLog, median } = present ? await import(`${SRC}/meow-subagent-log.js`) : {};
-const cmdPresent = fs.existsSync(`${SRC}/commands/subagents-command.js`);
+const cmdPresent = SRC !== null && fs.existsSync(`${SRC}/commands/subagents-command.js`);
 const { subagentStatsText, call, CAVEAT } = cmdPresent ? await import(`${SRC}/commands/subagents-command.js`) : {};
 
 // a throwaway config directory for the length of `fn`
@@ -176,7 +176,7 @@ const FIXTURE = [
 ];
 
 suite("summarizeSubagentLog", () => {
-  const s = summarizeSubagentLog(FIXTURE);
+  const s = present ? summarizeSubagentLog(FIXTURE) : null;   // a skipped suite still runs its body
   test("launches by model and effort, in the guide's order, joined to their first outcome", () => {
     expect(s.byChoice.map((r) => [r.model, r.effort, r.launches, r.ended, r.completed, r.completionRate])).toEqual([
       ["haiku", "low", 2, 2, 2, 1],

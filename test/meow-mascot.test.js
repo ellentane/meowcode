@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
-// the tree under test: the generated src/ by default, or the one verify just built
-const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathname;
+import fs from "node:fs";
+// the tree under test: the one MEOWCODE_SRC names; every case skips without it
+const SRC = process.env.MEOWCODE_SRC ? process.env.MEOWCODE_SRC : null;
+const present = SRC !== null && fs.existsSync(`${SRC}/meow-mascot.js`);
+const suite = present ? describe : describe.skip;
 const {
   FACING,
   MASCOT_HEIGHT,
@@ -11,7 +14,7 @@ const {
   shimmerPaint,
   spriteCells,
   withShades,
-} = await import(`${SRC}/meow-mascot.js`);
+} = present ? await import(`${SRC}/meow-mascot.js`) : { NAMED_POSES: {} };
 
 // Every facing used by the turn / coin-hop sequences in the mascot renderer.
 const SEQUENCE_FACINGS = [
@@ -35,7 +38,7 @@ const poses = [
 ];
 const STYLES = ["sextant", "quadrant"];
 
-describe.each(STYLES)("%s sprite", (style) => {
+(present ? describe : describe.skip).each(STYLES)("%s sprite", (style) => {
   test.each(poses.map((p) => [JSON.stringify(p), p]))("%s is 9x3", (_, pose) => {
     const rows = spriteCells(pose, style);
     expect(rows).toHaveLength(MASCOT_HEIGHT);
@@ -77,7 +80,7 @@ describe.each(STYLES)("%s sprite", (style) => {
   });
 });
 
-describe("sextant art", () => {
+suite("sextant art", () => {
   const glyphs = (pose) => spriteCells(pose, "sextant").map((r) => r.map((c) => c.ch).join(""));
 
   test("uses sextant glyphs outside the face", () => {
@@ -94,7 +97,7 @@ describe("sextant art", () => {
   });
 });
 
-describe("style detection", () => {
+suite("style detection", () => {
   test.each([
     [{ TERM: "xterm-kitty" }, "sextant"],
     [{ TERM: "tmux-256color", KITTY_WINDOW_ID: "3" }, "sextant"],
@@ -111,7 +114,7 @@ describe("style detection", () => {
   });
 });
 
-describe("colour", () => {
+suite("colour", () => {
   const pink = { r: 226, g: 112, b: 214 };
 
   test("partner is more violet than the base", () => {
@@ -137,7 +140,7 @@ describe("colour", () => {
   });
 });
 
-describe("yolo sunglasses", () => {
+suite("yolo sunglasses", () => {
   test("a front pose in yolo mode wears them, even mid-blink", () => {
     expect(withShades("default", true).eyes).toBe("shades");
     expect(withShades({ eyes: "closed", arms: "up", feet: "left" }, true)).toEqual({ eyes: "shades", arms: "up", feet: "left" });
