@@ -45,7 +45,11 @@ export function releaseBinary(version) {
 export function pristine(version) {
   return cached(tree(version, "pristine"), async (dir) => {
     log(`extract ${version}`);
-    sh("python3", [path.join(HERE, "extract.py"), releaseBinary(version), dir]);
+    // exit status 3: a release built with bun --aot, which has no JS source (the reason is on stderr);
+    // the error carries no `stage`, so cli.js never hands it to repair
+    const r = sh("python3", [path.join(HERE, "extract.py"), releaseBinary(version), dir, version], { allowFail: true });
+    if (r.status === 3) throw new Error(r.stderr.trim());
+    if (r.status !== 0) throw new Error(`extract.py failed (${r.status}):\n${(r.stderr || r.stdout).trim().split("\n").slice(-8).join("\n")}`);
     const mods = listModules(dir);
     log(`unminify ${mods.length} modules`);
     await overFiles(path.join(DEMINIFY, "unminify.js"), [], dir, mods);
