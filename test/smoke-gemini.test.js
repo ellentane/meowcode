@@ -9,6 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { GOOGLE_ROWS, seedGoogle } from "./support/gemini-env.js";
 import { GEMINI_HOST } from "../customize/added/src/meow-gemini-api.js";
 import { driveAgy, parityVerdict } from "../tools/fork/lib/acp-drive.js";
@@ -182,11 +183,15 @@ describe("the relay", () => {
 // that agy's live run showed, posted to the endpoint it was given.
 const FAKE_AGY = `#!/usr/bin/env bun
 import fs from "node:fs";
+import { spawn } from "node:child_process";
 const args = process.argv.slice(2);
 const endpoint = args[args.indexOf("--cloud_code_endpoint") + 1];
 const log = (o) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(o) + "\\n");
 log({ who: "agy", args, cwd: process.cwd(), pid: process.pid });
 if (process.env.FAKE_AGY_EXIT) process.exit(Number(process.env.FAKE_AGY_EXIT));
+// a helper process of agy's own (the group kill is what ends it)
+const helper = spawn("sleep", ["300"], { stdio: "ignore" });
+log({ helper: helper.pid });
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const post = (model, requestType, prompt, cached) => fetch(endpoint + "/v1internal:streamGenerateContent?alt=sse", { method: "POST", body: JSON.stringify({ model, requestType, request: { test: { prompt, cached } } }) }).then((r) => r.text());
 const permit = new Map();
@@ -218,10 +223,11 @@ setInterval(() => {}, 1000);
 `;
 
 describe("driveAgy", () => {
-  let tmp, upstream, saved;
+  let tmp, upstream, saved, sentinel;
   const env = (k, v) => { saved.push([k, process.env[k]]); process.env[k] = v; };
   beforeEach(async () => {
     saved = [];
+    sentinel = spawn("sleep", ["300"], { stdio: "ignore" });
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "meowcode-smoke-test-"));
     fs.writeFileSync(path.join(tmp, "agy"), FAKE_AGY, { mode: 0o755 });
     env("FAKE_LOG", path.join(tmp, "log.jsonl"));
@@ -230,6 +236,7 @@ describe("driveAgy", () => {
   });
   afterEach(() => {
     upstream.close();
+    sentinel.kill();
     for (const [k, v] of saved.reverse()) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -251,10 +258,29 @@ describe("driveAgy", () => {
       // the checkpoint call is not recorded, the three agent calls are
       expect(relay.records.map((r) => [r.label, r.model, r.prompt, r.cached])).toEqual([["agy", "gemini-4-hydrogen-low", 11448, 0], ["agy", "gemini-4-hydrogen-low", 11999, 9399], ["agy", "gemini-4-hydrogen-low", 12119, 9950]]);
       expect(parityVerdict({ meow: relay.records, agy: relay.records }).ok).toBe(true);
-      const pid = calls[0].pid;
-      for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(20);
-      expect(alive(pid)).toBe(false);
+      const agy = calls[0].pid, helper = calls.find((c) => c.helper).helper;
+      for (let i = 0; i < 100 && (alive(agy) || alive(helper)); i++) await Bun.sleep(20);
+      expect([alive(agy), alive(helper)]).toEqual([false, false]);
+      // the kill was of agy's own group: a process in this runner's group is untouched
+      expect(alive(sentinel.pid)).toBe(true);
     } finally { relay.close(); }
+  });
+
+  test("a Ctrl-C while agy runs kills agy's group, then ends the driving process by the signal", async () => {
+    const script = path.join(tmp, "drive.js");
+    fs.writeFileSync(script, `import { driveAgy } from ${JSON.stringify(path.join(import.meta.dir, "../tools/fork/lib/acp-drive.js"))};\n`
+      + `driveAgy({ endpoint: "http://127.0.0.1:9", cwd: ${JSON.stringify(tmp)}, model: "m", prompt: "p", command: ${JSON.stringify(path.join(tmp, "agy"))}, timeoutMs: 60000 }).catch(() => {});\n`);
+    env("FAKE_AGY_HANG", "1");
+    const driver = Bun.spawn(["bun", script], { stdio: ["ignore", "ignore", "ignore"], env: process.env });
+    let calls = [];
+    for (let i = 0; i < 250 && !calls.some((c) => c.helper) ; i++) { await Bun.sleep(20); try { calls = logged(); } catch {} }
+    const agy = calls.find((c) => c.pid).pid, helper = calls.find((c) => c.helper).helper;
+    expect([alive(agy), alive(helper)]).toEqual([true, true]);
+    driver.kill("SIGINT");
+    await driver.exited;
+    expect(driver.signalCode).toBe("SIGINT");
+    for (let i = 0; i < 100 && (alive(agy) || alive(helper)); i++) await Bun.sleep(20);
+    expect([alive(agy), alive(helper)]).toEqual([false, false]);
   });
 
   test("rejects when agy is not there, ends early, refuses a call or takes too long", async () => {

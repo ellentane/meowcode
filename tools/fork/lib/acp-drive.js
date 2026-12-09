@@ -13,6 +13,11 @@ const KILL_GRACE_MS = 2000;
 // driveAgy({ endpoint, cwd, model, prompt, timeoutMs }): resolves once the prompt's turn ended,
 // rejects with a short message when agy would not start, ended early, answered a call with an
 // error or ran out of time. `command` and `env` are for tests (a stand-in for agy).
+//
+// agy runs detached, in a process group of its own, so that the end can kill what it started too;
+// that also means a Ctrl-C at the terminal does not reach it. Until agy has closed, an exit hook
+// and SIGINT and SIGTERM handlers kill its group, and the signal then takes its default course.
+// A process that has already exited is never signalled (its id could be someone else's by now).
 export function driveAgy({ endpoint, cwd, model, prompt, timeoutMs = 300000, command = "agy", env = process.env }) {
   return new Promise((resolve, reject) => {
     let child;
@@ -21,17 +26,36 @@ export function driveAgy({ endpoint, cwd, model, prompt, timeoutMs = 300000, com
     } catch (e) {
       return reject(new Error(`could not start agy: ${e?.code ?? e?.message ?? e}`));
     }
-    let settled = false, buffer = "", nextId = 1;
+    let settled = false, exited = false, cleaned = false, buffer = "", nextId = 1, grace;
     const pending = new Map();
-    const kill = (signal) => { try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} } };
+    const kill = (signal) => {
+      if (exited || !Number.isInteger(child.pid)) return;
+      try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
+    };
     const onExit = () => kill("SIGKILL");
+    const onSignal = (signal) => {
+      kill("SIGKILL");
+      cleanup();
+      process.kill(process.pid, signal);
+    };
+    const onInt = () => onSignal("SIGINT");
+    const onTerm = () => onSignal("SIGTERM");
     process.on("exit", onExit);
-    let grace;
+    process.on("SIGINT", onInt);
+    process.on("SIGTERM", onTerm);
+    // the hooks stay until agy is gone (close), or it never started (error)
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(grace);
+      process.off("exit", onExit);
+      process.off("SIGINT", onInt);
+      process.off("SIGTERM", onTerm);
+    };
     const finish = (error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      process.off("exit", onExit);
       kill("SIGTERM");
       grace = setTimeout(() => kill("SIGKILL"), KILL_GRACE_MS);
       grace.unref?.();
@@ -47,8 +71,10 @@ export function driveAgy({ endpoint, cwd, model, prompt, timeoutMs = 300000, com
       send({ jsonrpc: "2.0", id, method, params });
     });
 
-    child.on("error", (e) => finish(new Error(e?.code === "ENOENT" ? "could not start agy (is it on PATH?)" : `could not start agy: ${e?.code ?? e?.message ?? e}`)));
-    child.on("close", (code) => finish(new Error(`agy ended early (exit ${code})`)));
+    child.on("exit", () => { exited = true; });
+    child.on("error", (e) => { exited = true; cleanup(); finish(new Error(e?.code === "ENOENT" ? "could not start agy (is it on PATH?)" : `could not start agy: ${e?.code ?? e?.message ?? e}`)); });
+    child.on("close", (code) => { exited = true; cleanup(); finish(new Error(`agy ended early (exit ${code})`)); });
+    child.stdout.setEncoding("utf8");
     child.stdin.on("error", () => {});
     child.stdout.on("data", (chunk) => {
       buffer += chunk;
