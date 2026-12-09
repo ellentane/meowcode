@@ -47,7 +47,8 @@
 //             The check is told the session's main loop model (the resolution's context's
 //             rootToolSurface.mainLoopModel, ruling 135): an unset Subagent providers frees the
 //             resume only on that model's provider, so a Gemini agent resumed after /model to
-//             Claude is refused. The teammate-guard tells it the leader's main loop model alike.
+//             a model of ours is refused. The teammate-guard tells it the leader's main loop
+//             model alike.
 //             Otherwise the held warnings are given. An observer is checked too, for the provider
 //             only (never pinned, and within one provider it resumes as upstream has it), and
 //             refused the way upstream refuses an observer delivery there (ResumeAgentStateError);

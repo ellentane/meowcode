@@ -164,9 +164,9 @@ function refusalOf(entry, { requested, inherited, allowed, free = inherited }) {
 // resume (patch 84: the agent already ran on it) and a teammate's turn (patch 85: its spawn already
 // resolved and clamped the model, the leader's when it inherits). An inheriting run is free of an
 // unset Subagent providers (ruling 133) only when it runs on the provider of `main`, the session's
-// own main loop model (ruling 135: a Gemini agent resumed after /model to Claude is not), and no env
-// model chose it (envChose; `inWorkflowRun`, the resolution's flag, says whether the workflow
-// variable applies). The texts are the launch clamp's.
+// own main loop model (ruling 135: a Gemini agent resumed after /model to a model of ours is not),
+// and no env model chose it (envChose; `inWorkflowRun`, the resolution's flag, says whether the
+// workflow variable applies). The texts are the launch clamp's.
 export function runRefusal(model, { switches = [], allowed, asked, inWorkflowRun = false, main } = {}) {
   for (const pair of Array.isArray(switches) ? switches : []) {
     const [from, given] = Array.isArray(pair) ? pair : [];
