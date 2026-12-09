@@ -264,6 +264,7 @@ test("the conservative Google facts and its provider copy", () => {
     forcedToolChoice: false, parallelToolCalls: true, effortLevels: ["low", "medium", "high"], defaultEffort: "high", effortForm: "suffix+thinkingLevel" });
   expect(PROVIDERS.google).toMatchObject({ planLine: "Using Antigravity plan", manageUsageUrl: null, modelsCommand: "/gemini models" });
   expect([PROVIDERS.openai.modelsCommand, PROVIDERS.fake.modelsCommand]).toEqual(["/openai models", null]);
+  expect([PROVIDERS.openai.family, PROVIDERS.google.family, PROVIDERS.fake.family]).toEqual(["GPT", "Gemini", null]);     // the families the notices and the guide name
 });
 test("registry(): the cached list makes the ids exist, listed", () => {
   seedGoogle(configDir);

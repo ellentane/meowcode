@@ -616,11 +616,21 @@ the agent starts.`;
 
 export const GUIDE_TEXT = [unwrap(GUIDE_HEAD), modelsSection(), unwrap(GUIDE_TAIL)].join("\n\n");
 
-// With a GPT model offered, the context paragraph also says that a fork on GPT runs at your effort
-// (forkKeepsEffort): another effort would re-send the conversation uncached, so the fork stays cheap.
+// With a registry model offered whose effort is part of its cache prefix (effortPerRequest false: a
+// fork on it runs at your effort, see forkKeepsEffort), the context paragraph also says so, naming
+// the families offered (GPT, Gemini): another effort would re-send the conversation uncached, so the
+// fork stays cheap. With none offered it says nothing.
 const FORK_CHEAP = "a true fork: same messages and tools, cache reused, cheap.";
-export const FORK_EFFORT_GUIDE = "On GPT a fork also keeps your effort, since another effort would re-send the whole conversation uncached.";
-const guideHeadWithForeign = () => unwrap(GUIDE_HEAD).replace(FORK_CHEAP, `${FORK_CHEAP} ${FORK_EFFORT_GUIDE}`);
+export const forkEffortGuide = (families) => {
+  const names = [...new Set(families)];
+  if (names.length === 0) return "";
+  return `On ${names.join(" and ")} a fork also keeps your effort, since another effort would re-send the whole conversation uncached.`;
+};
+const guideHeadWithForeign = (offered) => {
+  const families = offered.filter((o) => registryEntry(o.id)?.effortPerRequest === false).map((o) => providerInfo(o.provider).family).filter(Boolean);
+  const sentence = forkEffortGuide(families);
+  return unwrap(GUIDE_HEAD).replace(FORK_CHEAP, sentence ? `${FORK_CHEAP} ${sentence}` : FORK_CHEAP);
+};
 
 // ---- what this session offers besides our own models ------------------------------------------------
 
@@ -686,8 +696,9 @@ export const agentModelParamText = () => {
   return foreign.length ? modelParamText(MODEL_DOCS, MEASURED, foreign) : MODEL_PARAM_TEXT;
 };
 export const agentGuideText = () => {
-  const foreign = offeredForeign().map((o) => o.doc);
-  return foreign.length ? [guideHeadWithForeign(), modelsSection(MODEL_DOCS, MEASURED, foreign), unwrap(GUIDE_TAIL)].join("\n\n") : GUIDE_TEXT;
+  const offered = offeredForeign();
+  const foreign = offered.map((o) => o.doc);
+  return foreign.length ? [guideHeadWithForeign(offered), modelsSection(MODEL_DOCS, MEASURED, foreign), unwrap(GUIDE_TAIL)].join("\n\n") : GUIDE_TEXT;
 };
 
 // The guide's model and effort sections on their own, for the Workflow script reference (patch

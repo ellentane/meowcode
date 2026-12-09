@@ -33,11 +33,12 @@
 // first-party model in the same session (a main loop, a subagent) goes on to the classifier. A
 // call whose model is unknown is not a registry model's.
 //
-// The first call decided this way in a process queues one display-only row through the provider
+// The first call decided this way for each provider in a process queues one display-only row through the provider
 // notices (takeProviderNotices, shown by the main query loop; never sent to a provider).
 // ASCII only.
-import { actsForeign } from "./meow-acting-model.js";
+import { actingModelStrict, actsForeign } from "./meow-acting-model.js";
 import { queueProviderNotice } from "./meow-cache-monitor.js";
+import { foreignProviderOf, providerInfo } from "./meow-models.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { isBypassPermissionsModeDisabled } from "./settings/policy/bypass-permissions-disabled-message.js";
 import { isManagedDangerousModePermissionPromptSkipped } from "./services/api/cloud/is-managed-dangerous-mode-permission-prompt.js";
@@ -47,7 +48,9 @@ export const YOLO_KEY = "meowAutoYolo";
 // The key of the session's app state getter on a root context's tool surface (patch 83 writes it).
 export const SESSION_KEY = "meowSessionState";
 
-export const AUTO_YOLO_NOTICE = "Auto mode runs GPT as yolo: no classifier, the yolo guard still stops machine-wrecking commands. /config to use the classifier instead.";
+// The notice, naming the family of the provider whose call went yolo (PROVIDERS[p].family: GPT,
+// Gemini); the fake provider has none and reads as "a foreign model".
+export const autoYoloNotice = (family) => `Auto mode runs ${family ?? "a foreign model"} as yolo: no classifier, the yolo guard still stops machine-wrecking commands. /config to use the classifier instead.`;
 
 // Pure: whether yolo is turned on, from what each condition reads now.
 export const yoloTurnedOn = ({ policyDisabled, restricted, consented, setting } = {}) =>
@@ -104,19 +107,18 @@ export function sessionPermissions(context) {
   }
 }
 
-let noticed = false;
-// The notice, queued once per process.
-function notice() {
-  if (noticed) return;
-  noticed = true;
+const noticed = new Set();
+// The notice for the provider of `context`'s call, queued once per provider per process.
+function notice(context) {
   try {
-    queueProviderNotice(AUTO_YOLO_NOTICE, "info");
+    const provider = foreignProviderOf(actingModelStrict(context));
+    if (provider === null || noticed.has(provider)) return;
+    noticed.add(provider);
+    queueProviderNotice(autoYoloNotice(providerInfo(provider).family), "info");
   } catch {}
 }
-// For tests: the next call decided as yolo queues the notice again.
-export const _resetNotice = () => {
-  noticed = false;
-};
+// For tests: the next call decided as yolo queues its provider's notice again.
+export const _resetNotice = () => noticed.clear();
 
 // The context the permission check goes on with. `context` is the tool use context the check
 // received (enriched by it), `effective` upstream's reader of the tool permission context a check
@@ -138,7 +140,7 @@ export function autoAsYolo(context, effective, read = READERS) {
     if (!yoloTurnedOn(yoloFacts(view, read, session))) return base;
     const marked = { ...base, [YOLO_KEY]: true };
     if (effective(marked)?.mode !== "bypassPermissions") return base;
-    notice();
+    notice(base);
     return marked;
   } catch {
     // base is the unmarked copy once one was made; a context that cannot even be copied (a

@@ -2,6 +2,7 @@
 // user's caps, the per-model paragraphs, the guide text and the launch line, and what the session
 // offers besides the Claude models (the gpt alias), which reads the registry and the OpenAI store.
 import { CLIENT, cleanProviders, configDir, ROWS, seedOpenAI } from "./support/openai-env.js";
+import { GOOGLE_ROWS, seedGoogle } from "./support/gemini-env.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,7 +14,7 @@ const SRC = process.env.MEOWCODE_SRC ?? new URL("../src", import.meta.url).pathn
 const present = fs.existsSync(`${SRC}/meow-subagent-guide.js`);
 const suite = present ? describe : describe.skip;
 const guide = present ? await import(`${SRC}/meow-subagent-guide.js`) : {};
-const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, runRefusal, forkKeepsEffort, FORK_KEEPS_EFFORT, FORK_EFFORT_GUIDE, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
+const { EFFORTS, MODELS, modelFamily, isEffortChoice, clampSubagentChoice, paragraphsFor, promptWithParagraphs, directiveWithParagraphs, launchRecord, resumeParagraphs, modelRecord, resumedModel, resumeChange, legacyRecord, carriedRecords, heldCalls, runRefusal, forkKeepsEffort, FORK_KEEPS_EFFORT, forkEffortGuide, NATIVE_PROVIDER, GUIDE_TEXT, MODEL_EFFORT_GUIDE_TEXT, MODEL_PARAM_TEXT, EFFORT_PARAM_TEXT, launchLine, currentMeasured, modelEntry, modelsSection, modelParamText,
   offeredForeign, _resetForeign, agentModelEnum, agentModelParamText, agentGuideText, foreignEntry, vendorVoice, setSubagentSettingsReader, SubagentRefusal } = guide;
 const { registryEntry, _resetRegistry, reloadForeignList, setForeignSettingsReader, foreignProviderOf } = present ? await import(`${SRC}/meow-models.js`) : {};
 const { FOREIGN_DOCS } = present ? await import(`${SRC}/meow-models-facts.js`) : {};
@@ -284,6 +285,7 @@ suite("the offered gpt alias", () => {
   beforeEach(() => { seedOpenAI(configDir); settingsStand({}); _resetRegistry(); _resetForeign(); });
   afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
   const sol = () => FOREIGN_DOCS.find((d) => d.id === "gpt-6.2-sol");
+  const FORK_EFFORT_GUIDE = forkEffortGuide(["GPT"]);
 
   test("Task 3 committed the facts these cases use", () => {           // a failure here is Task 3's, not this task's
     expect(FOREIGN_DOCS.some((d) => d.id === "gpt-6.2-sol")).toBe(true); expect(registryEntry("gpt-6.2-sol").hasFacts).toBe(true);
@@ -512,6 +514,7 @@ suite("the launch clamp on a registry id", () => {
     expect(launchLine({ model: "gpt-6.2-sol", effort: "high", context: "fork", notes: [FORK_KEEPS_EFFORT] })).toBe(`model: gpt-6.2-sol · effort: high (${FORK_KEEPS_EFFORT}) · context: fork`);
   });
   test("the guide says a GPT fork keeps your effort only where GPT is offered (I2)", () => {
+    const FORK_EFFORT_GUIDE = forkEffortGuide(["GPT"]);
     expect(FORK_EFFORT_GUIDE).toBe("On GPT a fork also keeps your effort, since another effort would re-send the whole conversation uncached.");
     expect(GUIDE_TEXT).not.toContain(FORK_EFFORT_GUIDE);
     expect(GUIDE_TEXT).toContain("a true fork: same messages and tools, cache reused, cheap. Any other type or model gets a");
@@ -1027,5 +1030,128 @@ suite("the launch clamp's call sites", () => {
     const declared = /^( *)let meowTeamResolved = /m.exec(tool), modelIn = /^( *)let meowTeamModelIn = /m.exec(tool);
     expect(declared[1]).toBe(modelIn[1]);                                     // declared beside the teammate's model, not in a block
     expect((tool.match(/clampSubagentChoice\(\{ model: meowTeamResolved, effort: /g) ?? []).length).toBe(2);
+  });
+});
+
+// Gemini's side of the same offering (Plan 2, Task 12): the gemini alias in the Agent tool's enum under
+// spec section 12's conditions, the launch clamp's Google refusals and its allowed launch, a resumed
+// Google agent, and the texts that name a provider's family.
+suite("the offered gemini alias", () => {
+  const removeLink = () => fs.rmSync(path.join(configDir, "providers", "google.json"), { force: true });
+  const NEW_ROW = { ...GOOGLE_ROWS[0], id: "gemini-9-new", displayName: "Gemini 9 New" };
+  const NO_GOOGLE = "Google models are not allowed for subagents; Subagent providers in /config allows them.";
+  beforeEach(() => { seedGoogle(configDir); settingsStand({ subagentProviders: ["openai", "google"] }); _resetRegistry(); _resetForeign(); });
+  afterEach(() => { cleanProviders(); setSubagentSettingsReader(null); _resetRegistry(); _resetForeign(); });
+
+  test("Task 11 committed the facts these cases use", () => {           // a failure here is Task 11's, not this task's
+    expect(FOREIGN_DOCS.some((d) => d.id === "gemini-4-neon" && d.provider === "google")).toBe(true);
+    expect(registryEntry("gemini-4-neon").hasFacts).toBe(true);
+  });
+  test("gemini is offered only when Google was linked at start, google is allowed, and the target has facts", () => {
+    const offered = (setup) => { _resetRegistry(); _resetForeign(); setup(); return agentModelEnum(); };
+    // OpenAI is signed in too, so both aliases show, in FOREIGN_ALIASES' order
+    expect(offered(() => { seedOpenAI(configDir); seedGoogle(configDir); settingsStand({ subagentProviders: ["openai", "google"] }); })).toEqual(["gpt", "gemini"]);
+    expect(offered(() => { cleanProviders(); seedGoogle(configDir); settingsStand({ subagentProviders: ["openai", "google"] }); })).toEqual(["gemini"]);
+    expect(offered(() => { cleanProviders(); seedOpenAI(configDir); seedGoogle(configDir, { linked: false }); settingsStand({ subagentProviders: ["openai", "google"] }); })).toEqual(["gpt"]);
+    expect(offered(() => { cleanProviders(); seedOpenAI(configDir); seedGoogle(configDir); settingsStand({}); })).toEqual(["gpt"]);          // the default never adds google
+    expect(offered(() => { cleanProviders(); seedGoogle(configDir); settingsStand({}); })).toEqual([]);
+    expect(offered(() => { cleanProviders(); seedGoogle(configDir); settingsStand({ subagentProviders: ["openai"] }); })).toEqual([]);
+    expect(offered(() => { cleanProviders(); seedGoogle(configDir, { rows: [NEW_ROW] }); settingsStand({ subagentProviders: ["google"] }); })).toEqual([]);   // no committed facts
+    expect(offered(() => { cleanProviders(); seedGoogle(configDir, { rows: [] }); settingsStand({ subagentProviders: ["google"] }); })).toEqual([]);          // no target
+    expect(agentModelParamText()).toBe(MODEL_PARAM_TEXT); expect(agentGuideText()).toBe(GUIDE_TEXT);
+    _resetRegistry(); _resetForeign(); cleanProviders(); seedOpenAI(configDir); seedGoogle(configDir); settingsStand({ subagentProviders: ["openai", "google"] });
+    expect(agentGuideText()).toMatch(/\n- \*\*gemini: Gemini 4 Neon \(Antigravity plan\)\.\*\* /);
+    expect(offeredForeign().map(({ alias, provider, id }) => ({ alias, provider, id }))).toEqual([
+      { alias: "gpt", provider: "openai", id: "gpt-6.2-sol" }, { alias: "gemini", provider: "google", id: "gemini-4-neon" }]);
+  });
+  test("a Gemini-only offering names Gemini and states no GPT rule; the vendor speaks in the third person", () => {
+    const text = agentGuideText();
+    expect(agentModelEnum()).toEqual(["gemini"]);
+    expect(text).toContain(`a true fork: same messages and tools, cache reused, cheap. ${forkEffortGuide(["Gemini"])} Any other type or model gets a`);
+    expect(forkEffortGuide(["Gemini"])).toBe("On Gemini a fork also keeps your effort, since another effort would re-send the whole conversation uncached.");
+    expect(text).not.toMatch(/GPT/);
+    expect(agentModelParamText()).not.toMatch(/GPT/);
+    expect(text.split("\n").find((l) => l.startsWith("- **gemini:"))).not.toMatch(/\b[Oo]ur\b/);
+    expect(text).not.toMatch(/[Ww]e(?:\W|$)/);
+  });
+  test("both providers offered: one sentence naming both families; GPT alone is unchanged", () => {
+    seedOpenAI(configDir); _resetRegistry(); _resetForeign();
+    expect(agentModelEnum()).toEqual(["gpt", "gemini"]);
+    expect(forkEffortGuide(["GPT", "Gemini"])).toBe("On GPT and Gemini a fork also keeps your effort, since another effort would re-send the whole conversation uncached.");
+    expect(agentGuideText()).toContain(`cheap. ${forkEffortGuide(["GPT", "Gemini"])} Any other`);
+    expect((agentGuideText().match(/a fork also keeps your effort/g) ?? []).length).toBe(1);
+    settingsStand({ subagentProviders: ["openai"] }); _resetForeign();
+    expect(agentGuideText()).toContain(`cheap. ${forkEffortGuide(["GPT"])} Any other`);
+    expect(agentGuideText()).not.toContain("Gemini");
+  });
+  test("forkEffortGuide: no family, no sentence; a Gemini fork keeps its parent's effort", () => {
+    expect(forkEffortGuide([])).toBe("");
+    expect(forkKeepsEffort("gemini-4-neon")).toBe(true); expect(forkKeepsEffort("gemini")).toBe(true);
+  });
+  test("modelFamily is null for a gemini id", () => {
+    expect(modelFamily("gemini-4-neon")).toBeNull(); expect(modelFamily("gemini")).toBeNull();
+  });
+  test("clampSubagentChoice: Google's refusals", () => {
+    settingsStand({ subagentProviders: ["openai"] });
+    expect(() => clampSubagentChoice({ model: "gemini-4-neon" })).toThrow(new SubagentRefusal(NO_GOOGLE));
+    settingsStand({ subagentProviders: ["google"] }); removeLink();
+    expect(() => clampSubagentChoice({ model: "gemini-4-neon" })).toThrow("Gemini models need `/gemini login`");
+    seedGoogle(configDir, { rows: [...GOOGLE_ROWS, NEW_ROW] }); _resetRegistry();
+    expect(() => clampSubagentChoice({ model: "gemini-9-new" })).toThrow("Gemini 9 New has no committed docs facts yet, so subagents can't use it.");
+    expect(() => clampSubagentChoice({ model: "gemini-9-new" }, {}, { inherited: true })).not.toThrow();      // controller ruling 12
+  });
+  test("a linked, allowed gemini launch is not refused", () => {               // Review Focus 4
+    settingsStand({ subagentProviders: ["google"] });
+    expect(() => clampSubagentChoice({ model: "gemini", effort: "high" })).not.toThrow();
+    expect(clampSubagentChoice({ model: "gemini-4-neon", effort: "high" })).toEqual({ model: "gemini-4-neon", effort: "high", notes: [] });
+    // a registry id isn't capped by maxModel
+    expect(clampSubagentChoice({ model: "gemini-4-neon" }, { maxModel: "haiku" })).toEqual({ model: "gemini-4-neon", effort: undefined, notes: [] });
+  });
+  test("effort fits Gemini's levels", () => {
+    settingsStand({ subagentProviders: ["google"] });
+    expect(clampSubagentChoice({ model: "gemini-4-neon", effort: "max" }).effort).toBe("xhigh");
+    expect(clampSubagentChoice({ model: "gemini-4-carbon", effort: "xhigh" })).toEqual({ model: "gemini-4-carbon", effort: "high", notes: ["effort xhigh is not one of Gemini 4 Carbon's levels"] });
+  });
+  test("runRefusal: a run that names a gemini id with no committed facts is refused, and an inherited one is not", () => {
+    seedGoogle(configDir, { rows: [...GOOGLE_ROWS, NEW_ROW] }); _resetRegistry(); settingsStand({ subagentProviders: ["google"] });
+    const NO_FACTS = "Gemini 9 New has no committed docs facts yet, so subagents can't use it.";
+    expect(runRefusal("gemini-9-new", { asked: ["gemini-9-new", undefined] })).toBe(NO_FACTS);
+    expect(runRefusal("gemini-9-new", { asked: [undefined, "gemini-9-new"] })).toBe(NO_FACTS);
+    expect(runRefusal("gemini-9-new", { asked: ["inherit", undefined] })).toBeNull();
+    expect(runRefusal("gemini-9-new")).toBeNull();                                               // no `asked`: a resume
+    expect(runRefusal("gemini-4-neon", { asked: ["gemini-4-neon"] })).toBeNull();
+    settingsStand({ subagentProviders: ["openai"] });
+    expect(runRefusal("gemini-4-neon", { asked: ["gemini-4-neon"] })).toBe(NO_GOOGLE);
+    expect(runRefusal("gemini-4-neon", { switches: [["opus", "gemini-4-neon"]] })).toBe("opus is not one of the allowed models, and a subagent does not switch to Gemini 4 Neon in its place; name an allowed model.");
+  });
+
+  // m18: a resumed Google agent, on the generic code of rulings 93 and 105-108
+  describe("a resumed Google agent", () => {
+    const NOT_LISTED = (id) => `${id} is not on your Antigravity plan's model list; /gemini models shows the models you can use.`;
+    const sidecar = (model) => JSON.parse(JSON.stringify({ agentType: "general-purpose", model: "gemini", ...modelRecord(model) }));
+    const newProcess = (rows) => { seedGoogle(configDir, { rows }); _resetRegistry(); _resetForeign(); };
+    test("the record names the id and the provider", () => {
+      expect(modelRecord("gemini-4-neon")).toEqual({ meowModel: { id: "gemini-4-neon", provider: "google" } });
+      expect(modelRecord("gemini")).toEqual({});
+    });
+    test("it pins the recorded id while listed, and refuses it once unlisted", () => {
+      const saved = sidecar("gemini-4-neon");
+      newProcess([GOOGLE_ROWS[1], GOOGLE_ROWS[0]]);                           // the alias now resolves to gemini-4-carbon
+      expect(registryEntry("gemini").id).toBe("gemini-4-carbon");
+      expect(resumedModel(saved)).toEqual({ provider: "google", model: "gemini-4-neon" });
+      newProcess([GOOGLE_ROWS[1]]);
+      expect(resumedModel(saved)).toEqual({ provider: "google", refuse: NOT_LISTED("gemini-4-neon") });
+      newProcess(GOOGLE_ROWS);
+      expect(resumedModel(saved)).toEqual({ provider: "google", model: "gemini-4-neon" });
+    });
+    test("it never crosses provider", () => {
+      const CROSS = (ran, now) => `it ran on ${ran} and would now run on ${now}, a model of another provider; a resumed agent never switches provider, so start a new agent instead`;
+      const gem = sidecar("gemini-4-neon"), ours = sidecar("claude-opus-5-5");
+      expect(resumeChange(gem, "gemini-4-neon")).toBeNull();
+      expect(resumeChange(gem, "claude-opus-5-5")).toEqual({ kind: "provider", message: CROSS("gemini-4-neon", "claude-opus-5-5") });
+      expect(resumeChange(gem, "gpt-6.2-sol")?.kind).toBe("provider");
+      expect(resumeChange(ours, "gemini-4-neon")).toEqual({ kind: "provider", message: CROSS("claude-opus-5-5", "gemini-4-neon") });
+      expect(resumeChange(gem, "gemini-4-carbon")?.kind).toBe("model");
+    });
   });
 });

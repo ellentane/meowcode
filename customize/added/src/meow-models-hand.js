@@ -2,13 +2,15 @@
 // meow-models.js merges these with the generated docs facts (meow-models-facts.js) and the
 // account lists; nothing here makes a model exist except the fake provider's rows.
 
-// One row per provider: names, sign-in command, the messages upstream shows, the id tag
+// One row per provider: names, the model family the texts the user reads call it by (null for
+// the fake provider: no real family), sign-in command, the messages upstream shows, the id tag
 // (`req-<tag>-...`, `msg-<tag>-...`), the plan line and usage link a plan-limit error ends
 // with (null where the provider has none), and the name of the model list and the command that
 // shows it.
 export const PROVIDERS = {
   openai: {
     name: "OpenAI",
+    family: "GPT",
     plan: "ChatGPT plan",
     login: "/openai login",
     signedOut: "GPT models need `/openai login`",
@@ -21,6 +23,7 @@ export const PROVIDERS = {
   },
   google: {
     name: "Google",
+    family: "Gemini",
     plan: "Antigravity plan",
     login: "/gemini login",
     signedOut: "Gemini models need `/gemini login`",
@@ -33,6 +36,7 @@ export const PROVIDERS = {
   },
   fake: {
     name: "Fake provider",
+    family: null,
     plan: "test plan",
     login: null,
     signedOut: "Fake models need MEOWCODE_FAKE_PROVIDER",

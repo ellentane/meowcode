@@ -12,6 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/83-foreign-auto-yolo.js";
 import { AnchorMissing } from "../tools/fork/lib/patch.js";
+import { configDir, seedGoogle } from "./support/gemini-env.js";
+import { cleanProviders, seedOpenAI } from "./support/openai-env.js";
 import { finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
 import { removeTrees, roundTrip, treeFrom, unpatch } from "./support/patch-tree.js";
 import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
@@ -25,11 +27,13 @@ const load = (rel) => (present ? import(path.join(SRC, rel)) : {});
 const yolo = await load("meow-auto-yolo.js");
 const modes = await load(MODE_FILE);
 const monitor = await load("meow-cache-monitor.js");
+const models = await load("meow-models.js");
 const effective = modes.getEffectiveToolPermissionContext;
 
 const MAIN = "claude-opus-5-5";
 const FOREIGN = "fake-sol";
-const NOTICE = "Auto mode runs GPT as yolo: no classifier, the yolo guard still stops machine-wrecking commands. /config to use the classifier instead.";
+const noticeOf = (family) => `Auto mode runs ${family} as yolo: no classifier, the yolo guard still stops machine-wrecking commands. /config to use the classifier instead.`;
+const NOTICE = noticeOf("a foreign model");          // the fake provider has no family; GPT and Gemini are pinned below
 
 // Each condition's reader, all on; a test turns one off.
 const ON = { policyDisabled: () => false, consented: () => true, setting: () => "yolo" };
@@ -227,9 +231,38 @@ suite("the decision (meow-auto-yolo.js)", () => {
     const rows = monitor.takeProviderNotices();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ type: "system", subtype: "informational", level: "info", isMeta: false, content: NOTICE });
-    expect(yolo.AUTO_YOLO_NOTICE).toBe(NOTICE);
+    expect(yolo.autoYoloNotice(null)).toBe(NOTICE);
+    expect(yolo.autoYoloNotice("GPT")).toBe(noticeOf("GPT"));
     yolo.autoAsYolo(mainContext(FOREIGN), effective, readers());
     expect(monitor.takeProviderNotices()).toEqual([]);
+  });
+
+  // Plan 2 Task 12 (I5): the notice names the family of the provider whose call went yolo, once per provider
+  test("the notice names the acting provider's family, once per provider", () => {
+    seedOpenAI(configDir); seedGoogle(configDir); models._resetRegistry();
+    try {
+      const GPT = "gpt-6.2-sol", GEMINI = "gemini-4-neon";
+      expect(yolo.autoAsYolo(mainContext(GEMINI), effective, readers())[yolo.YOLO_KEY]).toBe(true);
+      expect(yolo.autoAsYolo(mainContext(GEMINI), effective, readers())[yolo.YOLO_KEY]).toBe(true);
+      expect(monitor.takeProviderNotices().map((r) => r.content)).toEqual([noticeOf("Gemini")]);
+      // a GPT call after a Gemini one still gets its own notice, once
+      const sub = child(mainContext(MAIN), { modelFacts: { model: GPT }, agentId: "a1", agentContext: { agentType: "subagent" } });
+      expect(yolo.autoAsYolo(sub, effective, readers())[yolo.YOLO_KEY]).toBe(true);
+      yolo.autoAsYolo(mainContext(GPT), effective, readers());
+      yolo.autoAsYolo(mainContext(GEMINI), effective, readers());
+      expect(monitor.takeProviderNotices().map((r) => r.content)).toEqual([noticeOf("GPT")]);
+      // and the other way round in a new process
+      yolo._resetNotice();
+      yolo.autoAsYolo(mainContext(GPT), effective, readers());
+      yolo.autoAsYolo(mainContext(GEMINI), effective, readers());
+      expect(monitor.takeProviderNotices().map((r) => r.content)).toEqual([noticeOf("GPT"), noticeOf("Gemini")]);
+      expect(noticeOf("Gemini")).toStartWith("Auto mode runs Gemini as yolo: ");
+      // a first-party call, or one the classifier keeps, queues nothing
+      yolo._resetNotice();
+      yolo.autoAsYolo(mainContext(MAIN), effective, readers());
+      yolo.autoAsYolo(mainContext(GEMINI), effective, readers({ setting: "classifier" }));
+      expect(monitor.takeProviderNotices()).toEqual([]);
+    } finally { cleanProviders(); models._resetRegistry(); }
   });
 
   test("a context that arrives marked is decided afresh, from its unmarked view", () => {
