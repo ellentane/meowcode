@@ -1,5 +1,5 @@
 // What the guide tests share: the model step's stand-in, scratch directories and repositories, and
-// a fetch that serves the recorded docs pages of both vendors (never the network).
+// a fetch that serves the recorded docs pages of all three vendors (never the network).
 import { afterAll, expect } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -60,8 +60,9 @@ export function gitRepo(names) {
 // the last `n` commit subjects, newest first
 export const gitLog = (repo, n) => git(repo, "log", `-${n}`, "--format=%s").split("\n");
 
-// The recorded pages of both vendors, by URL; anything else is a 404. `fetched` lists what was
+// The recorded pages of the three vendors, by URL; anything else is a 404. `fetched` lists what was
 // asked for.
+const GOOGLE_PAGES = "https://aistudio.google.com/docs/";
 const OPENAI_GUIDE = "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md";
 function fileFor(url) {
   let m;
@@ -71,6 +72,8 @@ function fileFor(url) {
   if ((m = /\/prompting-claude-([\w-]+)\.md$/.exec(url))) return `prompting-${m[1]}.md`;
   if (url === OPENAI_GUIDE) return "openai/gpt-6-astra-guide.md";
   if ((m = /^https:\/\/developers\.openai\.com\/api\/docs\/models\/([\w.-]+)\.md$/.exec(url))) return `openai/${m[1]}.md`;
+  if (url === `${GOOGLE_PAGES}thinking`) return "google/thinking.md";
+  if ((m = /^https:\/\/aistudio\.google\.com\/docs\/models\/([\w.-]+)$/.exec(url))) return `google/${m[1]}.md`;
   return null;
 }
 export function bothFetch() {

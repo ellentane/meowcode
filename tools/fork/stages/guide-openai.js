@@ -1,13 +1,17 @@
-// guide-openai: the OpenAI side of the subagent guide. A GPT model's facts come from its page on
+// guide-openai: the OpenAI side of the subagent guide, and the generation every foreign provider
+// shares. A GPT model's facts come from its page on
 // developers.openai.com (parseOpenAIPage), its advice is condensed by a model from the sections of
 // OpenAI's GPT-6 guide that foreign-models.json names (adviceSource, openaiAdvicePrompt), and the
 // result is held to the same limits as the Claude entries (foreignEntryProblems).
 //
-// The generation (readForeignDocs, generateForeign, refreshForeignFacts) writes the one generated
+// A provider is a ForeignSource: { provider, parse(md), prompt(model, { claude, source }), problems(entry,
+// { claude }), subject }. OPENAI_SOURCE is this file's; guide-google.js has Google's. The generation
+// (readForeignDocs, generateForeign, refreshForeignFacts) takes the source and writes the one generated
 // facts module, customize/added/src/meow-models-facts.js: the registry's DOCS_FACTS and the subagent
 // guide's FOREIGN_DOCS. As the Claude guide's file it is committed, records a hash of what it was
 // made from, and is kept as it is when the docs or the model fail. A failure costs one model, never
-// the file: that model keeps its committed facts and entry.
+// the file: that model keeps its committed facts and entry. A run for one provider rewrites that
+// provider's rows and hash only.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -81,6 +85,11 @@ export function parseOpenAIPage(md) {
 }
 
 // ---- the guide's sections --------------------------------------------------------------
+// a docs site's template tags ({% id="x" %}, {% tabs %}), which a heading or a section may carry
+const TAGS = /\{%[\s\S]*?%\}/g;
+// a line without its tags; one that was only tags is empty (a line with no tag is left as it is)
+const untagged = (line) => { const t = line.replace(TAGS, ""); return t === line ? line : t.trim() === "" ? "" : t; };
+
 // The lines of a markdown text with whether each is a heading: a "#" line inside a code fence
 // is code, not a heading.
 function headings(md) {
@@ -89,7 +98,7 @@ function headings(md) {
     const f = /^\s*(`{3,}|~{3,})/.exec(line);
     if (f) fence = fence === null ? f[1][0] : fence === f[1][0] ? null : fence;
     const h = fence === null && !f ? /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line) : null;
-    return { line, heading: h ? h[1] : null };
+    return { line, heading: h ? h[1].replace(TAGS, "").trim() : null };
   });
 }
 
@@ -112,7 +121,7 @@ export function adviceSource(md, sections) {
   for (const h of sections) {
     const t = sectionText(md, h);
     if (t === null) continue;
-    const text = t.split("\n").filter((l) => !FURNITURE.test(l.trim())).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const text = t.split("\n").filter((l) => !FURNITURE.test(l.trim())).map(untagged).join("\n").replace(/\n{3,}/g, "\n\n").trim();
     parts.push(`## ${h}\n${text}`);
   }
   return parts.length ? parts.join("\n\n") : null;
@@ -158,18 +167,21 @@ const CLAUDE_NAMED = /\b(?:Claude\s+)?(Haiku|Sonnet|Opus|Fable|Mythos)\s+(\d+(?:
 const GPT_NAMED = /\bGPT-\d+(?:\.\d+)?(?:\s+[A-Z][a-z]+)?/g;
 const GPT_IDS = /\bgpt-\d(?:[\w.-]*\w)?/g;
 
-export function foreignEntryProblems(entry, { claude = MODEL_DOCS } = {}) {
+// `vendor`: the provider's own model names, [[pattern of a name or an id, whether it is the entry's own]].
+// The entry's own name is allowed; any other is a problem.
+const OPENAI_NAMES = [
+  [GPT_NAMED, (m, entry) => entry.name === m || entry.name?.startsWith(`${m} `)],   // "GPT-6.1" in "GPT-6.1 Sol"; "GPT-6" isn't
+  [GPT_IDS, (m, entry) => m === entry.id],
+];
+export function foreignEntryProblems(entry, { claude = MODEL_DOCS, vendor = OPENAI_NAMES } = {}) {
   const out = [];
   const families = new Set(claude.map((m) => m.family));
   const names = new Set(claude.map((m) => m.name.replace(/^Claude\s+/, "")));
-  // "GPT-6.1 Sol" in the entry "GPT-6.1 Sol" (or "GPT-6.1" there, at a word's end); "GPT-6" isn't
-  const own = (s) => entry.name === s || entry.name?.startsWith(`${s} `);
   const prose = (what, text) => {
     for (const [re, why] of PLAIN) if (re.test(text)) out.push(`${what} has ${why}`);
     for (const [, fam] of text.matchAll(FAMILY_WORDS)) if (!families.has(fam.toLowerCase())) out.push(`${what} names ${fam}, which isn't in the lineup`);
     for (const [, fam, ver] of text.matchAll(CLAUDE_NAMED)) if (!names.has(`${fam} ${ver}`)) out.push(`${what} names ${fam} ${ver}, which isn't in the lineup`);
-    for (const [gpt] of text.matchAll(GPT_NAMED)) if (!own(gpt)) out.push(`${what} names ${gpt}, which isn't in the lineup`);
-    for (const [id] of text.matchAll(GPT_IDS)) if (id !== entry.id) out.push(`${what} names ${id}, which isn't in the lineup`);
+    for (const [re, own] of vendor) for (const [named] of text.matchAll(re)) if (!own(named, entry)) out.push(`${what} names ${named}, which isn't in the lineup`);
   };
   if (entry.description != null) {
     if (entry.description.length > LIMITS.descriptionChars) out.push(`the description is over ${LIMITS.descriptionChars} characters`);
@@ -184,6 +196,12 @@ export function foreignEntryProblems(entry, { claude = MODEL_DOCS } = {}) {
   return [...new Set(out)].map((p) => `${entry.id}: ${p}`);
 }
 
+// ---- the sources -------------------------------------------------------------------------------
+// ForeignSource = { provider, parse(md) -> facts | null, prompt(model, { claude, source }) -> string,
+// problems(entry, { claude }) -> string[], subject }: what one provider's generation needs of it.
+// `subject` is the provider's short name in the logs and in a commit's subject ("gpt").
+export const OPENAI_SOURCE = { provider: "openai", parse: parseOpenAIPage, prompt: openaiAdvicePrompt, problems: foreignEntryProblems, subject: "gpt" };
+
 // ---- the generation --------------------------------------------------------------------------
 export const FACTS_MODULE = path.join(REPO, "customize/added/src/meow-models-facts.js");
 // bump when the prompt or what the module holds changes, so the next update regenerates
@@ -193,12 +211,12 @@ export const FACTS_FORMAT = 1;
 // of its guide's sections (null when that failed). One fetch per advice URL. A model whose page
 // can't be read or isn't its model's page is left out of `models` and listed in `failed`; one
 // whose advice source failed is in both, the reason starting "advice: ".
-export async function readForeignDocs(list, { fetchImpl = fetch } = {}) {
+export async function readForeignDocs(list, { fetchImpl = fetch, parse = parseOpenAIPage } = {}) {
   const models = [], failed = [], guides = new Map();
   for (const m of list) {
     let facts;
     try {
-      facts = parseOpenAIPage(await getDoc(m.page, fetchImpl));
+      facts = parse(await getDoc(m.page, fetchImpl));
       if (!facts) throw new Error(`${m.page} is not a model page`);
       if (facts.id !== m.id) throw new Error(`${m.page} names ${facts.id}, not ${m.id}`);
     } catch (e) {
@@ -231,13 +249,14 @@ function factsRow(m) {
 // inputs (docs.failed), so it counts until the page reads again. `retry`: the ids whose model step
 // failed (a throw, a time-out, an incomplete answer), which the same inputs may not repeat; folded
 // in, they make the recorded hash one no later run's inputs can match, so the next update asks
-// again. A permanent miss (a page that isn't there, a guide without the sections, an entry that
+// again. The prompt hashed is the source's own (`source.prompt`), so a provider's hash moves with its
+// prompt and with nothing else's. A permanent miss (a page that isn't there, a guide without the sections, an entry that
 // fails its checks) is not folded in: asking again would give it again.
-export function foreignInputsHash(docs, claude = MODEL_DOCS, retry = []) {
+export function foreignInputsHash(docs, claude = MODEL_DOCS, retry = [], source = OPENAI_SOURCE) {
   const h = crypto.createHash("sha256").update(`${FACTS_FORMAT}\0${ADVICE_MODEL}\0${claude.map((d) => d.id).join(",")}\0`);
   for (const m of docs.models) {
     h.update(JSON.stringify({ ...factsRow(m), id: m.id, alias: m.alias, plan: m.plan, description: m.description, page: m.page })).update("\0")
-      .update(m.source === null ? "" : openaiAdvicePrompt(m, { claude, source: m.source })).update("\0");
+      .update(m.source === null ? "" : source.prompt(m, { claude, source: m.source })).update("\0");
   }
   for (const f of docs.failed) h.update(`${f.id}\0`);
   for (const id of retry) h.update(`retry\0${id}\0`);
@@ -249,8 +268,8 @@ export function foreignInputsHash(docs, claude = MODEL_DOCS, retry = []) {
 // its committed facts and entry (left out when it has none); one whose advice failed keeps its
 // committed advice (null when none). Each is listed in `kept` with the reason; the ids whose model
 // step failed are also in `retry`.
-export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("guide"), deadline = Infinity, committed = { DOCS_FACTS: {}, FOREIGN_DOCS: [] }, claude = MODEL_DOCS, docs: given } = {}) {
-  const docs = given ?? await readForeignDocs(list, { fetchImpl });
+export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("guide"), deadline = Infinity, committed = { DOCS_FACTS: {}, FOREIGN_DOCS: [] }, claude = MODEL_DOCS, docs: given, source: vendor = OPENAI_SOURCE } = {}) {
+  const docs = given ?? await readForeignDocs(list, { fetchImpl, parse: vendor.parse });
   const read = new Map(docs.models.map((m) => [m.id, m]));
   const why = new Map(docs.failed.map((f) => [f.id, f.why]));
   const oldEntry = (id) => committed.FOREIGN_DOCS.find((d) => d.id === id) ?? null;
@@ -268,7 +287,7 @@ export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("
       try {
         const left = deadline - Date.now();
         if (left < MIN_ASK) throw new Error("the guide step ran out of time");
-        const r = await cachedAsk(openaiAdvicePrompt(m, { claude, source: m.source }), { model: ADVICE_MODEL, dir, ask, schema: ADVICE_SCHEMA, effort: "medium", timeout: Math.min(ASK_TIMEOUT, left), check: isAdvice });
+        const r = await cachedAsk(vendor.prompt(m, { claude, source: m.source }), { model: ADVICE_MODEL, dir, ask, schema: ADVICE_SCHEMA, effort: "medium", timeout: Math.min(ASK_TIMEOUT, left), check: isAdvice });
         if (!isAdvice(r.answer)) throw new Error("the advice came back incomplete");
         if (!r.cached) cost += r.cost;
         // in the fork's words, as generate (guide.js) does; model names are left as they are
@@ -283,7 +302,7 @@ export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("
       if (why.has(id)) kept.push({ id, why: why.get(id) });
     }
     const entry = { provider: m.provider, alias: m.alias, id, name: m.name, plan: m.plan, description: m.description, page: m.page.replace(/\.md$/, ""), advice };
-    const problems = foreignEntryProblems(entry, { claude });
+    const problems = vendor.problems(entry, { claude });
     if (problems.length) {
       if (kept.at(-1)?.id === id) kept.pop();
       kept.push({ id, why: problems.join("; ") });
@@ -293,25 +312,37 @@ export async function generateForeign(list, { fetchImpl = fetch, ask, dir = at("
     facts[id] = factsRow(m);
     entries.push(entry);
   }
-  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude, retry), cost, kept, retry };
+  return { facts, docs: entries, inputs: foreignInputsHash(docs, claude, retry, vendor), cost, kept, retry };
 }
 
 // JSON with every character past ASCII escaped: the module is an added source, which is ASCII.
 const asciiJSON = (v) => JSON.stringify(v, null, 2).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
+// `inputs`: { [provider]: "<16 hex>" }, one hash per provider (a string is OpenAI's, as 1c wrote it)
 export function renderFactsModule({ facts, docs, inputs }) {
+  const hashes = typeof inputs === "string" ? { openai: inputs } : inputs;
   return `// Generated by \`bun fork guide\` (tools/fork/stages/guide-openai.js) from the vendors' docs; don't edit it, regenerate it.
 // DOCS_FACTS: each model's facts as its page states them (absent fields left out; modalities is the list of input
 // kinds). FOREIGN_DOCS: the subagent guide's entries, advice condensed from the vendor's prompting guide (null when it
 // has none).
-export const FOREIGN_DOCS_INPUTS = ${JSON.stringify(inputs)};
+export const FOREIGN_DOCS_INPUTS = ${JSON.stringify(hashes)};
 export const DOCS_FACTS = ${asciiJSON(facts)};
 export const FOREIGN_DOCS = ${asciiJSON(docs)};
 `;
 }
 
-// the inputs hash a generated module records
-export const recordedForeignInputs = (text) => /^export const FOREIGN_DOCS_INPUTS = "([0-9a-f]+)";$/m.exec(text ?? "")?.[1] ?? null;
+// the inputs hashes a generated module records, { [provider]: hash } (a string, which a module 1c
+// wrote holds, is OpenAI's); {} when there are none or they can't be read
+export function recordedInputsMap(text) {
+  const raw = /^export const FOREIGN_DOCS_INPUTS = (.+);$/m.exec(text ?? "")?.[1];
+  let v;
+  try { v = raw === undefined ? undefined : JSON.parse(raw); } catch { return {}; }
+  if (typeof v === "string") return /^[0-9a-f]+$/.test(v) ? { openai: v } : {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  return Object.fromEntries(Object.entries(v).filter(([, h]) => typeof h === "string" && /^[0-9a-f]+$/.test(h)));
+}
+// one provider's recorded inputs hash, or null
+export const recordedForeignInputs = (text, provider = "openai") => recordedInputsMap(text)[provider] ?? null;
 
 // The committed values, read from the module's text (an import() would be cached for the process,
 // and a second refresh would see the first one's values). A constant the text lacks is empty (1a's
@@ -332,7 +363,7 @@ export function parseFactsModule(text) {
 
 // The module holds every provider's rows; this source writes only its own provider's and keeps the
 // others' committed rows as they are (spec section 13: each provider's source writes the one module, keeping the
-// rest; Plan 2's Google source relies on it). Providers stay in the order the module has them.
+// rest). Providers stay in the order the module has them; a new one goes last.
 function mergeProvider(committed, provider, facts, docs) {
   const order = [];
   for (const p of [...Object.values(committed.DOCS_FACTS).map((r) => r?.provider), ...committed.FOREIGN_DOCS.map((d) => d?.provider)]) if (!order.includes(p)) order.push(p);
@@ -350,35 +381,37 @@ function mergeProvider(committed, provider, facts, docs) {
 // regenerate even when the inputs are unchanged (the advice still comes from the cache). Never
 // throws: a failure leaves the file as it was.
 //   -> {status: "written" | "unchanged" | "failed", why?, cost, kept?, file}
-export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide"), budget = BUDGET, claude = MODEL_DOCS, listOverride } = {}) {
+export async function refreshForeignFacts({ file = FACTS_MODULE, force = false, fetchImpl = fetch, ask, dir = at("guide"), budget = BUDGET, claude = MODEL_DOCS, listOverride, source: vendor = OPENAI_SOURCE } = {}) {
   try {
     const deadline = Date.now() + budget;
-    const list = listOverride ?? readForeignModels();
+    const list = listOverride ?? readForeignModels(vendor.provider);
     if (!list.length) throw new Error("foreign-models.json names no model");
-    const provider = list[0].provider;
+    const provider = vendor.provider;
+    const stray = list.find((m) => m.provider !== provider);
+    if (stray) throw new Error(`${stray.id} is ${stray.provider}'s, not ${provider}'s`);
     const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
     // a module that is there but can't be read holds rows this source can't keep (another
     // provider's): leave it as it is rather than write it without them
     const committed = old === null ? { DOCS_FACTS: {}, FOREIGN_DOCS: [] } : parseFactsModule(old);
     if (!committed) throw new Error(`${file} can't be read as a facts module`);
-    const docs = await readForeignDocs(list, { fetchImpl });
+    const docs = await readForeignDocs(list, { fetchImpl, parse: vendor.parse });
     if (!docs.models.length) throw new Error(`no model's page could be read (${docs.failed[0]?.why})`);
-    if (!force && old && recordedForeignInputs(old) === foreignInputsHash(docs, claude)) return { status: "unchanged", cost: 0, file };
-    const r = await generateForeign(list, { ask, dir, deadline, committed, claude, docs });
+    if (!force && old && recordedForeignInputs(old, provider) === foreignInputsHash(docs, claude, [], vendor)) return { status: "unchanged", cost: 0, file };
+    const r = await generateForeign(list, { ask, dir, deadline, committed, claude, docs, source: vendor });
     for (const k of r.kept) {
       const what = k.why.startsWith("advice: ") ? (r.docs.find((d) => d.id === k.id)?.advice ? "kept its committed advice" : "no advice")
         : Object.hasOwn(r.facts, k.id) ? "kept its committed entry" : "left out";
-      log(`gpt docs facts: ${k.id}: ${what} (${k.why})`);
+      log(`${vendor.subject} docs facts: ${k.id}: ${what} (${k.why})`);
     }
     const merged = mergeProvider(committed, provider, r.facts, r.docs);
-    const text = renderFactsModule({ ...merged, inputs: r.inputs });
+    const text = renderFactsModule({ ...merged, inputs: { ...recordedInputsMap(old), [provider]: r.inputs } });
     const left = brandLeft(text);
     if (left.length) throw new Error(`the facts would fail customize's brand gate: ${left.join(", ")}`);
     // The same rows under another hash: a stale recorded hash is rewritten (else every update would
     // regenerate), unless a model step failed this run, whose hash is meant to differ next time and
     // would then make a commit of every update.
     const body = (t) => t?.replace(/^export const FOREIGN_DOCS_INPUTS = .*$/m, "");
-    if (body(text) === body(old) && (r.retry.length || recordedForeignInputs(old) === r.inputs)) return { status: "unchanged", cost: r.cost, kept: r.kept, file };
+    if (body(text) === body(old) && (r.retry.length || recordedForeignInputs(old, provider) === r.inputs)) return { status: "unchanged", cost: r.cost, kept: r.kept, file };
     fs.writeFileSync(`${file}.tmp`, text);
     fs.renameSync(`${file}.tmp`, file);
     return { status: "written", cost: r.cost, kept: r.kept, file };

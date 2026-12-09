@@ -11,7 +11,7 @@
 //   dev [args...]          generate src/ and run it from source
 //   diff                   edits in src/ that the pipeline would not reproduce
 //   names                  name what carry-over left unnamed (LLM, background; slow)
-//   guide                  regenerate the subagent guide's model entries and the gpt docs facts from the docs
+//   guide                  regenerate the subagent guide's model entries and the gpt and gemini docs facts from the docs
 //   gc [--apply]           list (or delete) store data nothing needs anymore
 //   doctor                 launcher, updater, store health
 //   smoke providers        by hand: a live GPT tool turn, image, resume and the Codex cache parity check
@@ -144,7 +144,7 @@ async function namedTree(version) {
 
 // `repair`: a customize that fails is handed to stages/repair.js, which fixes customize/, has
 // this build, verify and drill the fix, and commits it (update only: `build` is for your edits)
-// `guide`: regenerate the subagent guide's model entries and the GPT docs facts for the release
+// `guide`: regenerate the subagent guide's model entries and the GPT and Gemini docs facts for the release
 // first (update only: `build` stays offline), so the build describes the models the release
 // knows; each file is committed once the build is verified, and put back if it fails (settleGuides)
 async function produce(version, { label, repair: mayRepair = false, guide = false }) {
@@ -262,7 +262,7 @@ async function cmdBuild() {
   console.log(`  install it with: bun fork update ${version} --force`);
 }
 
-// the guide's model entries for the release the upstream branch holds and the GPT docs facts,
+// the guide's model entries for the release the upstream branch holds and the GPT and Gemini docs facts,
 // from the docs, one line per source; the advice comes from the cache unless the docs changed
 async function cmdGuide() {
   const models = releaseModelsIn(await commitTree(BRANCH));

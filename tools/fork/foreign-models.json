@@ -8,5 +8,15 @@
       "sections": ["Using GPT-6", "Limitations", "Update API and model parameters"]
     },
     "models": [{ "id": "gpt-6.2-sol" }, { "id": "gpt-6.2-astra" }, { "id": "gpt-6.1-terra" }, { "id": "gpt-6.1-sol" }, { "id": "gpt-6-astra" }, { "id": "gpt-6-sol" }, { "id": "gpt-6-luna" }]
+  },
+  "google": {
+    "alias": "gemini",
+    "plan": "Antigravity plan",
+    "page": "https://aistudio.google.com/docs/models/{id}",
+    "advice": {
+      "url": "https://aistudio.google.com/docs/thinking",
+      "sections": ["Controlling thinking", "Understanding thinking levels", "Best practices"]
+    },
+    "models": [{ "id": "gemini-4-neon" }, { "id": "gemini-4-carbon" }, { "id": "gemini-4-hydrogen" }]
   }
 }
