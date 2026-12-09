@@ -28,7 +28,7 @@ export const GUARDS = [
   // only the last few parses, so a pass over the rows parses each module once
   { key: "promptCaching", needle: "env2.DISABLE_PROMPT_CACHING_HAIKU" },
   { key: "midConversationSystem", needle: '"mid_conversation_system")' },
-  { key: "contextWindow", needle: "isLongContextCreditLimitExceeded(model, betas, o.context1mBeta)" },
+  { key: "contextWindow", needle: "?.context1mBeta ?? " },
   { key: "interleavedThinking", needle: '"interleaved_thinking"' },
   { key: "rejectsDisabledThinking", needle: '"rejects_disabled_thinking", model);' },
   { key: "structuredOutputs", needle: 'return !isModelBefore(canonicalModel, "claude-opus-4-1") && ' },
@@ -43,14 +43,17 @@ export const GUARDS = [
   { key: "pdf", needle: "LEGACY_CLAUDE_MODELS)" },
 ];
 
-// The key paths of the object getModelCapabilities returns, as of 2.1.330 (nested object
+// The key paths of the object getModelCapabilities returns, as of 2.1.337 (nested object
 // literals as dotted paths). The test's snapshot holds the registry's answer for each.
+// skipsSummaryScratchpad (2.1.337, the "no_summary_scratchpad" capability) needs no guard: a
+// registry entry has no such capability and no prompt bundle, so it reads false, and a registry
+// model's compaction keeps upstream's full summary prompt, as any model without a bundle does.
 export const CAPABILITY_KEYS = [
   "model", "modelContextWindow", "modelContextWindowWithoutContext1m", "maxOutputTokens", "canonical", "settingsKey",
   "longContextWindowWithoutOptIn", "optsInTo1m", "apiContextWindowWithoutOptIn", "servedWindow", "servedDefaultAutoCompactWindow",
   "recognized", "bytesPerToken", "clientDataAutoCompactWindow", "clientData",
   "thinking.supported", "thinking.alwaysOn", "thinking.rejectsDisabled", "thinking.capsEffortWhenDisabled",
-  "acceptsTemperature", "acceptsForcedToolChoice", "acceptsStructuredOutputs", "identity", "servedRefusalRoutes",
+  "acceptsTemperature", "acceptsForcedToolChoice", "acceptsStructuredOutputs", "skipsSummaryScratchpad", "identity", "servedRefusalRoutes",
   "capabilities.acceptsMidConversationSystemMessages", "capabilities.acceptsToolAdditions", "capabilities.getsToolLoadedText",
   "capabilities.acceptsPerTurnEffort", "capabilities.supportsEffort",
 ];
@@ -138,6 +141,8 @@ async function capabilityKeys(tree) {
   const paths = [];
   const visit = (object, prefix) => {
     for (const prop of object.properties) {
+      // a feature compiled off leaves an empty spread behind (`...{}`, 2.1.337): it adds no key
+      if (prop.type === "SpreadElement" && prop.argument.type === "ObjectExpression" && prop.argument.properties.length === 0) continue;
       const name = prop.type === "ObjectProperty" && !prop.computed ? (prop.key.type === "Identifier" ? prop.key.name : prop.key.type === "StringLiteral" ? prop.key.value : null) : null;
       if (name === null) throw new AnchorMissing(`${where}: its returned object has a spread or computed key`);
       if (prop.value.type === "ObjectExpression") visit(prop.value, `${prefix}${name}.`);

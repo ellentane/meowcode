@@ -2,7 +2,7 @@
 // the registry. `gpt` resolves where `opus` does, /model validates a registry id without a server
 // probe, the picker offers the account's listed models, a Haiku helper never falls to a registry
 // main model, /cost shows a registry id as plan-billed, a refused registry subagent model is
-// kept rather than swapped, and the accessFallbackModels flag setting never crosses providers.
+// kept rather than swapped, and the access fallback's host models never cross providers.
 // Run against a built tree: MEOWCODE_SRC=<tree>. Skipped only where there is no tree at all.
 import { CLIENT, ROWS, cleanProviders, configDir, seedOpenAI } from "./support/openai-env.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -12,6 +12,10 @@ import patch, { CHOICE_FILES } from "../customize/patches/80-provider-choice.js"
 import { AnchorMissing } from "../tools/fork/lib/patch.js";
 import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
 import { ENGINE, SRC, cpcLink, engineLink, linked } from "./support/upstream.js";
+
+// the files the patch writes in the 2.1.337 build: the /model picker's rows moved out of the
+// session module into the enabled-model-options module, the one holding the picker's hint text
+const FILES = CHOICE_FILES;
 
 const present = fs.existsSync(`${SRC}/${ENGINE}`);
 const suite = present ? describe : describe.skip;
@@ -42,12 +46,15 @@ const freshFallbackState = () => ({
   sessionFallbacks: [], tierMoveListeners: new Set(), checks: new Map(), conversationSizes: new Map(), failedChecks: new Map(),
 });
 const CHAIN_STANDS = { getModelAccessFallbackState: freshFallbackState, isModelFallbackDisabled2: () => false, setConfiguredModels: () => {} };
-// The access fallback's leaves: the flag settings holding accessFallbackModels, the session's main
-// loop model, the host-managed switch, the feature gate, and the selectability checks (all on).
-const accessStands = (flag, main) => ({
-  getFlagSettingsInline: () => ({ accessFallbackModels: flag }), mainLoopModelOverride: () => main, initialMainLoopModel: () => main,
-  g7e: () => false, getFeatureValue: (_key, value) => value, isModelSelectable: () => true, supportsSessionMode: () => true, getDefaultModel: () => "claude-opus-5-5",
-});
+// The access fallback's leaves: the host-managed switch and the feature gate its gate function
+// (the one holding "tengu_mossy_crown") reads, and the selectability checks (all on). The switch's
+// name is read from that gate's own text, as the minified name changes between releases.
+const accessStands = () => {
+  const engine = fs.readFileSync(path.join(SRC, ENGINE), "utf8");
+  const gate = /return !([\w$]+)\(\) && [\w$]+\([\w$]+\) === "firstParty" && [\w$]+\("tengu_mossy_crown", true\);/.exec(engine);
+  if (!gate) throw new Error("the access fallback's gate (holding \"tengu_mossy_crown\") no longer reads `!<switch>() && <provider>(<model>) === \"firstParty\" && <flag>(\"tengu_mossy_crown\", true)`");
+  return { [gate[1]]: () => false, getFeatureValue: (_key, value) => value, isModelSelectable: () => true, supportsSessionMode: () => true, getDefaultModel: () => "claude-opus-5-5" };
+};
 
 const signOut = () => { const st = readStore(); st.accounts[CLIENT].refresh_token = null; writeStore(st); };
 
@@ -56,17 +63,17 @@ suite("model choice answers from the registry", () => {
   beforeEach(() => { seedOpenAI(configDir); setForeignSettingsReader(() => ({ gptDefault: "gpt-6-luna" })); _resetRegistry(); });
   afterEach(() => { cleanProviders(); setForeignSettingsReader(null); _resetRegistry(); });
 
-  test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: CHOICE_FILES, patchId: "provider-choice" }), 120000);
+  test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: FILES, patchId: "provider-choice" }), 120000);
 
   test("the assert refuses a changed patch 77 small-fast-model line, and passes without one", async () => {
     const SMALL_FAST = "if (foreignProviderOf(smallFastModel)) smallFastModel = undefined; // meowcode: provider-helpers small-fast-model";
-    const cpc = fs.readFileSync(path.join(SRC, CHOICE_FILES[0]), "utf8");
+    const cpc = fs.readFileSync(path.join(SRC, FILES[0]), "utf8");
     expect(cpc).toContain(SMALL_FAST);
-    const files = Object.fromEntries(CHOICE_FILES.map((rel) => [rel, fs.readFileSync(path.join(SRC, rel), "utf8")]));
-    const changed = treeFrom(SRC, { ...files, [CHOICE_FILES[0]]: cpc.replace(SMALL_FAST, SMALL_FAST.replace("= undefined;", "= null;")) });
+    const files = Object.fromEntries(FILES.map((rel) => [rel, fs.readFileSync(path.join(SRC, rel), "utf8")]));
+    const changed = treeFrom(SRC, { ...files, [FILES[0]]: cpc.replace(SMALL_FAST, SMALL_FAST.replace("= undefined;", "= null;")) });
     const err = await patch.assert(changed).then(() => null, (e) => e);
     expect(err).toBeInstanceOf(AnchorMissing); expect(String(err.message)).toContain("small-fast-model");
-    const without = treeFrom(SRC, { ...files, [CHOICE_FILES[0]]: cpc.replace(`\n  ${SMALL_FAST}`, "") });
+    const without = treeFrom(SRC, { ...files, [FILES[0]]: cpc.replace(`\n  ${SMALL_FAST}`, "") });
     await patch.assert(without);
   }, 120000);
 
@@ -155,20 +162,22 @@ suite("model choice answers from the registry", () => {
     expect(resolve(undefined, "claude-opus-5-5", "claude-haiku-9")).toBe("claude-sonnet-5-5");   // Claude unchanged
   });
 
-  // Controller ruling 53: the accessFallbackModels flag setting ({ for, models }) feeds the access
-  // fallback, which a request gets past the fallback chain (patch 78's chain guards never see it).
+  // Controller ruling 53: the access fallback's host models (the session's models after a refusal,
+  // the fourth argument) feed the access fallback, which a request gets past the fallback chain
+  // (patch 78's chain guards never see it).
   test("the access fallback never crosses providers, in either direction", async () => {
     const chainOf = (await cpcLink(CHAIN_STANDS)).get("buildAvailabilityFallbackChain");
-    const access = async (flag, main, current) => {
+    const resolve = (await engineLink(accessStands())).get("resolveAccessFallbackModel");
+    const access = (hosts, current) => {
       const chain = chainOf(current, undefined);
-      return (await engineLink(accessStands(flag, main))).get("resolveAccessFallbackModel")(chain, chain.length - 1, chain.at(-1));
+      return resolve(chain, chain.length - 1, chain.at(-1), hosts);
     };
-    expect(await access({ for: "claude-opus-5-5", models: ["claude-sonnet-5-5"] }, "claude-opus-5-5", "claude-opus-5-5")).toBe("claude-sonnet-5-5");   // the path is live
-    expect(await access({ for: "gpt-6.2-sol", models: ["claude-sonnet-5-5"] }, "gpt-6.2-sol", "gpt-6.2-sol")).toBeUndefined();         // GPT main, Claude host
-    expect(await access({ for: "gpt", models: ["claude-sonnet-5-5"] }, "gpt", "gpt")).toBeUndefined();
-    expect(await access({ for: "claude-opus-5-5", models: ["claude-sonnet-5-5"] }, "claude-opus-5-5", "gpt-6.2-sol")).toBeUndefined(); // a GPT request in a Claude session
-    expect(await access({ for: "claude-opus-5-5", models: ["gpt-6.2-sol"] }, "claude-opus-5-5", "claude-opus-5-5")).toBeUndefined();   // Claude main, GPT host
-    expect(await access({ for: "claude-opus-5-5", models: ["gpt"] }, "claude-opus-5-5", "claude-opus-5-5")).toBeUndefined();
-    expect(await access({ for: "claude-opus-5-5", models: ["gpt-6.2-sol", "claude-sonnet-5-5"] }, "claude-opus-5-5", "claude-opus-5-5")).toBe("claude-sonnet-5-5");
+    expect(access(["claude-sonnet-5-5"], "claude-opus-5-5")).toBe("claude-sonnet-5-5");   // the path is live
+    expect(access(["claude-sonnet-5-5"], "gpt-6.2-sol")).toBeUndefined();                 // GPT request, Claude host
+    expect(access(["claude-sonnet-5-5"], "gpt")).toBeUndefined();
+    expect(access(["gpt-6.2-sol", "claude-sonnet-5-5"], "gpt-6.2-sol")).toBeUndefined();   // GPT request, mixed hosts
+    expect(access(["gpt-6.2-sol"], "claude-opus-5-5")).toBeUndefined();                   // Claude request, GPT host
+    expect(access(["gpt"], "claude-opus-5-5")).toBeUndefined();
+    expect(access(["gpt-6.2-sol", "claude-sonnet-5-5"], "claude-opus-5-5")).toBe("claude-sonnet-5-5");   // a mixed list keeps the Claude host
   });
 });

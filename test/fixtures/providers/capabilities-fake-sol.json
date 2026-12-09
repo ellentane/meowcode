@@ -24,6 +24,7 @@
   "acceptsTemperature": false,
   "acceptsForcedToolChoice": true,
   "acceptsStructuredOutputs": true,
+  "skipsSummaryScratchpad": false,
   "identity": {
     "modelId": "fake-sol",
     "marketingName": "Fake Sol",

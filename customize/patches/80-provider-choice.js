@@ -17,9 +17,10 @@
 //   subagent          resolveSubagentModel never swaps a registry id for a permitted model or the
 //                     parent's: a refused registry id is resolved and kept, so it fails with its
 //                     provider's own line
-//   access            the accessFallbackModels flag setting gives no host model to a request on a
-//                     registry id and never offers a registry id as one (getHostModelFallbackInfo
-//                     feeds the access fallback, which bypasses the fallback chain's own guards)
+//   access            the access fallback's host models (the session's models after a refusal from
+//                     2.1.337, the accessFallbackModels flag setting before) give no host model to
+//                     a request on a registry id and never offer a registry id as one (the access
+//                     fallback bypasses the fallback chain's own guards)
 // The Haiku lines sit only on the path that returns the main model, with that path's own
 // condition repeated in front: the main model getter reads the settings, and a line at function
 // entry would add that read to every helper call, some made before config reads are allowed.
@@ -30,10 +31,10 @@ const mark = (key) => `// meowcode: ${ID} ${key}`;
 
 const CPC = "services/api/cloud/cloud-provider-cache.js";
 const VALIDATION = "services/api/model-catalog/model-validation.js";
-const SESSION = "sessions/computer-use-session.js";
+const PICKER = "sessions/get-enabled-model-options.js";
 const ENGINE = "meowcode-engine.js";
 // The files the patch writes (for tests).
-export const CHOICE_FILES = [CPC, VALIDATION, SESSION, ENGINE];
+export const CHOICE_FILES = [CPC, VALIDATION, PICKER, ENGINE];
 
 const ALIAS_NEEDLE = "return getBestModel();";
 const VALIDATE_NEEDLE = '"Model name cannot be empty"';
@@ -314,19 +315,27 @@ async function subagentShape(tree) {
   return first("subagent", fn, arrow.body, `if (foreignProviderOf(${orig})) return ${resolve}(${orig});`);
 }
 
-// getHostModelFallbackInfo(<index>, <current>): right after its
-// `let <hm> = ... ? <config>.models : [];`, the flag's host models for this request.
+// resolveAccessFallbackModel(<chain>, <index>, <current>, <hosts> = []): right after its
+// `let <hm> = <hosts>.length > 0 && <gate>(<current>) ? <hosts> : [];`, the host models for this
+// request, <gate> being the host models' first-party gate (the function holding the
+// "tengu_mossy_crown" flag). Until 2.1.330 the gate and the list lived in one function,
+// getHostModelFallbackInfo(<index>, <current>), whose `let <hm> = ... ? <config>.models : [];` the
+// line followed.
 async function accessShape(tree) {
-  const fn = await declarationOf(tree, ACCESS_NEEDLE);
-  const current = plainParam(fn.node.params[1]);
-  if (!current || fn.node.params.length !== 2) throw new AnchorMissing(`${fn.where} no longer takes the chain index and the current model as two plain parameters`);
-  const decl = one(ownNodes(fn.node.body).filter((n) => {
-    const e = letOf(n)?.init;
-    return e?.type === "ConditionalExpression" && e.consequent.type === "MemberExpression" && !e.consequent.computed && id(e.consequent.object) && id(e.consequent.property, "models")
-      && e.alternate.type === "ArrayExpression" && e.alternate.elements.length === 0;
-  }), fn.where, "let <hm> = ... ? <config>.models : [];");
-  const hm = decl.declarations[0].id.name;
-  return after("access", fn, decl, `${hm} = foreignProviderOf(${current}) ? [] : ${hm}.filter((m) => !foreignProviderOf(m));`);
+  const gate = await declarationOf(tree, ACCESS_NEEDLE);
+  const fn = await declarationOf(tree, `&& ${gate.name}(`);
+  const where = `${fn.where}, the host models of ${gate.name}`;
+  const hits = fn.node.body.body.flatMap((n) => {
+    const d = letOf(n);
+    const e = d?.init;
+    const test = e?.type === "ConditionalExpression" && e.test.type === "LogicalExpression" && e.test.operator === "&&" ? e.test : null;
+    const current = test && test.right.type === "CallExpression" && id(test.right.callee, gate.name) && test.right.arguments.length === 1 && id(test.right.arguments[0]) ? test.right.arguments[0].name : null;
+    const hosts = current && id(e.consequent) ? e.consequent.name : null;
+    return hosts && e.alternate.type === "ArrayExpression" && e.alternate.elements.length === 0 && fn.node.params.map(plainParam).includes(current) ? [{ n, current }] : [];
+  });
+  const { n, current } = one(hits, where, `let <hm> = <hosts>.length > 0 && ${gate.name}(<current>) ? <hosts> : [];`);
+  const hm = n.declarations[0].id.name;
+  return after("access", { ...fn, where }, n, `${hm} = foreignProviderOf(${current}) ? [] : ${hm}.filter((m) => !foreignProviderOf(m));`);
 }
 
 async function shapes(tree) {
