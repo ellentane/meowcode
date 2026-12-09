@@ -769,6 +769,9 @@ describe.skipIf(!BIN)("part 2: the effort router with registry ids", () => {
     const file = note();
     setGlobalConfig(home, ROUTER);
     decisions("high", "low", "low", "low", "low");
+    // from 2.1.337 the TUI asks for the session's title on the main model here (no Haiku): its reply
+    // goes first, matched on the `<session>` it quotes the prompt in, so the turn's replies stay its own
+    fake.script("anthropic", claudeReply({ text: '{"title":"Read note"}' }), { model: "opus", match: "<session>\n" });
     fake.script("anthropic", claudeReply({ tool: { id: "toolu_01A", name: "Read", input: { file_path: file } } }), { model: "opus" });
     fake.script("anthropic", claudeReply({ tool: { id: "toolu_01B", name: "Read", input: { file_path: file } } }), { model: "opus" });
     fake.script("anthropic", claudeReply({ text: "READ_DONE" }), { model: "opus" });
