@@ -1156,19 +1156,49 @@ suite("the offered gemini alias", () => {
     removeLink(); _resetRegistry();
     expect(runRefusal("gemini-4-neon")).toContain("Gemini models need `/gemini login`");
   });
-  test("ruling 133: an env subagent model is a choice, so the unset list does not free it", () => {
+  // Ruling 135 (I1): an env subagent model is a choice only where upstream's resolution used it:
+  // CLAUDE_CODE_SUBAGENT_MODEL when the run names no model, its definition included (a fork's
+  // definition says inherit), or under CLAUDE_CODE_SUBAGENT_MODEL_FORCE; the workflow variable in a
+  // workflow run only; and only an env model of the run's own provider. The launch clamps get the
+  // env model in `requested` (patches 52 and 59), so their path has no env rule.
+  test("ruling 135: an env subagent model is a choice only where upstream used it", () => {
     settingsStand({});
-    for (const key of ["CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"]) {
-      const saved = process.env[key];
-      try {
-        process.env[key] = "gemini-4-neon";
-        expect(runRefusal("gemini-4-neon"), key).toBe(NO_GOOGLE);
-        expect(() => clampSubagentChoice({ model: "gemini-4-neon" }, {}, { inherited: true }), key).toThrow(new SubagentRefusal(NO_GOOGLE));
-        process.env[key] = "inherit";
-        expect(runRefusal("gemini-4-neon"), key).toBeNull();
-      } finally {
-        if (saved === undefined) delete process.env[key]; else process.env[key] = saved;
+    const MAIN = "gemini-4-neon";
+    const ENV = ["CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"];
+    const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+    const set = (vars) => { for (const k of ENV) delete process.env[k]; Object.assign(process.env, vars); };
+    try {
+      // an env model of ours never touches a Gemini main's fork, nor a run that names nothing
+      set({ CLAUDE_CODE_SUBAGENT_MODEL: "sonnet" });
+      for (const asked of [["inherit", "inherit"], [undefined, "inherit"], [undefined, undefined], []]) expect(runRefusal(MAIN, { asked, main: MAIN }), JSON.stringify(asked)).toBeNull();
+      // a gemini env model is a choice for a run that names nothing, refused while the list is unset
+      set({ CLAUDE_CODE_SUBAGENT_MODEL: "gemini-4-neon" });
+      for (const asked of [[undefined, undefined], [], [null, " "]]) expect(runRefusal(MAIN, { asked, main: MAIN }), JSON.stringify(asked)).toBe(NO_GOOGLE);
+      // but not for a fork, whose definition says inherit: upstream never reads the env there
+      expect(runRefusal(MAIN, { asked: [undefined, "inherit"], main: MAIN })).toBeNull();
+      expect(runRefusal(MAIN, { asked: ["inherit", undefined], main: MAIN })).toBeNull();
+      // nor for a resume or a teammate's turn (no `asked`): its model was settled where it started
+      expect(runRefusal(MAIN, { main: MAIN })).toBeNull();
+      // under the force env the env model wins over the definition's inherit
+      set({ CLAUDE_CODE_SUBAGENT_MODEL: "gemini-4-neon", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" });
+      expect(runRefusal(MAIN, { asked: [undefined, "inherit"], main: MAIN })).toBe(NO_GOOGLE);
+      // the workflow variable counts in a workflow run only
+      set({ CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL: "gemini-4-neon" });
+      for (const asked of [[undefined, "inherit"], [undefined, undefined]]) {
+        expect(runRefusal(MAIN, { asked, main: MAIN }), JSON.stringify(asked)).toBeNull();
+        expect(runRefusal(MAIN, { asked, main: MAIN, inWorkflowRun: true }), JSON.stringify(asked)).toBe(NO_GOOGLE);
       }
+      set({ CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL: "inherit" });
+      expect(runRefusal(MAIN, { asked: [undefined, undefined], main: MAIN, inWorkflowRun: true })).toBeNull();
+      // the clamp path reads no env: the patches pass the env model as `requested`
+      set({ CLAUDE_CODE_SUBAGENT_MODEL: "gemini-4-neon" });
+      expect(() => clampSubagentChoice({ model: MAIN }, {}, { inherited: true })).not.toThrow();
+      expect(() => clampSubagentChoice({ model: MAIN }, {}, { inherited: false, requested: "gemini-4-neon" })).toThrow(new SubagentRefusal(NO_GOOGLE));
+      // a saved list holds whatever the env says
+      settingsStand({ subagentProviders: ["google"] });
+      expect(runRefusal(MAIN, { asked: [undefined, undefined], main: MAIN })).toBeNull();
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   });
 

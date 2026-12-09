@@ -98,11 +98,15 @@ suite("every agent run is checked where it starts", () => {
     const hold = lineOf("hold"), check = lineOf("check");
     const [, warn] = /^ {2}let meowSwitches = \[\]; let meowWarn = (\w+); \1 = \(\.\.\.meowArgs\) => \{ meowSwitches\.push\(meowArgs\); \}; /.exec(hold) ?? [];
     expect(warn).toBe("onModelRestricted");
-    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\w+), (\w+\(\w+, [\w.]+\))\] \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
+    const m = /^ {2}let meowWhy = (\w+) === "resume" \? null : runRefusal\((\w+), \{ switches: meowSwitches, allowed: isModelAllowed\(\2\), asked: \1 === "teammate_turn" \? undefined : \[(\w+), (\w+\(\w+, [\w.]+\))\], inWorkflowRun: \(([^\n]+?)\) \}\); if \(meowWhy !== null\) \{ throw new SubagentRefusal\(meowWhy\); \} for \(let meowArgs of meowSwitches\) meowWarn\?\.\(\.\.\.meowArgs\); /.exec(check);
     expect(m).not.toBeNull();
-    const [, run, gen, requested, definition] = m;
+    const [, run, gen, requested, definition, inWorkflowRun] = m;
     expect([requested, definition]).toEqual(["requestedModel", "getExploreAgentModel(agentDefinition, modelContext.model)"]);
     const between = text.slice(text.indexOf(hold) + hold.length + 1, text.indexOf(check));
+    // ruling 135 (I1): the check is told whether the run is a workflow run as the resolution was,
+    // with the resolution's own expression (it calls nothing), so the workflow variable counts there only
+    expect(between).toContain(`\n    inWorkflowRun: ${inWorkflowRun},`);
+    expect(inWorkflowRun).not.toMatch(/[\w$]\s*\(/);                       // no call: repeating it is safe
     // `asked` is the resolution's own third and first arguments, in upstream's order of precedence
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     expect(between).toMatch(new RegExp(`^ {2}let ${gen} = resolveSubagentModelLogged\\(${esc(definition)}, \\w+\\.model, ${requested}, ${warn}, ${run} === "spawn" \\|\\| ${run} === "resume" \\? ${run} : undefined, \\{\\n(?: {4}[^\\n]*\\n)+ {2}\\}\\);\\n$`));

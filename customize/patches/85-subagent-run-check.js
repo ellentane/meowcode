@@ -17,6 +17,8 @@
 //          listed. It throws SubagentRefusal with the launch clamp's text, before any request (the
 //          model's facts are fetched after this). Otherwise the recorded warnings go to the handler
 //          the run was handed, so a refused run never shows one.
+//          It is also told whether the run is a workflow run, by the resolution's own
+//          `inWorkflowRun` expression (ruling 135: the workflow env model is a choice there only).
 //          A resume (run "resume", the resume's preparation) is not refused here: that preparation
 //          refuses with its own release of the resume lock, and patch 84's guard runs the same
 //          check right after this resolution there, with these warnings (they reach its hold).
@@ -125,6 +127,14 @@ async function runShape(tree) {
   if (defArg?.type !== "CallExpression" || !id(defArg.callee) || defArg.arguments.length !== 2 || !id(defArg.arguments[0], definition) || !["MemberExpression", "Identifier"].includes(defArg.arguments[1].type) || nodesUnder(defArg.arguments[1]).some((n) => n.type.includes("Call")))
     throw new AnchorMissing(`${where}: the resolution's first argument is not \`<fn>(${definition}, <name or member>)\``);
   const defText = text.slice(defArg.start, defArg.end);
+  // whether the run is a workflow run, as the resolution is told (its options' `inWorkflowRun`):
+  // the check counts the workflow env model as a choice there only (ruling 135). Repeated as
+  // written, so it must call nothing.
+  const options = args.at(-1);
+  const flag = options?.type === "ObjectExpression" ? options.properties.filter((q) => q.type === "ObjectProperty" && !q.computed && id(q.key, "inWorkflowRun")) : [];
+  if (flag.length !== 1 || nodesUnder(flag[0].value).some((n) => n.type.includes("Call") || n.type.includes("Assignment") || n.type.includes("Update")))
+    throw new AnchorMissing(`${where}: the resolution's last argument has no call-free \`inWorkflowRun: <expression>\``);
+  const workflowText = text.slice(flag[0].value.start, flag[0].value.end);
   // the warning is used by the resolution alone, so the hold sees every warning the run gives
   const uses = body.flatMap((n) => nodesUnder(n)).filter((n) => id(n, warn)).length;
   if (uses !== 1) throw new AnchorMissing(`${where}: ${warn} is used ${uses} times in its body, not once (by the resolution)`);
@@ -137,7 +147,7 @@ async function runShape(tree) {
   if (!RESUME_RUN_RE.test(tree.read(resumeFile))) throw new AnchorMissing(`${resumeFile}: the resume's preparation no longer starts its run with \`run: <opts>.isResume ? "resume" : "rebuild",\``);
   const { start, end, ind } = ownLines(text, resolution, where, "the resolution");
   const hold = `${ind}let meowSwitches = []; let meowWarn = ${warn}; ${warn} = (...meowArgs) => { meowSwitches.push(meowArgs); }; ${mark("hold")}`;
-  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${requested}, ${defText}] }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
+  const check = `${ind}let meowWhy = ${run} === "resume" ? null : runRefusal(${gen}, { switches: meowSwitches, allowed: isModelAllowed(${gen}), asked: ${run} === "teammate_turn" ? undefined : [${requested}, ${defText}], inWorkflowRun: (${workflowText}) }); if (meowWhy !== null) { throw new SubagentRefusal(meowWhy); } for (let meowArgs of meowSwitches) meowWarn?.(...meowArgs); ${mark("check")}`;
   return {
     file, text, where, name: fn.name,
     edits: [

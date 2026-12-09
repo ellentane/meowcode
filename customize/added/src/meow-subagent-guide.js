@@ -90,26 +90,36 @@ function readSettingsNow() {
   }
 }
 
-// The env variables that name a subagent's model (upstream's getSubagentModelOverride and
-// getWorkflowSubagentModelOverride). One that names a model makes a run's model a choice, even
-// where a check counts the run as inheriting (the run check's `asked` does not hold it).
-const ENV_SUBAGENT_MODELS = ["CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"];
-const envNamesSubagentModel = () => ENV_SUBAGENT_MODELS.some((key) => {
-  const value = process.env[key]?.trim().toLowerCase();
-  return !!value && value !== "inherit";
-});
+// An env variable's model, or null when it names none (unset, blank or `inherit`).
+const envModel = (key) => {
+  const value = process.env[key]?.trim();
+  return value && value.toLowerCase() !== "inherit" ? value : null;
+};
+// Whether an env model chose the run's model `model` (ruling 135), at the run check: only where
+// upstream's resolution reads it, and only an env model of the run's own provider. The workflow
+// variable, in a workflow run (`inWorkflowRun`, the resolution's own flag); CLAUDE_CODE_SUBAGENT_MODEL,
+// when the run names no model, its definition included (a fork's says `inherit`, so the env is never
+// read for it), or under CLAUDE_CODE_SUBAGENT_MODEL_FORCE, which puts it over the definition's. A
+// run handed no `asked` (a resume, a teammate's turn) had its model settled where it started.
+function envChose(model, asked, inWorkflowRun) {
+  if (!Array.isArray(asked)) return false;
+  const ours = (key) => { const m = envModel(key); return m !== null && runProvider(m) === runProvider(model); };
+  if (inWorkflowRun === true && ours("CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL")) return true;
+  const namesNone = asked.find(isGiven) === undefined;
+  return (namesNone || !!process.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE) && ours("CLAUDE_CODE_SUBAGENT_MODEL");
+}
 
 // Whether Subagent providers holds back a run on `provider` (ruling 133). A saved list, [] ("none")
 // included, holds back every run off it, an inheriting one too (ruling 111). Left unset, the default
-// list holds back what is chosen (a named model, an env model) but not a run that inherits its
-// parent's model: the main model's own forks, /btw, /fork, /subtask, observers, model-less forked
-// skills and inheriting launches run on the session's own provider. Settings that can't be read are
-// not an unset list.
-function providerHeldBack(provider, inherited) {
+// list holds back what is chosen (a named model, an env model) but not a run `free` to go on: one
+// that inherits its parent's model (runRefusal and the clamp say which), so the main model's own
+// forks, /btw, /fork, /subtask, observers, model-less forked skills and inheriting launches run on
+// the session's own provider. Settings that can't be read are not an unset list.
+function providerHeldBack(provider, free) {
   const settings = readSettingsNow();
   if (effectiveSubagentProviders(settings).includes(provider)) return false;
   const unset = settings !== undefined && !subagentProvidersSaved(settings);
-  return !(inherited && unset && !envNamesSubagentModel());
+  return !(free && unset);
 }
 
 // The no-switch refusal (B4): `requested` was asked for, and the resolution put `name`, a model of
@@ -119,15 +129,15 @@ const noSwitch = (requested, name) => `${requested.trim()} is not one of the all
 // Why a launch on `entry` (the model's registry entry) must not run, or null. In order: a model of
 // ours was asked for and the resolution put a registry id in its place (upstream inherits the
 // parent's model when the asked one is not allowed: no silent switch of vendor); the provider is not
-// one subagents may use (providerHeldBack: an inheriting run only under a saved list); the model
+// one subagents may use (providerHeldBack: a run `free` of an unset list goes on); the model
 // settings do not allow it (`allowed`, upstream's own check, done
 // by the caller); not signed in now; not on the account's model list (the fetch would refuse it
 // mid-run); no committed docs facts, unless the subagent inherits the model (the session already
 // runs on it). The fake provider keeps no list (unlistedRefusal passes it) and has its facts.
-function refusalOf(entry, { requested, inherited, allowed }) {
+function refusalOf(entry, { requested, inherited, allowed, free = inherited }) {
   if (!asksNoModel(requested) && registryEntryOf(requested) === null) return noSwitch(requested, entry.displayName);
   const info = providerInfo(entry.provider);
-  if (providerHeldBack(entry.provider, inherited)) return `${info.name} models are not allowed for subagents; Subagent providers in /config allows them.`;
+  if (providerHeldBack(entry.provider, free)) return `${info.name} models are not allowed for subagents; Subagent providers in /config allows them.`;
   if (allowed === false) return `${entry.displayName} is not allowed by this session's model settings (availableModels or a managed policy); name another model.`;
   if (!signedInNow(entry.provider)) return info.signedOut;
   const unlisted = unlistedRefusal(entry);
@@ -151,8 +161,10 @@ function refusalOf(entry, { requested, inherited, allowed }) {
 // facts as the Agent launch is (re-review risk 2, ruling 111); `inherit`, or none given, inherits,
 // and ruling 12 lets that run on a model with no facts. So does a caller that gives no `asked`: a
 // resume (patch 84: the agent already ran on it) and a teammate's turn (patch 85: its spawn already
-// resolved and clamped the model, the leader's when it inherits). The texts are the launch clamp's.
-export function runRefusal(model, { switches = [], allowed, asked } = {}) {
+// resolved and clamped the model, the leader's when it inherits). An inheriting run is free of an
+// unset Subagent providers (ruling 133) unless an env model chose it (envChose; `inWorkflowRun`, the
+// resolution's flag, says whether the workflow variable applies). The texts are the launch clamp's.
+export function runRefusal(model, { switches = [], allowed, asked, inWorkflowRun = false } = {}) {
   for (const pair of Array.isArray(switches) ? switches : []) {
     const [from, given] = Array.isArray(pair) ? pair : [];
     if (typeof from !== "string" || typeof given !== "string" || runProvider(from) === runProvider(given)) continue;
@@ -160,7 +172,8 @@ export function runRefusal(model, { switches = [], allowed, asked } = {}) {
   }
   const entry = registryEntryOf(model);
   const inherited = !Array.isArray(asked) || asksNoModel(asked.find(isGiven));
-  return entry === null ? null : refusalOf(entry, { inherited, allowed });
+  if (entry === null) return null;
+  return refusalOf(entry, { inherited, allowed, free: inherited && !envChose(model, asked, inWorkflowRun) });
 }
 
 // An observer whose run the check above refused (patch 85's observer line, re-review n1, ruling
