@@ -336,6 +336,7 @@ describe("smokeProviders, Google section, against local stand-ins", () => {
   const quotas = ["Quota (Gemini models): weekly 98.0% left", "Quota (Gemini models): weekly 97.5% left"];
   const run = async (args, more = {}) => {
     const lines = [], real = console.log, err = [], realErr = console.error;
+    const shellConfig = process.env.CLAUDE_CONFIG_DIR;
     console.log = (...a) => lines.push(a.join(" "));
     console.error = (...a) => err.push(a.join(" "));
     let code;
@@ -347,6 +348,8 @@ describe("smokeProviders, Google section, against local stand-ins", () => {
         ...more,
       });
     } finally { console.log = real; console.error = realErr; }
+    // on every path (passed, failed, capped, not linked, no build) the shell's config dir is put back
+    expect(process.env.CLAUDE_CONFIG_DIR).toBe(shellConfig);
     return { code, out: lines.join("\n"), err: err.join("\n") };
   };
   const logged = () => fs.readFileSync(process.env.FAKE_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
