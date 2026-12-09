@@ -14,7 +14,7 @@
 // the panel shows the URL without that parameter, and no log line carries either one.
 // ASCII only: a middle dot is written \u00b7.
 import { jsx, jsxs } from "../vendor/react/jsx-runtime.js";
-import { Box2 as Box, Ansi as Text } from "../vendor/ink/screen-renderer.js";
+import { Box, Text } from "../vendor/ink/renderer.js";
 import { useEffect, useRef, useState } from "../vendor/react/react.js";
 import { useKeybindings } from "../ui/hooks/keybindings/double-press-keybinding.js";
 import { openUrlAndCheck } from "../platform/desktop/open-url.js";

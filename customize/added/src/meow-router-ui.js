@@ -16,7 +16,7 @@
 // the patched modules need.
 import { jsx } from "./vendor/react/jsx-runtime.js";
 import { useSyncExternalStore } from "./vendor/react/react.js";
-import { Box2 as Box, Ansi as Text } from "./vendor/ink/screen-renderer.js";
+import { Box, Text } from "./vendor/ink/renderer.js";
 import { resolveEffortLevel, normalizeEffortLevel, supportsEffort } from "./agent/models/permission-effort-config.js";
 import { routerLevel, subscribeRouterLevel } from "./meow-router-session.js";
 

@@ -21,7 +21,7 @@
 // purple end of the gradient is a hue shift of that color.
 
 import { jsx, jsxs } from "./vendor/react/jsx-runtime.js";
-import { Box2 as Box, Ansi as Text, useIsScreenReaderEnabled as useIsHidden } from "./vendor/ink/screen-renderer.js";
+import { Box, Text, useIsScreenReaderEnabled as useIsHidden } from "./vendor/ink/renderer.js";
 import { useState, useEffect } from "./vendor/react/react.js";
 import { useResolvedTheme, useCurrentTheme as useThemeName } from "./ui/theme/theme-provider.js";
 import { chalkInstance as chalk } from "./vendor/chalk/chalk.js";
