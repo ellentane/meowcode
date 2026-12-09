@@ -11,6 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/77-provider-helpers.js";
 import { AnchorMissing, functionContaining, openTree } from "../tools/fork/lib/patch.js";
+import { configDir, seedGoogle } from "./support/gemini-env.js";
+import { cleanProviders } from "./support/openai-env.js";
 import { removeTrees, treeFrom, unpatch } from "./support/patch-tree.js";
 import { ENGINE, SRC, engineLink, freshCatalog, linked } from "./support/upstream.js";
 
@@ -21,6 +23,7 @@ const ROLE_FILE = "get-server-classifier-role.js";
 const CPC = "services/api/cloud/cloud-provider-cache.js";
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
 const acting = present ? await import(path.join(SRC, "meow-acting-model.js")) : {};
+const models = present ? await import(path.join(SRC, "meow-models.js")) : {};
 const insertedLine = (text, key) => text.split("\n").find((l) => l.endsWith(`// meowcode: provider-helpers ${key}`)).trim();
 
 const MAIN = "claude-opus-5-5";
@@ -159,6 +162,35 @@ suite("the acting model (meow-acting-model.js)", () => {
       expect(classifierDefault(FOREIGN)).toMatch(HAIKU);
     });
     await judgeInScope({ [ACTING_KEY]: MAIN }, async () => expect(classifierDefault(MAIN)).toBe(MAIN));
+  });
+});
+
+// Plan 2 Task 12 (m18): a gemini- id is a registry id too, so the generic paths take it as they take GPT
+suite("a Gemini call is a registry model's (meow-acting-model.js)", () => {
+  const GEMINI = "gemini-4-neon";
+  beforeAll(() => { if (present) { seedGoogle(configDir); models._resetRegistry(); } });
+  afterAll(() => { if (present) { cleanProviders(); models._resetRegistry(); } });
+
+  test("actsForeign: a gemini- id, as a main loop or a subagent, and not a Claude call", () => {
+    const { actsForeign, actingModelStrict } = acting;
+    expect(models.foreignProviderOf(GEMINI)).toBe("google");
+    expect(actsForeign(mainContext(GEMINI))).toBe(true);
+    expect(actingModelStrict(mainContext(GEMINI))).toBe(GEMINI);
+    expect(actsForeign(child(mainContext(MAIN), { modelFacts: { model: GEMINI }, agentId: "a1", agentContext: { agentType: "subagent" } }))).toBe(true);
+    expect(actsForeign(child(mainContext(GEMINI), { modelFacts: { model: MAIN }, agentId: "a2", agentContext: { agentType: "subagent" } }))).toBe(false);
+    expect(actsForeign(mainContext(MAIN))).toBe(false);
+    // what a child merely inherits names no model here
+    expect(actsForeign({ options: { mainLoopModel: GEMINI } })).toBe(false);
+  });
+  test("the classifier is judged on foreignClassifierModel, never on the Gemini model", async () => {
+    const { classifierDefault, swapsClassifierDefault, judgeInScope, judgesForeignCall, needsJudgingScope, ACTING_KEY } = acting;
+    expect(swapsClassifierDefault(GEMINI)).toBe(true);
+    expect(classifierDefault(GEMINI)).toMatch(HAIKU);
+    expect(needsJudgingScope({ [ACTING_KEY]: GEMINI })).toBe(true);
+    await judgeInScope({ [ACTING_KEY]: GEMINI }, async () => {
+      expect(judgesForeignCall()).toBe(true);
+      expect(classifierDefault(MAIN)).toBe(MAIN);
+    });
   });
 });
 

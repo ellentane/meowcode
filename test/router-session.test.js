@@ -4,6 +4,9 @@
 // Registry ids (GPT, the fake provider) are read through the registry, so the temp-config helper
 // comes first.
 import "./support/openai-env.js";
+import { cleanProviders } from "./support/openai-env.js";
+import { configDir, seedGoogle } from "./support/gemini-env.js";
+import { _resetRegistry } from "../customize/added/src/meow-models.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -1436,6 +1439,23 @@ describe("registry models", () => {
     endTurn({});
     expect(h.steps()).toHaveLength(2);
     for (const s of h.steps()) expect(s).toMatchObject({ model: GPT, provider: "openai", standDown: "no-per-message", why: "stood-down", line: false, switched: false });
+  });
+
+  test("a Gemini step stands down with no-per-message and records its provider", async () => {
+    seedGoogle(configDir); _resetRegistry();
+    try {
+      const GEMINI = "gemini-4-neon"; // effortPerRequest: false (the suffixed id carries the effort)
+      const h = harness();
+      userTurn(h, { model: GEMINI });
+      await answer(h.decisions()[0], reply("low"));
+      expect(send(h, { model: GEMINI, perMessage: false }).effort).toBeUndefined();
+      results(dispatch(h));
+      expect(stepLine()).toBeNull();
+      expect(send(h, { model: GEMINI, perMessage: false }).effort).toBeUndefined();
+      endTurn({});
+      expect(h.steps()).toHaveLength(2);
+      for (const s of h.steps()) expect(s).toMatchObject({ model: GEMINI, provider: "google", standDown: "no-per-message", why: "stood-down", line: false, switched: false });
+    } finally { cleanProviders(); _resetRegistry(); }
   });
 
   test("a registry id the router routes takes the level top-level, with no effort line", async () => {

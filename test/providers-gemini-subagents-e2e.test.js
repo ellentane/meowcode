@@ -1,0 +1,106 @@
+import "./support/gemini-env.js";
+// The Agent tool's `gemini`, end to end through the built binary (Plan 2 Task 12): a Claude parent
+// offers gemini in its Agent tool under spec section 12's conditions and runs a Gemini subagent on
+// the google face of the fake provider, and a forked skill that names a listed Gemini id with no
+// committed docs facts is refused before any Google request. Claude's calls go to the fake's
+// anthropic face; nothing reaches a real provider.
+// Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. Skipped where there is no binary.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { claudeReply, startFakeProvider } from "./support/fake-provider.js";
+import { GOOGLE_ROWS, geminiHome, geminiReply, isGenerate, seedGoogle } from "./support/gemini-env.js";
+import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
+
+const PARENT_PROMPT = "delegate this";
+const NO_FACTS = (name) => `${name} has no committed docs facts yet, so subagents can't use it.`;
+// A brief the prompt check (meow-subagent-lint.js) lets through: 200 characters or more, with a deliverable.
+const brief = (word) => `This checks which model a subagent runs on across providers, for an end-to-end test of the launch. ` +
+  `Nothing needs reading or changing here: answer with the word ${word} and nothing else, since the parent only reads that one word of your reply.`;
+
+const agentTool = (q) => q.body.tools.find((t) => t.name === "Agent");
+// The tool_result a Claude parent got for `id`, from the last request that carries it.
+function toolResultIn(requests, id) {
+  for (const q of [...requests].reverse()) {
+    for (const m of q.body.messages ?? []) {
+      for (const b of Array.isArray(m.content) ? m.content : []) {
+        if (b.type !== "tool_result" || b.tool_use_id !== id) continue;
+        const text = typeof b.content === "string" ? b.content : b.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+        return { text, isError: b.is_error === true };
+      }
+    }
+  }
+  return null;
+}
+const setGlobalConfig = (home, patch) => {
+  const file = path.join(home.configDir, ".claude.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...patch }));
+};
+
+describe.skipIf(!BIN)("gemini subagents through the binary", () => {
+  let fake, home, ENV;
+  beforeAll(async () => { fake = await startFakeProvider(); });
+  beforeEach(async () => {
+    fake.reset();
+    home = freshHome();
+    const { env } = await geminiHome(home, fake);
+    ENV = {
+      MEOWCODE_FAKE_PROVIDER: fake.fakeUrl,
+      ANTHROPIC_BASE_URL: fake.anthropicUrl,
+      ANTHROPIC_API_KEY: "sk-ant-SEAMKEY",
+      MEOWCODE_PROVIDER_TIME_SCALE: "0.01",
+      ...env,
+    };
+    setGlobalConfig(home, { subagentProviders: ["google"] });
+  });
+  afterEach(() => home.cleanup());
+  afterAll(async () => { await fake?.close(); });
+
+  const generates = () => fake.requests("google").filter(isGenerate);
+  const claudeParent = async (tool, { after = ["parent done"] } = {}) => {
+    fake.script("anthropic", claudeReply({ tool }), { model: "opus" });
+    for (const text of after) fake.script("anthropic", claudeReply({ text }), { model: "opus" });
+    return runMeowcode({ args: ["-p", PARENT_PROMPT, "--model", "claude-opus-5-5"], env: ENV, ...home, timeoutMs: 45000 });
+  };
+
+  test("a Claude parent runs a gemini subagent", async () => {                  // Review Focus 4
+    fake.script("google", geminiReply([{ text: "SUB_OK" }, { text: "", thoughtSignature: "SIG-S" }]));
+    const r = await claudeParent({ id: "toolu_01G", name: "Agent", input: { subagent_type: "general-purpose", model: "gemini", description: "ask", prompt: brief("SUB"), run_in_background: false } });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    const first = fake.requests("anthropic").find((q) => /opus/.test(q.body.model));
+    const schema = agentTool(first).input_schema.properties.model;
+    expect(schema.enum).toContain("gemini");
+    expect(schema.description).toMatch(/\bgemini: /);
+    expect(agentTool(first).description).toContain("**gemini:");
+    expect(agentTool(first).description).not.toMatch(/\bGPT\b/);                 // a Gemini-only offering states no GPT rule
+    expect(generates().map((q) => q.body.model)).toEqual([expect.stringMatching(/^gemini-4-neon-(low|medium|high|xhigh)$/)]);   // the gemini target, at whatever effort the launch resolved
+    expect(JSON.stringify(fake.requests("anthropic").at(-1).body.messages)).toContain("SUB_OK");
+  }, 60000);
+
+  test("gemini is not offered while subagentProviders is left at its default", async () => {
+    setGlobalConfig(home, { subagentProviders: undefined });
+    const r = await claudeParent({ id: "toolu_01D", name: "Agent", input: { subagent_type: "general-purpose", description: "ask", prompt: brief("SUB"), run_in_background: false } }, { after: ["SUB_OK", "parent done"] });
+    expect(r.result?.result, r.stderr).toBeString();
+    const first = fake.requests("anthropic").find((q) => /opus/.test(q.body.model));
+    expect(agentTool(first).input_schema.properties.model.enum).not.toContain("gemini");
+    expect(agentTool(first).description).not.toContain("**gemini:");
+    expect(generates()).toEqual([]);
+  }, 60000);
+
+  // Re-review m16 (rulings 111 and 112): a skill that names a listed Gemini id with no committed docs
+  // facts is an explicit choice, refused as the Agent launch refuses it, before any Google request.
+  test("a forked skill naming a fact-less listed Gemini id is refused with the no-facts text", async () => {
+    const NEW = { ...GOOGLE_ROWS[0], id: "gemini-9-new", displayName: "Gemini 9 New" };
+    seedGoogle(home.configDir, { rows: [...GOOGLE_ROWS, NEW] });
+    const dir = path.join(home.cwd, ".claude/skills/probe");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: probe\ndescription: answers one word for a model test\ncontext: fork\nmodel: ${NEW.id}\n---\nAnswer with the word SKILL_OK and nothing else.\n`);
+    fake.script("google", geminiReply([{ text: "SKILL_OK" }, { text: "", thoughtSignature: "SIG-K" }]));
+    const r = await claudeParent({ id: "toolu_01RF", name: "Skill", input: { skill: "probe" } });
+    expect(r.result?.result, r.stderr).toBe("parent done");
+    expect(fake.requests("google")).toEqual([]);                                // 0 Google requests, of any kind
+    const result = toolResultIn(fake.requests("anthropic"), "toolu_01RF");
+    expect(result.text).toContain(NO_FACTS(NEW.displayName));
+    expect(result.isError).toBe(true);
+  }, 60000);
+});

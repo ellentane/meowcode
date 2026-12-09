@@ -632,6 +632,22 @@ describe("stats by model (providers)", () => {
     expect(text).toContain("  1 plan-billed turns left out: plan-billed, no dollar comparison");
     expect(text).not.toMatch(/google|anthropic|openai/i);
   });
+  // Plan 2 Task 12: the same for a real Gemini id, in the Models row and beside a GPT turn
+  test("a Gemini row is plan-billed and never reads as GPT", () => {
+    const gem = (over = {}) => gstep({ provider: "google", model: "gemini-4-neon", ...over });
+    const turnOf = (session, minute) => ({ type: "turn", time: `2026-12-01T10:0${minute}:00.000Z`, session, turn: "t1", mode: "on" });
+    const recs = [gem({ usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 } }), gem({ step: 1, time: "2026-12-01T10:01:00.000Z", usage: { input: 30, output: 900, cacheRead: 970, cacheWrite: 0 }, costUsd: 0.5 }), turnOf("s1", 2)];
+    const s = summarizeRouter(recs, { now: NOW2 });
+    expect(s.models).toEqual([{ model: "gemini-4-neon", provider: "google", steps: 2, cacheHit: 970 / 1000, outputTokens: 455, costUsd: null }]);
+    const text = renderRouterStats(s);
+    expect(text).toMatch(/\nModels\n  model +steps +cache hit +out tok +\$\/step\n  gemini-4-neon +2 +97% +455 +plan\n/);
+    expect(text).toContain("  1 plan-billed turns left out: plan-billed, no dollar comparison");
+    expect(text).not.toMatch(/GPT|google|openai/i);
+    // one GPT and one Gemini plan-billed turn: both left out, as plan-billed
+    const both = renderRouterStats(summarizeRouter([gstep(), gem({ session: "s2" }), turnOf("s1", 2), turnOf("s2", 3)], { now: NOW2 }));
+    expect(both).toContain("  2 plan-billed turns left out: plan-billed, no dollar comparison");
+    expect(both).not.toContain("GPT turns");
+  });
   test("a session's first step is its earliest by time, whatever its step index", () => {
     const recs = [gstep({ time: "2026-12-01T10:05:00.000Z", step: 0, turn: "t2", usage: { input: 300, output: 1, cacheRead: 9700, cacheWrite: 0 } }),
       gstep({ time: "2026-12-01T10:00:00.000Z", step: 3, turn: "t1", usage: { input: 9000, output: 1, cacheRead: 0, cacheWrite: 0 } })];
