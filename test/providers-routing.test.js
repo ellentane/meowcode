@@ -53,7 +53,8 @@ Object.assign(process.env, {
 // every file holding getModelProvider(, and the engine
 const ROUTING_FILES = ["meowcode-engine.js", "services/api/cloud/cloud-provider-cache.js", "services/api/model-catalog/baked-model-catalog.js",
   "sessions/computer-use-session.js", "chunk-dds7xhsh.js", "app/meowcode.js", "agent/remote/turn-stream-transcript.js",
-  "agent/models/permission-effort-config.js", "sessions/identity.js", "agent/messaging/queued-prompt-host-hooks.js"];
+  "agent/models/permission-effort-config.js", "sessions/identity.js", "agent/messaging/queued-prompt-host-hooks.js",
+  "ui/components/mark-configured-models-text-trusted.js"];
 
 // A Response's SSE events as they arrive, pings left out: the SDK's stream iterator, standing in.
 async function* nonPingEvents(res) {
@@ -112,6 +113,16 @@ suite("patch 75: provider routing", () => {
     const t = treeFrom(SRC, ROUTING_FILES);
     await patch.assert(t);
     t.write("extra.js", "getModelProvider(x);\n");
+    await expect(patch.assert(t)).rejects.toThrow(/occurs 66 times, not 65/);
+  });
+
+  test("the assert counts a call through a parameter of the lookup's name apart", async () => {
+    const t = treeFrom(SRC, ROUTING_FILES);
+    t.write("extra.js", "function pick(id, getModelProvider) {\n  return getModelProvider(id);\n}\n");
+    await expect(patch.assert(t)).rejects.toThrow(/through a parameter of that name 2 times, not 1 \(.*extra\.js:pick/);
+    t.write("extra.js", "const pick = (id, getModelProvider = String) => {\n  if (id) getModelProvider(id);\n};\n");
+    await expect(patch.assert(t)).rejects.toThrow(/through a parameter of that name 2 times, not 1/);
+    t.write("extra.js", "function pick(id, provider) {\n  return getModelProvider(id);\n}\n");
     await expect(patch.assert(t)).rejects.toThrow(/occurs 66 times, not 65/);
   });
 

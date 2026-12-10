@@ -8,11 +8,15 @@
 //
 // The assert also pins three facts the rest of the seam relies on:
 //   - upstream's provider lookup stays untouched: its call sites are counted, so a release that
-//     adds one fails here until the new site is classified (spec Appendix C);
+//     adds one fails here until the new site is classified (spec Appendix C). A call inside a
+//     function that takes a parameter of that name calls the parameter, not upstream's lookup
+//     (2.1.337's naming pass gave that name to mergeModelRowSettings' callback, which its one
+//     caller fills with resolveModelIdentity); those are counted apart and pinned too, so a new
+//     one is looked at before the build passes;
 //   - every content block type upstream knows is in the seam's table (meow-provider-seam.js);
 //   - the dynamic model-config fetch stays off: it builds a factory client with no model and
 //     would send a registry id to Anthropic's models endpoint.
-import { AnchorMissing, count, ensureImport, fileWith, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
+import { AnchorMissing, ensureImport, fileWith, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
 import { BLOCK_TYPES } from "../added/src/meow-provider-seam.js";
 
 const ID = "provider-routing";
@@ -21,6 +25,11 @@ const NEEDLE = "[API:request] Creating client, ANTHROPIC_CUSTOM_HEADERS present:
 // Written in two parts so this file never holds the call text it counts.
 const PROVIDER_CALL = "getModelProvider" + "(";
 export const GET_MODEL_PROVIDER_CALLS = 65;
+export const SHADOWED_PROVIDER_CALLS = 1;
+const PROVIDER_NAME = PROVIDER_CALL.slice(0, -1);
+// a parameter list naming the lookup, ahead of a function body: only files that match are parsed
+const PARAM_RE = new RegExp(`\\(([^()]*[,\\s])?${PROVIDER_NAME}\\b[^()]*\\)\\s*(\\{|=>)`);
+const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
 const AUTH_STEPS = ["refreshOAuthTokensWithResult(", "applyAuthTokenHeader(", "createApiFetch("];
 const KNOWN_BLOCKS = "KNOWN_CONTENT_BLOCK_TYPES = [";
 const DYNAMIC_CONFIG = "function isDynamicModelConfigFetchEnabled()";
@@ -71,6 +80,40 @@ async function shapeOf(tree) {
   return { file, name, where, node, at: first.end, line, indent, imports: imports(file) };
 }
 
+// The occurrences of the call text, split into those that can reach upstream's lookup and those
+// inside a function whose own parameter has the lookup's name (the call reaches the parameter).
+export async function providerCalls(tree) {
+  let calls = 0;
+  const shadowed = [];
+  for (const file of tree.grepFiles(PROVIDER_CALL)) {
+    const text = tree.read(file);
+    const total = text.split(PROVIDER_CALL).length - 1;
+    calls += total;
+    if (!PARAM_RE.test(text)) continue;
+    const ast = await parseModule(tree, file);
+    const ranges = [];
+    const visit = (node) => {
+      if (!node || typeof node.type !== "string") return;
+      if (FUNCTIONS.has(node.type) && node.params.some((p) => (p.type === "AssignmentPattern" ? p.left : p).name === PROVIDER_NAME)) {
+        ranges.push({ start: node.body.start, end: node.body.end, name: node.id?.name ?? node.key?.name ?? "<anonymous>" });
+        return;
+      }
+      for (const k of Object.keys(node)) {
+        if (k === "loc") continue;
+        const v = node[k];
+        if (Array.isArray(v)) v.forEach(visit); else if (v && typeof v.type === "string") visit(v);
+      }
+    };
+    visit(ast.program);
+    for (let at = text.indexOf(PROVIDER_CALL); at >= 0; at = text.indexOf(PROVIDER_CALL, at + 1)) {
+      if (/[\w$.]/.test(text[at - 1] ?? "")) continue;
+      const range = ranges.find((r) => r.start <= at && at < r.end);
+      if (range) shadowed.push(`${file}:${range.name}`);
+    }
+  }
+  return { calls: calls - shadowed.length, shadowed };
+}
+
 const imports = (file) => [
   `import { foreignProviderOf } from "${specifier(file, "meow-models.js")}";`,
   `import { foreignClientOptions } from "${specifier(file, "meow-provider-client.js")}";`,
@@ -101,9 +144,11 @@ export default {
     }
     for (const statement of shape.imports) if (!text.includes(`\n${statement}\n`) && !text.startsWith(`${statement}\n`)) throw new AnchorMissing(`${shape.file}: missing ${statement}`);
 
-    const calls = count(tree, PROVIDER_CALL);
+    const { calls, shadowed } = await providerCalls(tree);
     if (calls !== GET_MODEL_PROVIDER_CALLS)
       throw new AnchorMissing(`${PROVIDER_CALL} occurs ${calls} times, not ${GET_MODEL_PROVIDER_CALLS}: classify the new call sites (spec Appendix C) and update GET_MODEL_PROVIDER_CALLS`);
+    if (shadowed.length !== SHADOWED_PROVIDER_CALLS)
+      throw new AnchorMissing(`${PROVIDER_CALL} is called through a parameter of that name ${shadowed.length} times, not ${SHADOWED_PROVIDER_CALLS} (${shadowed.join(", ")}): check what each caller passes; a caller passing upstream's lookup is a call site to classify (spec Appendix C)`);
 
     const blocksFile = fileWith(tree, KNOWN_BLOCKS, "meowcode-engine.js");
     const list = new RegExp(`KNOWN_CONTENT_BLOCK_TYPES = \\[([^\\]]*)\\]`).exec(tree.read(blocksFile))?.[1];
