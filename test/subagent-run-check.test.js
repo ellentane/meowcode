@@ -56,7 +56,8 @@ function startText() {
   const fnText = text.slice(at + 1, text.indexOf("\n}\n", at) + 2);
   const header = /^async function [\w$]+\(\{\n((?: {2}[^\n]*\n)*?)\}\) \{\n/.exec(fnText);
   expect(header).not.toBeNull();
-  const local = (key) => new RegExp(`^ {2}${key}: ([\\w$]+),?$`, "m").exec(header[1])?.[1];
+  // `key: local`, or the shorthand `key` once upstream's naming gives the local the key's name
+  const local = (key) => { const m = new RegExp(`^ {2}${key}(?:: ([\\w$]+))?,?$`, "m").exec(header[1]); return m ? (m[1] ?? key) : undefined; };
   const locals = Object.fromEntries(["agentDefinition", "model", "toolUseContext", "run", "onModelRestricted"].map((k) => [k, local(k)]));
   for (const [k, v] of Object.entries(locals)) expect(v, `the local ${k} binds`).toBeString();
   return { text, fnText, locals };
@@ -158,8 +159,10 @@ suite("every agent run is checked where it starts", () => {
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const resolution = new RegExp(`^ {2}let ${esc(gen)} = ([\\w$]+)\\(${esc(definition)}, [\\w$]+\\.model, ${esc(requested)}, (${esc(warn)}|${esc(warn)} && \\(\\(([\\w$]+), ([\\w$]+), ([\\w$]+)\\) => ${esc(warn)}\\(\\3, [\\w$]+\\(\\4\\), \\5\\)\\)), ${esc(run)} === "spawn" \\|\\| ${esc(run)} === "resume" \\? ${esc(run)} : undefined, \\{\\n(?: {4}[^\\n]*\\n)+ {2}\\}\\);\\n$`).exec(between);
     expect(resolution).not.toBeNull();
-    // the call is upstream's resolution of the run's model (the logged one, over resolveSubagentModelLogged)
-    expect(read("meowcode-engine.js")).toMatch(new RegExp(`^function ${esc(resolution[1])}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+)\\) \\{\\n  if \\(\\5 === undefined\\) \\{\\n    return resolveSubagentModelLogged\\(\\1, \\2, \\3, \\4, \\6\\);`, "m"));
+    // the call is upstream's resolution of the run's model (the logged one, over resolveSubagentModelLogged),
+    // under its own name or the alias the transcript imports it as
+    const resolver = new RegExp(`^import \\{[^\\n]*?\\b([\\w$]+) as ${esc(resolution[1])}\\b`, "m").exec(text)?.[1] ?? resolution[1];
+    expect(read("meowcode-engine.js")).toMatch(new RegExp(`^function ${esc(resolver)}\\(([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+), ([\\w$]+)\\) \\{\\n  if \\(\\5 === undefined\\) \\{\\n    return resolveSubagentModelLogged\\(\\1, \\2, \\3, \\4, \\6\\);`, "m"));
     // right after the check, the run's facts are fetched for the model as displayed
     expect(text.slice(text.indexOf(check) + check.length + 1).split("\n")[0]).toMatch(new RegExp(`^ {2}return [\\w$]+\\((?:[\\w$]+\\(${esc(gen)}\\)|${esc(gen)}), \\{$`));
     for (const name of ["runRefusal", "SubagentRefusal"]) expect(text).toMatch(new RegExp(`^import \\{ ${name} \\} from "[./]*meow-subagent-guide\\.js";$`, "m"));
