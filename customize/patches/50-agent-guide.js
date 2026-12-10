@@ -20,15 +20,24 @@ const COST_RE = /isSnappyPelicanEnabled\(\) \? ' Several at once is also where `
 const DELEGATE_RE = /\$\{isSnappyPelicanEnabled\(\) \? ' \(fan-out is where the tokens add up, so give each independent lookup[^\n]*?' : ""\}/;
 const OPENING_RE = /(  let agentToolDescription = [\s\S]*?\n\$\{subagentBudgetNote\}`\}`;\n)(  if \(isCoordinator\) \{)/;
 
-// [upstream's words, what they become]; each must occur exactly once
+// [upstream's words, what they become]; each must occur exactly once. TOOL stands for the local
+// that holds the Agent tool's name, read from the sentence that says an agent cannot be continued.
 const FRESH = [
   ['"Any agent other than a fork starts with zero context. "', '"Any agent other than a fork starts with zero context unless you set `inherit_context`. "'],
   ['"any other type \\u2014 or omitting it \\u2014 starts a fresh agent (general-purpose by default)."', '"any other type \\u2014 or omitting it \\u2014 starts a fresh agent (general-purpose by default) unless you set `inherit_context`."'],
   ["`any other type starts a fresh agent. ${agentTypeRequirement}`", "`any other type starts a fresh agent unless you set \\`inherit_context\\`. ${agentTypeRequirement}`"],
-  ["`A previously spawned agent cannot be continued from here; every ${AGENT_TOOL_NAME} call starts fresh`", "`A previously spawned agent cannot be continued from here; every ${AGENT_TOOL_NAME} call starts a new agent, without your conversation unless you set \\`inherit_context\\``"],
-  ["a new ${AGENT_TOOL_NAME} call starts fresh` : freshAgentOnlyNote}", "a new ${AGENT_TOOL_NAME} call starts a new agent, without your conversation unless you set \\`inherit_context\\`` : freshAgentOnlyNote}"],
+  ["`A previously spawned agent cannot be continued from here; every ${TOOL} call starts fresh`", "`A previously spawned agent cannot be continued from here; every ${TOOL} call starts a new agent, without your conversation unless you set \\`inherit_context\\``"],
+  ["a new ${TOOL} call starts fresh` : freshAgentOnlyNote}", "a new ${TOOL} call starts a new agent, without your conversation unless you set \\`inherit_context\\`` : freshAgentOnlyNote}"],
   [`' (except subagent_type: "fork")' : ""}, so the prompt must be self-contained.`, `' (except subagent_type: "fork")' : ""}, so unless you set \\\`inherit_context\\\` the prompt must be self-contained.`],
 ];
+// the local's name changes with upstream's naming (AGENT_TOOL_NAME, then AGENT_TOOL_NAME2 in 2.1.337)
+const TOOL_RE = /`A previously spawned agent cannot be continued from here; every \$\{([\w$]+)\} call starts (?:fresh|a new agent, without your conversation)/g;
+function freshPairs(file, text) {
+  const names = new Set([...text.matchAll(TOOL_RE)].map((m) => m[1]));
+  if (names.size !== 1) throw new AnchorMissing(`${file}: ${names.size} names for the Agent tool in the sentence saying an agent cannot be continued`);
+  const [name] = names;
+  return FRESH.map((pair) => pair.map((s) => s.replaceAll("${TOOL}", () => `\${${name}}`)));
+}
 const count = (text, s) => text.split(s).length - 1;
 
 const importOf = (file) => `import { agentGuideText } from "${specifier(file, "meow-subagent-guide.js")}";`;
@@ -45,9 +54,10 @@ export default {
       const m = OPENING_RE.exec(text);
       if (!m) throw new AnchorMissing(`${file}: the statement that builds the Agent tool description's opening`);
       if (!COST_RE.test(text)) throw new AnchorMissing(`${file}: the "lower" effort advice in the delegation guidance`);
-      for (const [from] of FRESH) if (count(text, from) !== 1) throw new AnchorMissing(`${file}: ${count(text, from)} times: ${from}`);
+      const fresh = freshPairs(file, text);
+      for (const [from] of fresh) if (count(text, from) !== 1) throw new AnchorMissing(`${file}: ${count(text, from)} times: ${from}`);
       text = text.replace(NOTE_RE, NOTE_TO).replace(COST_RE, `""`).replace(DELEGATE_RE, "");
-      for (const [from, to] of FRESH) text = text.replace(from, () => to);
+      for (const [from, to] of fresh) text = text.replace(from, () => to);
       const m2 = OPENING_RE.exec(text);
       const at = m2.index + m2[1].length;
       text = text.slice(0, at) + `  agentToolDescription += "\\n\\n" + agentGuideText(); ${MARK}\n` + text.slice(at);
@@ -63,6 +73,6 @@ export default {
     if (!/agentToolDescription \+= "\\n\\n" \+ agentGuideText\(\);/.test(text)) throw new AnchorMissing(`${file}: the guide is not added to the description`);
     if (/\bGUIDE_TEXT\b/.test(text)) throw new AnchorMissing(`${file}: GUIDE_TEXT is still used`);
     if (!text.includes(importOf(file))) throw new AnchorMissing(`${file}: guide import missing`);
-    for (const [from, to] of FRESH) if (count(text, from) !== 0 || count(text, to) !== 1) throw new AnchorMissing(`${file}: the description still says a non-fork agent has no context: ${from}`);
+    for (const [from, to] of freshPairs(file, text)) if (count(text, from) !== 0 || count(text, to) !== 1) throw new AnchorMissing(`${file}: the description still says a non-fork agent has no context: ${from}`);
   },
 };
