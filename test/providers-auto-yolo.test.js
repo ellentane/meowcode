@@ -388,11 +388,14 @@ suite("patch 83 (foreign-auto-yolo)", () => {
       .replace(word("getEffectiveToolPermissionContext"), "effR")
       .replace(/^(import \{[^\n]*?)\beffR\b/m, "$1getEffectiveToolPermissionContext as effR");
     tree.write(ENGINE, engine);
-    // the rewrite chain (2.1.337: applyAutoModePermissionRewrite(options, o)) and its context parameter
+    // the rewrite chain (2.1.337: applyAutoModePermissionRewrite(options, <context>)) and its context
+    // parameter, whose name upstream's naming pass sets
     const mode = tree.read(MODE_FILE);
-    const chain = mode.indexOf("function applyAutoModePermissionRewrite(options, o) {");
+    const head = /function applyAutoModePermissionRewrite\(options, ([\w$]+)\) \{/.exec(mode);
+    expect(head).not.toBeNull();
+    const chain = head.index;
     const chainEnd = mode.indexOf("\n}\n", chain);
-    tree.write(MODE_FILE, (mode.slice(0, chain) + mode.slice(chain, chainEnd).replace(/\bo\b/g, "tpcR") + mode.slice(chainEnd)).replace(word("applyAutoModePermissionRewrite"), "rewritesR"));
+    tree.write(MODE_FILE, (mode.slice(0, chain) + mode.slice(chain, chainEnd).replace(word(head[1]), "tpcR") + mode.slice(chainEnd)).replace(word("applyAutoModePermissionRewrite"), "rewritesR"));
     await patch.apply(tree);
     await patch.assert(tree);
     expect(tree.read(ENGINE)).toContain("\n  ctxR = autoAsYolo(ctxR, effR); // meowcode: foreign-auto-yolo mark\n");
@@ -431,9 +434,10 @@ suite("patch 83 (foreign-auto-yolo)", () => {
     await expect(patch.apply(noEnriched)).rejects.toBeInstanceOf(AnchorMissing);
     const noChain = treeFrom(SRC, FILES);
     unpatch(noChain, FILES, "foreign-auto-yolo");
-    const chainText = "return F(options, N(options, I(options, o === undefined ? o : qDt(o))));";
-    expect(noChain.read(MODE_FILE)).toContain(chainText);
-    noChain.write(MODE_FILE, noChain.read(MODE_FILE).replace(chainText, "return F(options, N(options, o));"));
+    // the three rewrites around the plan-entry step, by shape: upstream's naming pass sets the names
+    const chain = /return ([\w$]+)\(options, ([\w$]+)\(options, [\w$]+\(options, ([\w$]+) === undefined \? \3 : [\w$]+\(\3\)\)\)\);/.exec(noChain.read(MODE_FILE));
+    expect(chain).not.toBeNull();
+    noChain.write(MODE_FILE, noChain.read(MODE_FILE).replace(chain[0], () => `return ${chain[1]}(options, ${chain[2]}(options, ${chain[3]}));`));
     await expect(patch.apply(noChain)).rejects.toBeInstanceOf(AnchorMissing);
   }, 180000);
 });
