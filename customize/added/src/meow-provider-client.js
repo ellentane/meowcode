@@ -14,6 +14,9 @@
 // startUpDecided), lists the account's models when the cached list is stale and the stored
 // token is still good.
 //
+// Every OpenAI reply's headers go to recordOpenAIReply (meow-usage-providers.js), which keeps the
+// plan's rate-limit windows for /usage when OpenAI sends them; that costs no request.
+//
 // Google (Plan 2) is registered after it (registerGoogle) with the process's one Google auth
 // (meow-gemini-auth.js, agy's keyring login), behind a delegating auth that starts one background
 // refresh of the model list once the process's first Google request has its token. A process that
@@ -33,6 +36,7 @@ import { MODEL_LIST_MAX_AGE_S, fetchModelList, readModelCache, writeModelCache }
 import { openaiTranslator } from "./meow-openai-wire.js";
 import { providerCacheKey } from "./meow-provider-cache-key.js";
 import { createProviderFetch, registerProvider } from "./meow-provider-fetch.js";
+import { recordOpenAIReply } from "./meow-usage-providers.js";
 import { fakeAuth, fakeBaseUrl, fakeTranslator } from "./meow-fake-wire.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
 import { setSubagentSettingsReader } from "./meow-subagent-guide.js";
@@ -72,7 +76,7 @@ export const openaiAuth = createOpenAIAuth({
 });
 
 if (fakeBaseUrl()) registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth });
-registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth, monitor: cacheMonitor });
+registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth, monitor: cacheMonitor, observe: (reply) => recordOpenAIReply(reply, { log }) });
 setForeignSettingsReader(() => readSubagentSettings());
 setSubagentSettingsReader(() => readSubagentSettings());
 setForeignLog(log);
