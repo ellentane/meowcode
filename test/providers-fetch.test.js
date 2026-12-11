@@ -83,6 +83,27 @@ test("response headers are content-type and request-id only", async () => {
   expect(res.headers.get("request-id")).toMatch(/^req-fk-[0-9a-f]{32}$/);
   await res.text();
 });
+// patch 90: a registration's observe sees every reply's status and headers, a failed one too, and
+// a throw in it changes nothing about the request.
+test("observe sees each reply's status and headers, and its throw changes nothing", async () => {
+  const seen = [];
+  registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth, observe: ({ status, headers }) => seen.push([status, headers.get("x-codex-primary-used-percent")]) });
+  try {
+    expect(providerFor("fake").observe).toBeFunction();
+    fake.script("fake", { status: 503, json: { error: { kind: "retryable", message: "busy" } }, headers: { "x-codex-primary-used-percent": "40" } });
+    fake.script("fake", { events: [...text("hi"), finish({ kind: "end_turn" })], headers: { "x-codex-primary-used-percent": "41" } });
+    const events = (await sseEvents(await send({ stream: true }))).filter((e) => e.type !== "ping");
+    expect(events.at(-1).type).toBe("message_stop");
+    expect(seen).toEqual([[503, "40"], [200, "41"]]);
+    registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth, observe: () => { throw new Error("observer broke"); } });
+    fake.script("fake", { events: [...text("still"), finish({ kind: "end_turn" })] });
+    const again = (await sseEvents(await send({ stream: true }))).filter((e) => e.type !== "ping");
+    expect(again.map((e) => e.type)).toContain("message_stop");
+    expect(again.find((e) => e.type === "content_block_delta").delta.text).toBe("still");
+  } finally {
+    registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth });
+  }
+});
 test("outbound headers are the fake's list plus transport; no inbound header crosses", async () => {
   await (await send({ stream: true }, { "x-api-key": "sk-SEAM", authorization: "Bearer SEAM", "x-seam-custom": "SEAM", "anthropic-beta": "b" })).text();
   const got = fake.requests("fake").at(-1);

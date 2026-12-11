@@ -79,11 +79,23 @@ export function foldDeadlineMs(clientTimeoutMs) {
   return known.length ? Math.floor(Math.min(...known) * (1 - FOLD_MARGIN)) : null;
 }
 
-// provider -> { translator, auth, monitor? }
+// provider -> { translator, auth, monitor?, observe? }
 const registrations = new Map();
 
-export function registerProvider(provider, { translator, auth, monitor }) {
-  registrations.set(provider, monitor ? { translator, auth, monitor } : { translator, auth });
+// `observe`, when given, sees every provider reply as it arrives, 2xx or not: { status, headers }.
+// It is called before the body is read, and nothing it does (a throw included) changes the request
+// (patch 90 keeps OpenAI's rate-limit headers from it).
+export function registerProvider(provider, { translator, auth, monitor, observe }) {
+  const registration = monitor ? { translator, auth, monitor } : { translator, auth };
+  if (typeof observe === "function") registration.observe = observe;
+  registrations.set(provider, registration);
+}
+
+function observeReply(registration, response) {
+  if (!registration.observe) return;
+  try {
+    registration.observe({ status: response.status, headers: response.headers });
+  } catch {}
 }
 
 export function providerFor(provider) {
@@ -531,7 +543,8 @@ export function createProviderFetch(ctx, deps = {}) {
   // Send one provider request: a failure, or a 2xx response with its decoder. A translator
   // throw is a terminal failure, with the provider body cancelled if one is open. `estimate`
   // is the local token estimate of the translated body, for an overflow without counts.
-  async function open({ translator }, request, tctx, link) {
+  async function open(registration, request, tctx, link) {
+    const { translator } = registration;
     let estimate;
     try {
       const built = guard("translator_error", "translator failed to build the request", () => {
@@ -547,6 +560,7 @@ export function createProviderFetch(ctx, deps = {}) {
         if (link.aborted) throw abortError();
         return { failure: { kind: "retryable", message: textOf(err) }, estimate };
       }
+      observeReply(registration, response);
       if (!response.ok) {
         const text = await response.text().catch(() => "");
         if (link.aborted) throw abortError();
