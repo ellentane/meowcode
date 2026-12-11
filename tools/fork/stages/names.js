@@ -17,15 +17,15 @@ import { listModules } from "../lib/modules.js";
 
 const HERE = import.meta.dirname;
 const NAMES = path.join(HERE, "../names");
-const tree = (...p) => path.join(STORE, "trees", ...p);
+export const tree = (...p) => path.join(STORE, "trees", ...p);
 
-function copyTree(from, to) {
+export function copyTree(from, to) {
   fs.rmSync(to, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(to), { recursive: true });
   if (sh("cp", ["-a", "--reflink=auto", from, to], { allowFail: true }).status !== 0) fs.cpSync(from, to, { recursive: true });
 }
 // build into <dir>.tmp and rename: a cached tree is either complete or absent
-async function cached(dir, make) {
+export async function cached(dir, make) {
   if (fs.existsSync(path.join(dir, ".complete"))) return dir;
   const tmp = `${dir}.tmp`;
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -96,7 +96,7 @@ export async function indexOf(dir) {
 
 // tools/deminify/index.js (the cross-module index apply and exports read), its per-module part
 // on every core; the parts stay in <work>/index-parts for the index after renaming
-async function symbolIndex(dir, work, env) {
+export async function symbolIndex(dir, work, env) {
   const parts = path.join(work, "index-parts");
   fs.rmSync(parts, { recursive: true, force: true });
   fs.mkdirSync(parts, { recursive: true });
@@ -339,6 +339,40 @@ export function placement(matches, sourceTrees, newRels, newTree, idxN) {
   return { loc, fresh, renamed };
 }
 
+// Write the names decided in <work>/names into the modules `mods` (apply.js), then rename each
+// export after its local binding (exports.js). `parts` is the symbol index of the tree before
+// renaming (symbolIndex); it is used up.
+export async function applyNames(dir, work, env, parts, mods) {
+  log("apply names");
+  const failures = [];
+  const applied = path.join(work, "index-parts-applied");
+  fs.mkdirSync(applied, { recursive: true });
+  await overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env: { ...env, INDEX_PARTS: applied }, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
+  if (failures.length) throw new Error(`apply failed for ${failures.length} module(s):\n${failures.slice(0, 5).join("\n")}`);
+  log("rename exports");
+  // the index after renaming: apply wrote the entries of the modules it rewrote, and every other
+  // module is as the first index saw it
+  sh("bun", [path.join(DEMINIFY, "index.js"), "--merge", parts, applied], { env });
+  fs.rmSync(parts, { recursive: true, force: true });
+  fs.rmSync(applied, { recursive: true, force: true });
+  sh("bun", [path.join(DEMINIFY, "exports.js"), "--plan"], { env, inherit: true });
+  await overFiles(path.join(DEMINIFY, "exports.js"), ["--files"], dir, listModules(dir), { env });
+}
+
+// Move every file to its location in `loc` ({file: location}; move.js rewrites the references)
+// and record where each upstream chunk went in .chunks.json: the next release's matcher uses it
+// to pair files whose chunk name (a content hash) did not change. Returns how many files moved.
+export async function layout(dir, work, env, loc) {
+  const moves = Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b));
+  const movesFile = path.join(work, "moves.json");
+  writeJSON(movesFile, moves);
+  sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--check"], { env });
+  await overFiles(path.join(DEMINIFY, "move.js"), [movesFile, "--refs"], dir, listModules(dir), { env });
+  sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--rename"], { env, inherit: true });
+  writeJSON(path.join(dir, ".chunks.json"), Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b && /^chunk-/.test(path.posix.basename(a))).map(([a, b]) => [b, path.posix.basename(a)]).sort()));
+  return Object.keys(moves).length;
+}
+
 // llm: {model} also names, with name.js, the bindings carry-over leaves unnamed (only those: a
 // rerun of the same carry reproduces exactly that set). Answers are cached in the store.
 export async function carry(version, sources, { out = tree(version, "named"), llm = null } = {}) {
@@ -374,37 +408,16 @@ export async function carry(version, sources, { out = tree(version, "named"), ll
     const mods = listModules(dir).filter((m) => fs.existsSync(path.join(work, "names", m.replaceAll("/", "__") + ".json")));
     log("publish module-level names");
     await overFiles(path.join(NAMES, "publish.js"), [], dir, mods, { env });
-    log("apply names");
-    const failures = [];
-    const applied = path.join(work, "index-parts-applied");
-    fs.mkdirSync(applied, { recursive: true });
-    await overFiles(path.join(DEMINIFY, "apply.js"), [], dir, mods, { env: { ...env, INDEX_PARTS: applied }, allowFail: true, onError: (r) => failures.push(...(r.stderr + r.stdout).split("\n").filter((l) => l.startsWith("FAIL"))) });
-    if (failures.length) throw new Error(`apply failed for ${failures.length} module(s):\n${failures.slice(0, 5).join("\n")}`);
-    log("rename exports");
-    // the index after renaming: apply wrote the entries of the modules it rewrote, and every other
-    // module is as the first index saw it
-    sh("bun", [path.join(DEMINIFY, "index.js"), "--merge", parts, applied], { env });
-    fs.rmSync(parts, { recursive: true, force: true });
-    fs.rmSync(applied, { recursive: true, force: true });
-    sh("bun", [path.join(DEMINIFY, "exports.js"), "--plan"], { env, inherit: true });
-    await overFiles(path.join(DEMINIFY, "exports.js"), ["--files"], dir, listModules(dir), { env });
+    await applyNames(dir, work, env, parts, mods);
     log("layout");
     const all = [];
     const walk = (d, rel = "") => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(d, e.name), r); else if (e.name !== ".complete") all.push(r); } };
     walk(dir);
     const { loc, fresh, renamed } = placement(matches, srcTrees, all, dir, idxN);
-    const moves = Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b));
-    writeJSON(path.join(work, "moves.json"), moves);
     writeJSON(path.join(work, "new-files.json"), fresh);
     writeJSON(path.join(work, "renamed-chunks.json"), renamed);
-    const movesFile = path.join(work, "moves.json");
-    sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--check"], { env });
-    await overFiles(path.join(DEMINIFY, "move.js"), [movesFile, "--refs"], dir, listModules(dir), { env });
-    sh("bun", [path.join(DEMINIFY, "move.js"), movesFile, "--rename"], { env, inherit: true });
-    // where each upstream chunk went: the next release's matcher uses it to pair files whose
-    // chunk name (a content hash) did not change
-    writeJSON(path.join(dir, ".chunks.json"), Object.fromEntries(Object.entries(loc).filter(([a, b]) => a !== b && /^chunk-/.test(path.posix.basename(a))).map(([a, b]) => [b, path.posix.basename(a)]).sort()));
-    log(`${version}: ${Object.keys(moves).length} files placed, ${fresh.length} new, ${renamed.length} chunk-named locations named after their exports`);
+    const moved = await layout(dir, work, env, loc);
+    log(`${version}: ${moved} files placed, ${fresh.length} new, ${renamed.length} chunk-named locations named after their exports`);
   });
 }
 
