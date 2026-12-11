@@ -13,12 +13,11 @@ import "./support/openai-env.js";
 // runs per agent (I12), plus once over the parent's request and the fork's first.
 // /fork, /subtask, /branch and the router run only in an interactive session (-p runs none of
 // them; the router stands down for a headless run), so those cases drive the binary under a pty
-// (scripts/pty-harness.py's terminal). They need python with pyte: MEOWCODE_PTY_PYTHON, else the
+// (test/support/pty-tui.js). They need python with pyte: MEOWCODE_PTY_PYTHON, else the
 // fork tooling's venv, else python3.
 // Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { MISS_WARNING } from "../customize/added/src/meow-cache-monitor.js";
 import { SALT_FILE, deriveCacheKey } from "../customize/added/src/meow-provider-cache-key.js";
@@ -27,6 +26,7 @@ import { startFakeOpenAI } from "./support/fake-openai.js";
 import { claudeReply, finish, startFakeProvider, text as fkText, tool as fkTool } from "./support/fake-provider.js";
 import { seedOpenAI } from "./support/openai-env.js";
 import { loadFixture, oaCall, oaCompleted, oaStream, oaText } from "./support/openai-stream.js";
+import { PYTE, sleep, startTui } from "./support/pty-tui.js";
 import { BIN, baseEnv, freshHome, runMeowcode } from "./support/run-meowcode.js";
 
 // Ruling 26: the key a provider sees for an upstream session or agent id, under this home's salt.
@@ -109,131 +109,7 @@ function whyBreak(a, b) {
 // No request may reach anything but the two fakes: every other host goes to a closed port.
 const NET_OFF = { HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost" };
 
-// ---- an interactive session under a pty -------------------------------------------------------
-// The driver below runs scripts/pty-harness.py's terminal (it answers the start-up capability
-// queries and keeps the screen with pyte), steered over stdin from here, so a case waits on the
-// fakes' requests and on the screen, never on a fixed delay. The fakes answer from this
-// process's event loop, so the driver runs async (Bun.spawn).
-const HARNESS = new URL("../scripts/pty-harness.py", import.meta.url).pathname;
-const PTY_PYTHON = [process.env.MEOWCODE_PTY_PYTHON, path.join(os.homedir(), ".local/share/meowcode/fork/venv/bin/python"), "python3"]
-  .filter(Boolean).find((py) => py === "python3" || fs.existsSync(py));
-const PYTE = Boolean(BIN) && Bun.spawnSync([PTY_PYTHON, "-c", "import pyte"]).exitCode === 0;
-const DRIVER = String.raw`
-import importlib.util, json, os, pty, select, signal, struct, sys, fcntl, termios
-harness_path, cols, rows = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-cmd = sys.argv[4:]
-spec = importlib.util.spec_from_file_location("pty_harness", harness_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-class Size: pass
-size = Size(); size.cols = cols; size.rows = rows
-h = mod.Harness(size)
-pid, fd = pty.fork()
-if pid == 0:
-    os.environ.update({"TERM": "xterm-256color", "COLORTERM": "truecolor", "LINES": str(rows), "COLUMNS": str(cols)})
-    os.execvp(cmd[0], cmd)
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 8, rows * 16))
-def emit(o):
-    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
-buf, alive, stdin = b"", True, sys.stdin.fileno()
-try:
-    while True:
-        r, _, _ = select.select([fd, stdin] if alive else [stdin], [], [], 0.5)
-        if fd in r:
-            try:
-                data = os.read(fd, 65536)
-            except OSError:
-                data = b""
-            if not data:
-                alive = False
-                emit({"exited": True})
-            else:
-                h.raw.extend(data); h.respond(fd, data); h.feed()
-        if stdin in r:
-            chunk = os.read(stdin, 65536)
-            if not chunk:
-                break
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                c = json.loads(line)
-                if "send" in c and alive:
-                    os.write(fd, c["send"].encode())
-                if "screen" in c:
-                    emit({"screen": c["screen"], "text": "\n".join(h.screen.display)})
-finally:
-    if alive:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-`;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function startTui({ args, env = {}, cwd, configDir }) {
-  const proc = Bun.spawn([PTY_PYTHON, "-c", DRIVER, HARNESS, "140", "45", BIN, ...args], {
-    cwd, env: { ...baseEnv(configDir), ...env }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
-  });
-  const waiting = new Map();
-  let serial = 0, exited = false, last = "";
-  (async () => {
-    const decoder = new TextDecoder();
-    let pending = "";
-    for await (const chunk of proc.stdout) {
-      pending += decoder.decode(chunk, { stream: true });
-      let at;
-      while ((at = pending.indexOf("\n")) >= 0) {
-        const line = pending.slice(0, at);
-        pending = pending.slice(at + 1);
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.exited) exited = true;
-        if (msg.screen !== undefined) waiting.get(msg.screen)?.(msg.text);
-      }
-    }
-    exited = true;
-    for (const resolve of waiting.values()) resolve(last);
-  })();
-  const command = (o) => { proc.stdin.write(JSON.stringify(o) + "\n"); proc.stdin.flush(); };
-  const tui = {
-    send: (keys) => command({ send: keys }),
-    screen: () => exited ? Promise.resolve(last) : new Promise((resolve) => {
-      const id = ++serial;
-      waiting.set(id, (screen) => { waiting.delete(id); last = screen; resolve(screen); });
-      command({ screen: id });
-    }),
-    // Waits until `ready(screen)` holds, checking every 150 ms.
-    async waitFor(ready, what, ms = 20000) {
-      const until = Date.now() + ms;
-      for (;;) {
-        const screen = await tui.screen();
-        if (await ready(screen)) return screen;
-        if (exited || Date.now() > until) throw new Error(`tui: no ${what} after ${ms} ms${exited ? " (the session exited)" : ""}\n${screen}`);
-        await sleep(150);
-      }
-    },
-    // Types a line and submits it once the prompt shows it, so it is never taken for a paste.
-    async type(line) {
-      tui.send(line);
-      await tui.waitFor((s) => s.includes(line.slice(0, 40)), `typed "${line}"`, 5000);
-      await sleep(150);
-      tui.send("\r");
-    },
-    async close() {
-      if (!exited) {
-        tui.send("\x03");
-        await sleep(200);
-        tui.send("\x03");
-        const until = Date.now() + 5000;
-        while (!exited && Date.now() < until) await sleep(100);
-      }
-      try { proc.stdin.end(); } catch {}
-      if (!exited) proc.kill("SIGKILL");
-      await proc.exited;
-    },
-  };
-  return tui;
-}
+// ---- an interactive session under a pty (test/support/pty-tui.js) ---------------------------
 
 // Starts an interactive session on `home`, waits for its prompt, runs `drive(tui)` and quits.
 // HOME is the temp root: nothing reads the owner's home, and the build a background session
