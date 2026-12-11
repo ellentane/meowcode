@@ -438,6 +438,16 @@ one by the names imported from it. `apply` must be idempotent and `assert` must 
 A release that moves an anchor fails that one patch with a precise message; the others still
 run.
 
+Private changes that should not live in this repo go in an overlay: a directory laid out like
+`customize/` (`patches/NN-*.js`, `added/src/`, optionally `test/`). Customize applies it as if it
+were part of `customize/`: its added files are copied with ours (replacing one is an error) and
+its patches run in number order with ours, written the same way (they import the helpers as
+`../../tools/fork/lib/patch.js`). It is `MEOWCODE_OVERLAY` if set (`off` or empty for none),
+else `~/.local/share/meowcode/overlay` if it exists. The build id covers its files, the brand gate
+covers what it adds, and `bun fork status` and `doctor` say which overlay is in use. A failing
+overlay patch stops customize with the overlay named; repair never runs for it, since repair only
+edits `customize/`. Verify runs this repo's tests only.
+
 `bun fork drill` (part of `bun fork build`) proves it: on a copy of the current tree it moves
 every file a patch edits or an added file imports to another directory, rewriting every
 reference, and the copy must still customize, compile and start. The patches before this rule

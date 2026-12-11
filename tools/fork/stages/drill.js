@@ -8,7 +8,8 @@
 //
 // After a build, the drill takes the build's own list of touched files (the same customize of the
 // same named tree would give it again) and is recorded as passed for that build id, which covers
-// everything it depends on: the upstream commit, customize/, tools/fork, tools/deminify and Bun.
+// everything it depends on: the upstream commit, customize/, the overlay, tools/fork, tools/deminify
+// and Bun.
 // A build whose id already passed skips it; any change gives a new id and the full drill. Its
 // binary is compiled without bytecode (3.6 s instead of 55 s): it proves the moved tree compiles
 // and starts, and the build itself proves the bytecode compile of the same code.

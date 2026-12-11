@@ -3,6 +3,9 @@
 //   rebrand (code: exact -> header -> phrases -> renames -> words) -> rebrand assets
 //   -> add customize/added -> patches (each applied, then asserted)
 //
+// An overlay (lib/overlay.js), when there is one, adds its added files and patches as if they
+// were in customize/; its patches run in number order with ours.
+//
 // Every patch runs even when one fails, so a release that moved one anchor reports exactly
 // that patch. The result is checked: no brand terms in code or assets, every patch asserted.
 // All steps share one tree (lib/patch.js openTree): the code is read once and held in memory.
@@ -17,34 +20,61 @@ import { applyRebrand } from "../lib/rebrand.js";
 import { rebrandAssets } from "../lib/assets.js";
 import { openTree, parseModule, AnchorMissing } from "../lib/patch.js";
 import { REPO, LOG_T0, sh, log, readJSON, writeJSON } from "../lib/run.js";
+import { findOverlay, withStagedPatches, overlayError } from "../lib/overlay.js";
 
 
 const CUSTOMIZE = path.join(REPO, "customize");
 const ADDED = path.join(CUSTOMIZE, "added/src");
 const require = createRequire(import.meta.url);
 
-export async function loadPatches(dir = path.join(CUSTOMIZE, "patches")) {
+const PATCHES = path.join(CUSTOMIZE, "patches");
+
+async function importPatches(dir, extra = {}) {
   const out = [];
   // read afresh each time: repair's gate customizes again in this process after the fix edits
   // the patches, and Bun would hand back the modules as first imported (a query string doesn't help)
   for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".js")).sort()) {
     delete require.cache[path.join(dir, f)];
-    out.push({ file: f, ...(await import(pathToFileURL(path.join(dir, f)).href)).default });
+    out.push({ file: f, ...(await import(pathToFileURL(path.join(dir, f)).href)).default, ...extra });
   }
   return out;
 }
 
-function copyAdded(tree) {
+// customize/patches and the overlay's (lib/overlay.js), in one number order; `use` gets the list
+// while the overlay's patches are importable (they are copied under the repo for that). An overlay
+// patch carries `overlay` (its directory). The same file name or id in both is an error.
+export async function withPatches(use, { dir = PATCHES, overlay = dir === PATCHES ? findOverlay() : null } = {}) {
+  const own = await importPatches(dir);
+  if (!overlay?.patches.length) return await use(own);
+  return await withStagedPatches(overlay, REPO, async (staged) => {
+    let theirs;
+    try { theirs = await importPatches(staged, { overlay: overlay.dir }); }
+    catch (e) { throw overlayError(`overlay ${overlay.dir}: a patch does not load: ${e.message}`); }
+    const clash = theirs.filter((p) => own.some((o) => o.file === p.file || o.id === p.id)).map((p) => `${p.file} (${p.id})`);
+    if (clash.length) throw overlayError(`overlay ${overlay.dir}: patch(es) clash with customize/patches by file name or id: ${clash.join(", ")}`);
+    return await use([...own, ...theirs].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)));
+  });
+}
+
+export const loadPatches = (dir = PATCHES, opts = {}) => withPatches((list) => list, { dir, ...opts });
+
+// customize/added/src, then the overlay's added/src; an overlay file may not replace one of ours
+export function copyAdded(tree, { overlay = null, added = ADDED } = {}) {
   const copied = [];
-  const rec = (rel) => {
-    for (const e of fs.readdirSync(path.join(ADDED, rel), { withFileTypes: true })) {
+  const rec = (base, rel) => {
+    for (const e of fs.readdirSync(path.join(base, rel), { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) { rec(r); continue; }
-      tree.write(r, fs.readFileSync(path.join(ADDED, r), "utf8"));
+      if (e.isDirectory()) { rec(base, r); continue; }
+      tree.write(r, fs.readFileSync(path.join(base, r), "utf8"));
       copied.push(r);
     }
   };
-  rec("");
+  rec(added, "");
+  if (overlay?.added.length) {
+    const clash = overlay.added.filter((r) => copied.includes(r));
+    if (clash.length) throw overlayError(`overlay ${overlay.dir}: added file(s) clash with customize/added/src: ${clash.join(", ")}`);
+    rec(path.join(overlay.dir, "added/src"), "");
+  }
   return copied;
 }
 
@@ -128,34 +158,43 @@ export function resolveAddedImports(tree, files) {
   return fixed;
 }
 
-export async function runPatches(target, { check = false, written } = {}) {
+// `overlay`: lib/overlay.js's findOverlay() result, null for none, found afresh when left out;
+// `dir`: the patches (tests pass their own)
+export async function runPatches(target, { check = false, written, overlay, dir = PATCHES } = {}) {
   const tree = asTree(target);
   const results = [];
-  for (const p of await loadPatches()) {
-    try {
-      if (!check) await p.apply(tree);
-      await p.assert?.(tree);
-      results.push({ id: p.id, ok: true, description: p.description });
-    } catch (e) {
-      results.push({ id: p.id, ok: false, why: e instanceof AnchorMissing ? `anchor missing: ${e.message}` : e.message });
+  await withPatches(async (patches) => {
+    for (const p of patches) {
+      const from = p.overlay ? { overlay: p.overlay } : {};
+      try {
+        if (!check) await p.apply(tree);
+        await p.assert?.(tree);
+        results.push({ id: p.id, ok: true, description: p.description, ...from });
+      } catch (e) {
+        results.push({ id: p.id, ok: false, why: e instanceof AnchorMissing ? `anchor missing: ${e.message}` : e.message, ...from });
+      }
     }
-  }
+  }, overlay === undefined ? { dir } : { dir, overlay });
   for (const f of tree.written) written?.add(f);
   return results;
 }
 
+// a failed patch as the gate reports it; an overlay patch is named with its overlay, and not as
+// `patch <id>:`, the form repair reads the ids it may fix from
+const problemOf = (p) => (p.overlay ? `overlay patch ${p.id} (${p.overlay}): ${p.why}` : `patch ${p.id}: ${p.why}`);
+
 // the gate: what verify and `fork diff` rely on (`settled`: see applyRebrand)
-export async function checkTree(target, { settled = null } = {}) {
+export async function checkTree(target, { settled = null, overlay, dir = PATCHES } = {}) {
   const tree = asTree(target);
   const brand = await applyRebrand(tree, { check: true, quiet: true, settled });
   const assets = rebrandAssets(tree.root, { check: true });
-  const patches = await runPatches(tree, { check: true });
+  const patches = await runPatches(tree, { check: true, overlay, dir });
   const problems = [
     ...brand.remaining.map(([f, n]) => `brand: ${n}x ${f}`),
     ...assets.left.map((a) => `asset brand: ${a}`),
-    ...patches.filter((p) => !p.ok).map((p) => `patch ${p.id}: ${p.why}`),
+    ...patches.filter((p) => !p.ok).map(problemOf),
   ];
-  return { ok: problems.length === 0, problems, patches };
+  return { ok: problems.length === 0, problems, patches, overlayFailed: patches.some((p) => !p.ok && p.overlay) };
 }
 
 // The newest model of each family the release's code names ("claude-opus-5-5"), as
@@ -191,17 +230,26 @@ export async function customize(named, out) {
   fs.mkdirSync(path.dirname(out), { recursive: true });
   if (sh("cp", ["-a", "--reflink=auto", named, out], { allowFail: true }).status !== 0) fs.cpSync(named, out, { recursive: true });
   fs.rmSync(path.join(out, ".complete"), { force: true });
+  const overlay = findOverlay();
+  if (overlay) log(`overlay: ${overlay.dir} (${overlay.patches.length} patch(es), ${overlay.added.length} added file(s))`);
   const tree = openTree(out);
   const { settled } = await applyRebrand(tree, { quiet: false });
   const a = rebrandAssets(out, { tree });
   log(`assets: ${a.edits} edits in ${a.files} files`);
-  const added = copyAdded(tree);
+  const added = copyAdded(tree, { overlay });
   log(`added ${added.length} file(s): ${added.join(", ")}`);
-  for (const f of resolveAddedImports(tree, added)) log(`  import moved upstream: ${f}`);
+  let moved;
+  try { moved = resolveAddedImports(tree, added); }
+  catch (e) {
+    // an overlay file's import is the overlay's to fix
+    if (overlay?.added.some((r) => e.message.includes(`\n  ${r}: `))) throw overlayError(`${e.message}\ncustomize: an added file of the overlay at ${overlay.dir} is among them`);
+    throw e;
+  }
+  for (const f of moved) log(`  import moved upstream: ${f}`);
   tree.written.clear();
   const written = new Set();
-  const results = await runPatches(tree, { written });
-  for (const r of results) log(`  ${r.ok ? "✓" : "✗"} ${r.id}${r.ok ? "" : ` — ${r.why}`}`);
+  const results = await runPatches(tree, { written, overlay });
+  for (const r of results) log(`  ${r.ok ? "✓" : "✗"} ${r.id}${r.overlay ? " (overlay)" : ""}${r.ok ? "" : ` — ${r.why}`}`);
   // a patch that leaves a module unparseable must fail here, not in the bundler or at runtime
   const broken = [];
   // largest last: those parses stay cached for the gate's patch asserts below
@@ -210,9 +258,13 @@ export async function customize(named, out) {
     catch (e) { broken.push(`${f}: ${e.message}`); }
   }
   if (broken.length) throw new Error(`customize: patches left ${broken.length} module(s) unparseable:\n  ${broken.join("\n  ")}`);
-  const gate = await checkTree(tree, { settled });
-  if (!gate.ok) throw Object.assign(new Error(`customize: ${gate.problems.length} problem(s):\n  ${gate.problems.slice(0, 12).join("\n  ")}`), { gate });
-  log(`customize: ${results.length} patches applied, brand clean (code + assets)`);
+  const gate = await checkTree(tree, { settled, overlay });
+  if (!gate.ok) {
+    const failure = Object.assign(new Error(`customize: ${gate.problems.length} problem(s):\n  ${gate.problems.slice(0, 12).join("\n  ")}`), { gate });
+    if (gate.overlayFailed) Object.assign(failure, { overlay: true, message: `${failure.message}\ncustomize: a patch of the overlay at ${overlay.dir} failed; fix it there (repair does not touch the overlay)` });
+    throw failure;
+  }
+  log(`customize: ${results.length} patches applied${overlay ? ` (${results.filter((r) => r.overlay).length} from the overlay)` : ""}, brand clean (code + assets)`);
   const stale = staleGuideModels(tree, fs.readFileSync(path.join(ADDED, "meow-subagent-models.js"), "utf8"));
   if (stale.length) log(`subagent guide: this release knows ${stale.join(", ")}, which the guide doesn't describe yet: run \`bun fork guide\` (customize/added/src/meow-subagent-models.js)`);
   // what the fork depends on finding: the upstream files patches edited, and the ones the added
@@ -266,7 +318,7 @@ export async function customizeApart(named, out) {
   const r = readJSON(result);
   fs.rmSync(result, { force: true });
   if (r?.ok) return { results: r.results, touched: r.touched };
-  throw new Error(r?.error ?? `customize: the child process ended (${child.signalCode ?? `exit ${code}`}) without a result`);
+  throw Object.assign(new Error(r?.error ?? `customize: the child process ended (${child.signalCode ?? `exit ${code}`}) without a result`), r?.overlay ? { overlay: true } : {});
 }
 
 if (import.meta.main) {
@@ -286,7 +338,7 @@ if (import.meta.main) {
     const r = await customize(path.resolve(named), path.resolve(out));
     if (result) writeJSON(result, { ok: true, ...r });
   } catch (e) {
-    if (result) writeJSON(result, { ok: false, error: e.message });
+    if (result) writeJSON(result, { ok: false, error: e.message, overlay: e.overlay === true });
     else console.error(e.message);
     process.exit(1);
   }

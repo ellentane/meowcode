@@ -5,6 +5,9 @@
 /src.next/
 /src.old/
 
+# Overlay patches, copied under the repo while customize imports them (tools/fork/lib/overlay.js)
+/.overlay-*/
+
 # Old build output
 /build/
 

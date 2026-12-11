@@ -50,6 +50,10 @@ const gitIn = (repo, args, opts = {}) => {
   return r.stdout.toString();
 };
 
+// whether a failed build is one repair may take on: a customize failure, not one in the overlay
+// (lib/overlay.js), which repair never edits
+export const repairable = (e) => e?.stage === "customize" && e.overlay !== true;
+
 // why a repair can't run here, or null
 export function cannotRepair(repo = REPO) {
   if (process.env.MEOWCODE_REPAIR === "off") return "MEOWCODE_REPAIR=off";

@@ -20,10 +20,11 @@
 // One update runs at a time (a lock); progress goes to state.json for /update and the statusline.
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { REPO, DEMINIFY, sh, git, log, readJSON, writeJSON } from "./lib/run.js";
 import { STORE, HOME, CURRENT, at } from "./lib/store.js";
 import { suiteHash, reuseDecision } from "./lib/suite.js";
+import { describeOverlay } from "./lib/overlay.js";
+import { forkHash } from "./lib/build-id.js";
 import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
 import { latest, fetchRelease } from "./stages/fetch.js";
@@ -31,7 +32,7 @@ import { carry, commitTree, adopt } from "./stages/names.js";
 import { customizeApart, checkTree } from "./stages/customize.js";
 import { build } from "./stages/build.js";
 import { verify } from "./stages/verify.js";
-import { repair } from "./stages/repair.js";
+import { repair, repairable } from "./stages/repair.js";
 import { install, rollback, buildBin, prune } from "./stages/install.js";
 import { normalize, BUNFS } from "./stages/normalize.js";
 import { releaseNotes, formatNotes } from "./stages/notes.js";
@@ -44,27 +45,7 @@ const STAGES = ["fetch", "names", "customize", "build", "verify", "install"];
 const cmp = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 
 // ---- identity -------------------------------------------------------------------
-// A build is a function of the upstream tree, the fork's own sources and the Bun that compiles
-// it; its id hashes all three, so an unchanged fork never rebuilds and any edit (committed or
-// not) or Bun upgrade gets a new id.
-function forkHash(upstreamCommit) {
-  const h = crypto.createHash("sha256").update(upstreamCommit).update(Bun.version);
-  const add = (dir, filter = () => true) => {
-    const rec = (rel) => {
-      for (const e of fs.readdirSync(path.join(REPO, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        const r = `${rel}/${e.name}`;
-        if (e.isDirectory()) { if (!["node_modules", "work", "baseline", "snap"].includes(e.name)) rec(r); }
-        else if (filter(r)) h.update(r).update(fs.readFileSync(path.join(REPO, r)));
-      }
-    };
-    rec(dir);
-  };
-  add("customize");
-  add("tools/fork");
-  add("tools/deminify", (r) => r.endsWith(".js"));
-  return h.digest("hex").slice(0, 8);
-}
-
+// (the build id's hash: lib/build-id.js)
 // the release a named tree holds
 function treeVersion(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, ".release.json"), "utf8")).version; } catch {}
@@ -158,7 +139,10 @@ async function produce(version, { label, repair: mayRepair = false, guide = fals
     return r;
   } catch (e) {
     settleGuides(regenerated, { ok: false, version });
-    if (!mayRepair || e.stage !== "customize") throw e;
+    if (!mayRepair || !repairable(e)) {
+      if (mayRepair && e.overlay) log("repair: not run, the failure is in the overlay");
+      throw e;
+    }
     const { drill } = await import("./stages/drill.js");
     const gate = async () => {
       const r = await make(version, named, label);
@@ -309,6 +293,7 @@ function cmdStatus() {
   if (cur && st.installed && cur !== buildBin(st.installed.id)) lines.push(`  warning: ${CURRENT} points at ${cur}`);
   lines.push(`latest     ${st.latest ? `${st.latest.version} (checked ${st.latest.at})` : "unknown (bun fork latest)"}`);
   if (st.run?.pid) lines.push(`running    ${st.run.label ?? "update"}: ${st.run.step ?? "?"}/${st.run.of ?? STAGES.length} ${st.run.stage ?? ""} (pid ${st.run.pid})`);
+  lines.push(`overlay    ${describeOverlay()}`);
   if (st.last) lines.push(`last       ${st.last.ok ? `ok ${st.last.id ?? ""} ${st.last.note ?? ""}` : `FAILED at ${st.last.stage}: ${st.last.error}`}`);
   const older = (st.history ?? []).slice(0, -1).reverse();
   if (older.length) lines.push(`rollback   ${older[0]}${older.length > 1 ? ` (+${older.length - 1} older)` : ""}`);
@@ -352,6 +337,8 @@ function cmdDoctor() {
   // the build runs ripgrep from PATH (stock Bun can't be it): Grep, Glob and file search need it
   const rg = sh("sh", ["-c", "command -v rg"], { allowFail: true }).stdout.trim();
   (rg ? ok : issues).push(rg ? `ripgrep ${rg}` : "ripgrep (rg) is not on PATH: Grep, Glob and @-file search won't work; install ripgrep");
+  const overlay = describeOverlay();
+  (overlay.startsWith("error:") ? issues : ok).push(`overlay ${overlay}`);
   const du = sh("du", ["-sh", STORE], { allowFail: true }).stdout.split("\t")[0];
   ok.push(`store ${STORE}: ${du}`);
   for (const l of ok) console.log(`  ✓ ${l}`);
