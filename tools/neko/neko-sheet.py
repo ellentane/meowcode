@@ -1,4 +1,5 @@
-# Builds our neko: the 1990 oneko frames with our edits, as role grids in
+# Builds our neko: the 1990 oneko frames (xneko by Masayuki Koba, oneko by Tatsuya Kato; public
+# domain per oneko's README and Debian's copyright file) with our edits, as role grids in
 # customize/added/src/meow-pet/neko-sheet.json. With --preview it also writes neko-sheet.png here.
 #
 #   python3 -I tools/neko/neko-sheet.py [--preview]
