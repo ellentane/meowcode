@@ -5,10 +5,10 @@
     "": {
       "name": "deminify",
       "dependencies": {
-        "@babel/generator": "^8.0.6",
-        "@babel/parser": "^8.0.7",
-        "@babel/traverse": "^8.0.7",
-        "@babel/types": "^8.0.6",
+        "@babel/generator": "8.0.6",
+        "@babel/parser": "8.0.7",
+        "@babel/traverse": "8.0.7",
+        "@babel/types": "8.0.6",
       },
       "devDependencies": {
         "@biomejs/biome": "^2.5.15",
