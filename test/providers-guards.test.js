@@ -6,15 +6,14 @@
 // Run against a built tree: MEOWCODE_SRC=<tree> MEOWCODE_BIN=<binary>. Skipped only where there
 // is no tree at all.
 import "./support/provider-env.js";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/79-provider-guards.js";
 import { foreignProviderOf } from "../customize/added/src/meow-models.js";
 import { syntheticIds } from "../customize/added/src/meow-provider-seam.js";
-import { finish, startFakeProvider, text, tool } from "./support/fake-provider.js";
+import { startFakeProvider } from "./support/fake-provider.js";
 import { removeTrees, roundTrip } from "./support/patch-tree.js";
-import { BIN, freshHome, runMeowcode } from "./support/run-meowcode.js";
 import { ENGINE, SRC, cpcLink, freshCatalog, linked } from "./support/upstream.js";
 import { link } from "./upstream-link.js";
 
@@ -32,7 +31,6 @@ function insertedLine(text, key) {
   if (lines.length !== 1) throw new Error(`${lines.length} lines end with the provider-guards ${key} mark`);
   return lines[0];
 }
-
 
 let fake, models;
 beforeAll(async () => {
