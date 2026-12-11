@@ -6,6 +6,6 @@
   "scripts": {
     "fork": "bun tools/fork/cli.js",
     "dev": "bun tools/fork/cli.js dev",
-    "test": "bun test test/"
+    "test": "bun test --parallel=3 test/"
   }
 }
