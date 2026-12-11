@@ -9,7 +9,6 @@ import { encode } from "../tools/fork/names/map-names.js";
 import { ModuleModel } from "../tools/deminify/model.js";
 import { applyExact } from "../tools/deminify/plan.js";
 import { emit } from "../tools/deminify/lib.js";
-import * as M from "../tools/release/manifest.js";
 
 const maps = fs.existsSync(MAPS) ? fs.readdirSync(MAPS).filter((f) => f.endsWith(".json")).sort() : [];
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -18,7 +17,7 @@ const PATH = /^(?:[A-Za-z0-9_@+.,-]+\/)*[A-Za-z0-9_@+.,-]+$/;
 
 describe("committed names maps", () => {
   test("there is a map for the pinned release", () => {
-    expect(maps).toContain(`${M.PINNED_UPSTREAM}.json`);
+    expect(maps).toContain("2.1.337.json");
   });
 
   for (const f of maps) {
@@ -93,11 +92,15 @@ export { addPair as k, h };
   });
 });
 
-describe("release export", () => {
-  test("the manifest requires the pinned release's map, and no rule drops it", () => {
+// the release tooling is not in the public tree it exports: this part runs where it is
+const MANIFEST = path.join(import.meta.dirname, "..", "tools", "release", "manifest.js");
+describe.skipIf(!fs.existsSync(MANIFEST))("release export", () => {
+  test("the manifest requires the pinned release's map, and no rule drops it", async () => {
+    const M = await import(MANIFEST);
     const file = `tools/fork/names-maps/${M.PINNED_UPSTREAM}.json`;
     expect(M.REQUIRED.map((r) => r.file)).toContain(file);
     const rules = [...M.ALWAYS_EXCLUDE, M.PROVIDER_EXCLUDE].flatMap((r) => r.globs);
     expect(rules.filter((g) => new Bun.Glob(g).match(file))).toEqual([]);
+    expect(M.DECLINE_REF_SKIP.some((re) => re.test(file))).toBe(true);
   });
 });
