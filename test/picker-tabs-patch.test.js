@@ -55,9 +55,12 @@ suite("patch 89 in the built picker", () => {
       "hook doubled": text.replace(`${hookLine}\n`, `${hookLine}\n${hookLine}\n`),
       "no import": text.replace(IMPORT, ""),
     };
+    // one tree at a time: each holds a parse of the multi-MB session module
     for (const [what, changed] of Object.entries(variants)) {
       expect(changed, what).not.toBe(text);
-      const err = await patch.assert(treeFrom(SRC, { [SESSION]: changed })).then(() => null, (e) => e);
+      const tree = treeFrom(SRC, { [SESSION]: changed });
+      const err = await patch.assert(tree).then(() => null, (e) => e);
+      removeTrees([tree]);
       expect(err, what).toBeInstanceOf(AnchorMissing);
     }
   }, 120000);
