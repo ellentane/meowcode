@@ -12,8 +12,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import patch from "../customize/patches/89-picker-tabs.js";
-import { AnchorMissing } from "../tools/fork/lib/patch.js";
-import { removeTrees, roundTrip, treeFrom } from "./support/patch-tree.js";
+import { AnchorMissing, dropParses } from "../tools/fork/lib/patch.js";
+import { removeTrees, sameCode, treeFrom } from "./support/patch-tree.js";
 import { SRC } from "./support/upstream.js";
 
 const SESSION = "ui/screens/main-session.js";
@@ -44,7 +44,27 @@ suite("patch 89 in the built picker", () => {
     expect(text.indexOf("// meowcode: picker-tabs hook")).toBeLessThan(text.indexOf("let enrichedOptions = "));
   });
 
-  test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: [SESSION], patchId: "picker-tabs", unpatch: unpatchSession }), 120000);
+  // roundTrip's steps (support/patch-tree.js) on one tree, its parse dropped after each step: the
+  // session module's parse is several hundred MB, and the suite runs under a memory cap
+  test("round trip on the built tree", async () => {
+    const text = built();
+    const tree = treeFrom(SRC, { [SESSION]: unpatchSession(text) });
+    try {
+      expect(tree.read(SESSION)).not.toBe(text);
+      const err = await patch.assert(tree).then(() => null, (e) => e);
+      dropParses();
+      expect(err).toBeInstanceOf(AnchorMissing);
+      await patch.apply(tree);
+      dropParses();
+      expect(sameCode(tree.read(SESSION), text), "apply rebuilds the session module").toBe(true);
+      await patch.assert(tree);
+      const once = tree.read(SESSION);
+      await patch.apply(tree);
+      expect(tree.read(SESSION) === once, "a second apply changes nothing").toBe(true);
+    } finally {
+      removeTrees([tree]);
+    }
+  }, 120000);
 
   test("the assert refuses a line gone, changed or doubled", async () => {
     const text = built();
