@@ -141,6 +141,13 @@ async function namedTree(version) {
   return { dir: adopt(dir, commit), commit, carried: true };
 }
 
+// The steps that change the repo on their own, by asking a model or the vendors' docs: regenerating
+// the subagent guide and repairing a failing patch. They are for whoever maintains the fork, so a
+// clone runs neither unless its git config says `meowcode.maintainer = true`.
+function maintainer(repo = REPO) {
+  return sh("git", ["-C", repo, "config", "--bool", "meowcode.maintainer"], { allowFail: true }).stdout.trim() === "true";
+}
+
 // `repair`: a customize that fails is handed to stages/repair.js, which fixes customize/, has
 // this build, verify and drill the fix, and commits it (update only: `build` is for your edits)
 // `guide`: regenerate the subagent guide's model entries and the GPT and Gemini docs facts for the release
@@ -228,7 +235,9 @@ async function cmdUpdate(args) {
     else { version = await latest(); updateState({ latest: { version, at: new Date().toISOString() } }); }
     await fetchRelease(version);
     const label = `update ${version}`;
-    const { id, tree, carried, repaired } = await produce(version, { label, repair: true, guide: true });
+    const upkeep = maintainer();
+    if (!upkeep) log("maintainer steps off: the committed subagent guide is used and a failing patch is not repaired (git config meowcode.maintainer true turns them on)");
+    const { id, tree, carried, repaired } = await produce(version, { label, repair: upkeep, guide: upkeep });
     const st = readState();
     // a repair made a new build, so it never ends here
     if (st.installed?.id === id && fs.realpathSync(CURRENT) === buildBin(id) && !args.includes("--force")) {
