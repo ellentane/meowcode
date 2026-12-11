@@ -59,6 +59,15 @@ describe("added-file imports", () => {
     expect(resolveAddedImports(t, ["meow.js"])).toEqual(["meow.js: ./lodash/is-equal.js -> ./lodash/moved.js"]);
   });
 
+  test("of several modules defining the names, the one still carrying the file name wins", () => {
+    const t = tree({
+      "drill/moved/ui--hooks--app-state-context.js": "function useOptionalAppState(s) {}\nexport { useOptionalAppState };\n",
+      "services/bridge.js": "function useOptionalAppState(s) {}\nexport { readConsent, useOptionalAppState };\n",
+      "meow.js": 'import { useOptionalAppState } from "./ui/hooks/app-state-context.js";\n',
+    });
+    expect(resolveAddedImports(t, ["meow.js"])).toEqual(["meow.js: ./ui/hooks/app-state-context.js -> ./drill/moved/ui--hooks--app-state-context.js"]);
+  });
+
   test("no module, or more than one, is an error", () => {
     expect(() => resolveAddedImports(tree({ "meow.js": MASCOT }), ["meow.js"])).toThrow(/0 modules export useState, useEffect/);
     const two = tree({ "a.js": "export { useState, useEffect };\n", "b.js": "export { useEffect, useState };\n", "meow.js": MASCOT });

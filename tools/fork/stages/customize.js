@@ -146,6 +146,13 @@ export function resolveAddedImports(tree, files) {
           if (named.length === 1) hits = named;
         }
       }
+      // still several: the one whose file name still ends in the name the import asks for (a move
+      // changes the directory, the naming pass can give an unrelated function the same name)
+      if (hits.length > 1) {
+        const base = path.posix.basename(spec);
+        const sameName = hits.filter((f) => path.posix.basename(f).endsWith(base));
+        if (sameName.length === 1) hits = sameName;
+      }
       if (hits.length !== 1) { problems.push(`${rel}: ${hits.length} modules export ${want.join(", ")} (${spec} doesn't)${hits.length ? `: ${hits.join(", ")}` : ""}`); return line; }
       let to = path.posix.relative(path.posix.dirname(rel), hits[0]);
       if (!to.startsWith(".")) to = `./${to}`;
