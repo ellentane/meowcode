@@ -379,6 +379,10 @@ function cmdDoctor() {
   // the build runs ripgrep from PATH (stock Bun can't be it): Grep, Glob and file search need it
   const rg = sh("sh", ["-c", "command -v rg"], { allowFail: true }).stdout.trim();
   (rg ? ok : issues).push(rg ? `ripgrep ${rg}` : "ripgrep (rg) is not on PATH: Grep, Glob and @-file search won't work; install ripgrep");
+  for (const [tool, why] of [["curl", "downloads releases"], ["objcopy", "reads the code out of a release (binutils)"]]) {
+    const where = sh("sh", ["-c", `command -v ${tool}`], { allowFail: true }).stdout.trim();
+    (where ? ok : issues).push(where ? `${tool} ${where}` : `${tool} is not on PATH: it ${why}; install it`);
+  }
   const overlay = describeOverlay();
   (overlay.startsWith("error:") ? issues : ok).push(`overlay ${overlay}`);
   const du = sh("du", ["-sh", STORE], { allowFail: true }).stdout.split("\t")[0];
