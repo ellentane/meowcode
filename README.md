@@ -386,6 +386,14 @@ included, they run only if it holds `google`.
    any model.
    Every babel pass runs on all cores, largest modules first; a release carries in about a
    minute and a half.
+   A release with a names map (`tools/fork/names-maps/<v>.json`) and no commit on `upstream`
+   is named from the map instead: per file of the pristine release, where it goes and what each
+   of its bindings is called (by its place in a fixed walk of the module), and nothing of the
+   code. Replaying it runs the same apply, export and move steps as a carry and gives the tree
+   it was exported from, byte for byte, with no earlier tree and no model: that is how a clone
+   without the `upstream` branch gets 2.1.337. The branch wins when it holds the release (the
+   map is made from it: `bun fork names --export-map <v>`); the map wins over a carry.
+   `bun fork names <v>` runs this stage alone.
    An update then regenerates the subagent guide's model entries for the release (see
    [Subagent control](#subagent-control)). A changed file is committed once its build is
    verified, and only on `main`; a build that fails puts the committed file back. Fetching the

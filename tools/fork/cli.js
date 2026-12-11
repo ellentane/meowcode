@@ -11,6 +11,8 @@
 //   dev [args...]          generate src/ and run it from source
 //   diff                   edits in src/ that the pipeline would not reproduce
 //   names                  name what carry-over left unnamed (LLM, background; slow)
+//   names <version>        only the names stage of an update: the named tree, on the upstream branch
+//   names --export-map <v> [--from <ref>]  write tools/fork/names-maps/<v>.json from the named tree
 //   guide                  regenerate the subagent guide's model entries and the gpt and gemini docs facts from the docs
 //   gc [--apply]           list (or delete) store data nothing needs anymore
 //   doctor                 launcher, updater, store health
@@ -29,6 +31,7 @@ import { readState, updateState, claimRun, releaseRun } from "./lib/state.js";
 import { commitDir, show } from "./lib/git.js";
 import { latest, fetchRelease } from "./stages/fetch.js";
 import { carry, commitTree, adopt } from "./stages/names.js";
+import { hasMap, mapFile, fromMap, exportMap } from "./stages/names-map.js";
 import { customizeApart, checkTree } from "./stages/customize.js";
 import { build } from "./stages/build.js";
 import { verify } from "./stages/verify.js";
@@ -108,14 +111,28 @@ function syncSrc(tree) {
 }
 
 // ---- pipeline -------------------------------------------------------------------------
-// The named tree for `version`: the upstream branch head if it already holds that release,
-// else carried from it and committed as the branch's next commit.
+// The named tree for `version`, committed on the local upstream branch:
+//   1. the branch head, if it already holds that release;
+//   2. else the committed names map's replay (tools/fork/names-maps/<v>.json), as the branch's
+//      next commit, or its first one in a clone that has no branch (the branch is never
+//      published, the map is);
+//   3. else carried from the branch head (names from the previous release, no model).
+// The branch wins over the map: the map is exported from it (`bun fork names --export-map`),
+// and a naming pass commits to the branch first, so the branch is never older than its map.
+// The map wins over a carry, which would name less (a carry leaves what is new unnamed).
 async function namedTree(version) {
-  const head = await commitTree(BRANCH);
-  const have = treeVersion(head);
-  if (have === version) return { dir: head, commit: git(["rev-parse", BRANCH]), carried: false };
+  const source = git(["rev-parse", "-q", "--verify", `refs/heads/${BRANCH}`], { allowFail: true }) || null;
+  const head = source && await commitTree(source);
+  const have = head && treeVersion(head);
+  if (have === version) return { dir: head, commit: source, carried: false };
   if (have && cmp(version, have) < 0) throw new Error(`${BRANCH} is at ${have}, newer than ${version}`);
-  const source = git(["rev-parse", BRANCH]);
+  if (hasMap(version)) {
+    const dir = await fromMap(version);
+    const commit = commitDir(dir, { branch: BRANCH, parent: source ?? "", message: `upstream ${version}: named from the names map` });
+    log(`${BRANCH} ${version} committed: ${commit.slice(0, 10)}`);
+    return { dir: adopt(dir, commit), commit, carried: false };
+  }
+  if (!source) throw new Error(`no names for ${version}: there is no ${BRANCH} branch to carry them from, and no map at ${path.relative(REPO, mapFile(version))}`);
   const dir = await carry(version, [head]);
   // the sources make the carry reproducible: `bun fork names` reruns it with naming added
   fs.writeFileSync(path.join(dir, ".release.json"), JSON.stringify({ version, from: have, sources: [source] }) + "\n");
@@ -233,6 +250,31 @@ async function cmdUpdate(args) {
     if (quiet) notify(`Meowcode update${version ? ` to ${version}` : ""} failed`, e.message.slice(0, 240), true);
     throw e;
   }
+}
+
+// `names <version>`: the update's names stage alone (lock, no build). `names --export-map <v>`:
+// the map of the named tree of <v>, from the upstream branch head or --from <ref>. Without a
+// version: the naming pass (LLM).
+async function cmdNames(args) {
+  const opt = (k) => { const i = args.indexOf(`--${k}`); return i < 0 ? null : args[i + 1]; };
+  const exp = opt("export-map");
+  if (exp) {
+    const ref = opt("from") ?? BRANCH;
+    const named = await commitTree(ref);
+    if (treeVersion(named) !== exp) throw new Error(`${ref} holds ${treeVersion(named)}, not ${exp}; pass --from <commit>`);
+    console.log(await exportMap(exp, named));
+    return;
+  }
+  const version = args.find((a) => /^\d+\.\d+\.\d+$/.test(a));
+  if (version) {
+    lockRun(`names ${version}`);
+    await fetchRelease(version);
+    const r = await namedTree(version);
+    console.log(`${version}: ${r.dir} (${BRANCH} ${r.commit.slice(0, 10)})`);
+    return;
+  }
+  const { nameRest } = await import("./stages/llm-names.js");
+  await nameRest(args);
 }
 
 // `build` is what you run after changing customize/: it also drills, so a patch that only works
@@ -403,7 +445,7 @@ try {
   else if (cmd === "dev") cmdDev(args);
   else if (cmd === "diff") cmdDiff();
   else if (cmd === "guide") await cmdGuide();
-  else if (cmd === "names") { const { nameRest } = await import("./stages/llm-names.js"); await nameRest(args); }
+  else if (cmd === "names") await cmdNames(args);
   else if (cmd === "gc") cmdGc(args);
   else if (cmd === "doctor") cmdDoctor();
   else if (cmd === "smoke") {
@@ -412,7 +454,7 @@ try {
     process.exitCode = await smokeProviders(args);
   }
   else if (cmd === "check") { const g = await checkTree(SRC); console.log(g.ok ? "src/ is clean" : g.problems.join("\n")); process.exitCode = g.ok ? 0 : 1; }
-  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names|guide|gc [--apply]|doctor|smoke providers|check"); process.exit(2); }
+  else { console.error("usage: bun fork status|latest [--notes]|notes [<from> <to>] [--json]|skip <v>|update [<v>]|build|drill|rollback|dev|diff|names [<v> | --export-map <v>]|guide|gc [--apply]|doctor|smoke providers|check"); process.exit(2); }
 } catch (e) {
   console.error(`fork: ${e.message}`);
   process.exit(1);
