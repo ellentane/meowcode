@@ -52,3 +52,19 @@ export function applyLocals(model, locals, carried = null) {
   const ls = model.binds.filter((b) => !b.top && b.scope !== null && locals[b.key]).sort(carriedFirst(carried));
   for (const b of ls) model.rename(b, locals[b.key]);
 }
+
+// A names map's list for one module (tools/fork/names/map-names.js): bindings in ModuleModel
+// order, a number skips that many, a string is the next one's name. The names come from a tree
+// that was valid as a whole, so each is set as is, with no collision suffix and in any order.
+export function applyExact(model, list) {
+  const binds = model.binds.filter((b) => b.scope !== null);
+  let i = 0;
+  for (const x of list) {
+    if (typeof x === "number") { i += x; continue; }
+    const b = binds[i++];
+    if (!b) throw new Error(`names map: binding #${i - 1} is past the module's ${binds.length}`);
+    if (b.frozen) throw new Error(`names map: binding #${i - 1} (${b.name}) can't be renamed`);
+    model.setName(b, x);
+  }
+  if (i > binds.length) throw new Error(`names map: skips past the module's ${binds.length} bindings`);
+}

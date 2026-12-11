@@ -8,6 +8,9 @@
 // With INDEX_PARTS=<dir>, it also writes each rewritten module's symbol-index entry there (as
 // index.js --part would), from the AST it has just verified.
 //
+// A names file with `exact` (a names map's list, plan.js applyExact) sets those names as they
+// are instead.
+//
 // Per file: string and property fingerprints must be unchanged, output must
 // reparse and be pure ASCII, and the module-level names must match what
 // name.js published to importers.
@@ -18,7 +21,7 @@ import { ModuleModel } from "./model.js";
 import { SRC, WORK, readJSON, writeJSON, emit, parseFile, eachNode, assertIndexFresh } from "./lib.js";
 import { fingerprints } from "./fingerprint.js";
 import { analyzeModule } from "./symbols.js";
-import { finalTopNames, importDesired, applyLocals } from "./plan.js";
+import { finalTopNames, importDesired, applyLocals, applyExact } from "./plan.js";
 
 const index = readJSON(path.join(WORK, "index.json"));
 if (!process.env.INDEX_CHECKED) assertIndexFresh(index); // drivers check once, then run batches
@@ -45,14 +48,18 @@ for (const mod of process.argv.slice(2)) {
     const model = new ModuleModel(code, mod);
     const f0 = fingerprints(model.ast), s0 = f0.strings.join("\0"), p0 = f0.props.join("\0");
     const before = new Map(model.binds.map((b) => [b, b.name]));
-    const carried = n.carried ? new Set(n.carried) : null;
-    const fin = finalTopNames(model, n.top ?? {}, carried);
-    for (const [orig, name] of Object.entries(n.final ?? {})) {
-      if (fin[orig] !== name) throw new Error(`module-level name drift: ${orig} -> ${fin[orig]} (published ${name})`);
+    let imports = [];
+    if (n.exact) applyExact(model, n.exact); // a names map's final names (tools/fork/stages/names-map.js)
+    else {
+      const carried = n.carried ? new Set(n.carried) : null;
+      const fin = finalTopNames(model, n.top ?? {}, carried);
+      for (const [orig, name] of Object.entries(n.final ?? {})) {
+        if (fin[orig] !== name) throw new Error(`module-level name drift: ${orig} -> ${fin[orig]} (published ${name})`);
+      }
+      imports = importDesired(model, mod, names, index, carried);
+      for (const [b, desired] of imports) model.rename(b, desired);
+      applyLocals(model, n.locals ?? {}, carried);
     }
-    const imports = importDesired(model, mod, names, index, carried);
-    for (const [b, desired] of imports) model.rename(b, desired);
-    applyLocals(model, n.locals ?? {}, carried);
     for (const b of model.binds) if (before.get(b) !== b.name) renamed++;
     if (process.env.APPLIED_DIR) { // final names, keyed like work/names, for the next release's transfer
       const named = new Set(imports.map(([b]) => b));
