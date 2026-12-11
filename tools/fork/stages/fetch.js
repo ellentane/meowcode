@@ -100,6 +100,7 @@ export async function fetchRelease(version) {
       const had = fs.existsSync(part) ? fs.statSync(part).size : 0;
       if (had === size) break; // complete, but not yet checked
       const r = spawnSync("curl", ["-fsS", "-C", "-", "--connect-timeout", "20", "--speed-limit", "20000", "--speed-time", "30", "-o", part, `${BASE}/${version}/${PLATFORM}/claude`], { stdio: "inherit" });
+      if (r.error?.code === "ENOENT") throw new Error("curl is not installed; the release download needs it");
       if (r.status === 0) break;
       const grew = (fs.existsSync(part) ? fs.statSync(part).size : 0) > had;
       stuck = grew ? 0 : stuck + 1;
