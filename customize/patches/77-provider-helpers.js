@@ -1,6 +1,11 @@
 // Provider helpers (spec section 3, "Calls outside the main loop"): upstream's helper calls that
 // use the main model stay on the first-party models when the main model is a registry id.
-//   web-search          WebSearch's model choice takes Haiku, as its feature flag would
+//   web-search          WebSearch's model choice takes the acting model (meow-acting-model.js) when
+//                       a registry model made the call, never Haiku: its inner request goes to that
+//                       model's provider, whose translator runs the provider's own search
+//                       (meow-provider-search.js); a first-party call keeps upstream's choice
+//   web-search-error    and when that search fails, its error names the provider and the model
+//                       before the provider's reason (searchFailure); it never falls back
 //   advisor             the advisor is off when the main model or the advisor model is a registry id
 //   classifier          the auto-mode classifier runs on the foreignClassifierModel setting,
 //                       resolved to a full id (classifierModelId in meow-subagent-settings.js)
@@ -68,7 +73,8 @@ const ACTING_KEY = "meowActingModel"; // ACTING_KEY in meow-acting-model.js
 
 const importOf = (file, name, module) => `import { ${name} } from "${specifier(file, module)}";`;
 const IMPORTS = {
-  "web-search": [["foreignProviderOf", "meow-models.js"]],
+  "web-search": [["foreignProviderOf", "meow-models.js"], ["actingModelOf", ACTING]],
+  "web-search-error": [["searchFailure", "meow-provider-search.js"], ["actingModelOf", ACTING]],
   advisor: [["foreignProviderOf", "meow-models.js"]],
   classifier: [["foreignProviderOf", "meow-models.js"], ["readSubagentSettings", "meow-subagent-settings.js"], ["classifierModelId", "meow-subagent-settings.js"], ["judgesForeignCall", ACTING]],
   "server-role": [["foreignProviderOf", "meow-models.js"]],
@@ -106,15 +112,43 @@ export function webSearchChoice(text) {
   return webSearchMatch(text, "WebSearch")[0];
 }
 
-function webSearchShape(tree) {
+// The throw that ends WebSearch's inner request when it gave an API error and no result:
+// `throw new <E>(<apiError>, "web-search-side-query-api-error");`, on a line of its own.
+const SEARCH_ERROR_SHAPE = /^([ \t]*)throw new [\w$]+\(([\w$]+), "web-search-side-query-api-error"\);$/gm;
+
+// The web-search line goes right after the arrow's `let <z> = ...;` line, and names the tool's
+// context from the arrow's `<context>.loopModel()`. The web-search-error line goes right before
+// the throw, which must come later in the same call: after the arrow, with `let <apiError> = null;`
+// and the context's use between the two.
+function webSearchShapes(tree) {
   const file = fileWith(tree, WEB_SEARCH_NEEDLE, "agent/tasks/task-registry.js");
   const text = tree.read(file);
   const m = webSearchMatch(text, file);
-  const [, indent, z, patched, , loop] = m;
-  const line = `${indent}${z} ||= foreignProviderOf(${loop}) !== null; ${mark("web-search")}\n`;
+  const [, indent, , patched, , loop] = m;
+  const ctx = /^([\w$]+)\.loopModel\(\)$/.exec(loop.trim())?.[1];
+  if (!ctx) throw new AnchorMissing(`${file}: WebSearch's model choice takes \`${loop.trim()}\`, not \`<context>.loopModel()\``);
+  const line = `${indent}if (foreignProviderOf(actingModelOf(${ctx})) !== null) return { useHaiku: false, model: actingModelOf(${ctx}) }; ${mark("web-search")}\n`;
   // right after the `let <z> = ...;` line
   const at = m.index + m[0].indexOf("\n", m[0].indexOf(WEB_SEARCH_NEEDLE)) + 1;
-  return { key: "web-search", file, text, where: `${file}: WebSearch's model choice`, edit: { at, insert: line }, done: patched === line, present: patched !== "" };
+  const choice = { key: "web-search", file, text, where: `${file}: WebSearch's model choice`, edit: { at, insert: line }, done: patched === line, present: patched !== "" };
+
+  const throws = [...text.matchAll(SEARCH_ERROR_SHAPE)];
+  const where = `${file}: WebSearch's API error throw`;
+  if (throws.length !== 1) throw new AnchorMissing(`${where}: ${throws.length} lines read \`throw new <E>(<apiError>, "web-search-side-query-api-error");\`, not one`);
+  const [t] = throws;
+  const [, tIndent, err] = t;
+  const between = text.slice(m.index + m[0].length, t.index);
+  if (t.index < m.index || !between.includes(`let ${err} = null;`) || !between.includes(`${ctx}.`)) {
+    throw new AnchorMissing(`${where}: it does not follow the model choice with \`let ${err} = null;\` and ${ctx} in between`);
+  }
+  const errLine = `${tIndent}${err} = searchFailure(actingModelOf(${ctx}), ${err}); ${mark("web-search-error")}\n`;
+  const previous = text.lastIndexOf("\n", t.index - 2) + 1; // the start of the line before the throw
+  const before = text.slice(previous, t.index);
+  const failure = {
+    key: "web-search-error", file, text, where, edit: { at: t.index, insert: errLine },
+    done: before === errLine, present: before.endsWith(`${mark("web-search-error")}\n`),
+  };
+  return [choice, failure];
 }
 
 // Keys of a babel node that never hold a child node the patch looks for.
@@ -484,7 +518,7 @@ async function shapes(tree) {
   const check = await permissionCheck(tree);
   const gate = gateShape(check);
   return [
-    webSearchShape(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(check, role.refiner), gate, await scopeShape(tree, gate),
+    ...webSearchShapes(tree), await advisorShape(tree), await classifierShape(tree), await settingShape(tree), await forksShape(tree), role, await queueShape(check, role.refiner), gate, await scopeShape(tree, gate),
     await smallFastShape(tree), await localCheckShape(tree), ...(await delegatedShapes(tree)), await serverReviewShape(tree),
   ];
 }

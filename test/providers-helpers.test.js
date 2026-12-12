@@ -1,5 +1,6 @@
 // Patch 77 (provider helpers) on the files a build produced: upstream's helper calls that use the
-// main model stay on Claude when the main model is a registry id. WebSearch runs on Haiku, the
+// main model stay on Claude when the main model is a registry id. WebSearch runs on the acting
+// registry model (its provider's own search, meow-provider-search.js) and never on Haiku, the
 // advisor is off, the auto-mode classifier runs on foreignClassifierModel, the four forks that
 // feed Claude-only side channels return nothing, and the helper-model settings ignore registry
 // ids. The binary case proves the classifier's request reaches the Claude face on Haiku.
@@ -115,10 +116,29 @@ afterAll(async () => {
 suite("provider helpers (patch 77)", () => {
   test("round trip on the built tree", () => roundTrip(patch, { src: SRC, files: HELPER_FILES, patchId: "provider-helpers" }), 180000);
 
-  test("WebSearch uses Haiku when the loop model is foreign", () => {
-    const choose = (loop) => evalArrow(webSearchChoice(read(TASKS_FILE)), { getFeatureValue: () => false, getDefaultHaikuModel: () => "claude-haiku-5-5", context2: { loopModel: () => loop }, foreignProviderOf })();
-    expect(choose("fake-sol")).toEqual({ useHaiku: true, model: "claude-haiku-5-5" });
-    expect(choose("claude-opus-5-5")).toEqual({ useHaiku: false, model: "claude-opus-5-5" });
+  test("WebSearch runs on the acting registry model, never Haiku; a first-party call keeps upstream's choice", async () => {
+    const { actingModelOf } = await import(path.join(SRC, "meow-acting-model.js"));
+    // the tool's context, as upstream's tool context factory gives it: modelFacts() and loopModel()
+    const choose = (facts, loop, flag = false) => evalArrow(webSearchChoice(read(TASKS_FILE)), {
+      getFeatureValue: () => flag, getDefaultHaikuModel: () => "claude-haiku-5-5", foreignProviderOf, actingModelOf,
+      context2: { modelFacts: () => (facts ? { model: facts } : undefined), loopModel: () => loop },
+    })();
+    expect(choose("fake-sol", "fake-sol")).toEqual({ useHaiku: false, model: "fake-sol" });
+    expect(choose("fake-sol", "fake-sol", true)).toEqual({ useHaiku: false, model: "fake-sol" });            // the flag never sends it to Haiku
+    expect(choose(undefined, "fake-sol")).toEqual({ useHaiku: false, model: "fake-sol" });                   // no facts: the loop model
+    expect(choose("fake-sol", "claude-opus-5-5")).toEqual({ useHaiku: false, model: "fake-sol" });           // a registry subagent's call
+    expect(choose("claude-opus-5-5", "claude-opus-5-5")).toEqual({ useHaiku: false, model: "claude-opus-5-5" });
+    expect(choose("claude-opus-5-5", "claude-opus-5-5", true)).toEqual({ useHaiku: true, model: "claude-haiku-5-5" });
+  });
+
+  test("a failed native search names the provider and the model; a first-party search's error is as it was", async () => {
+    const { actingModelOf } = await import(path.join(SRC, "meow-acting-model.js"));
+    const { searchFailure } = await import(path.join(SRC, "meow-provider-search.js"));
+    const line = insertedLine(read(TASKS_FILE), "web-search-error");
+    expect(line).toMatch(/^apiError = searchFailure\(actingModelOf\(context2\), apiError\);/);
+    const run = (model) => new Function("searchFailure", "actingModelOf", "context2", `let apiError = "busy"; ${line}\nreturn apiError;`)(searchFailure, actingModelOf, { modelFacts: () => ({ model }), loopModel: () => model });
+    expect(run("fake-sol")).toBe("Fake provider web search with fake-sol failed: busy");
+    expect(run("claude-opus-5-5")).toBe("busy");
   });
 
   test("the classifier runs on foreignClassifierModel for a foreign main model", async () => {
