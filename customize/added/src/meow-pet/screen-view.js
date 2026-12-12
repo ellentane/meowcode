@@ -32,6 +32,7 @@
 // (setScreenRuntime) and the sprites and colours (setCatLook).
 import { scanLedges, scrollShift } from "./world.js";
 import { createKittyView } from "./kitty-view.js";
+import { createSixelView } from "./sixel-view.js";
 import { frame, hitMask, place, PIX, SCALE } from "./neko.js";
 import { cellCat, catCells, paintCat, eraseCat, hitTest, catClickKind } from "./cell-view.js";
 
@@ -131,6 +132,7 @@ export function setCatLook(next) {
   styles = new Map();
   try {
     kittyView?.setPalette(look?.palette);
+    sixelView?.setPalette(look?.palette);
   } catch {
     off = true;
   }
@@ -188,7 +190,14 @@ let unsubscribe = null;
 let off = false;
 let grab = null; // a press on the cat: { col, row, moved }
 let runtime = null;
-let kitty = false; // the last catOutput drew the kitty cat
+let kitty = false; // the last catOutput drew the cat as pictures (kitty's or sixel), not as text
+let via = null; // which: "kitty" | "sixel" | null
+let sixel = null; // whether the terminal shows sixel graphics (its DA1 answer has 4): null until it says
+let sixelAsked = false;
+let sixelView = null;
+let sixelPre = ""; // what catPrelude puts ahead of this frame: the last sixel pictures' erase
+let dirty = true; // the frame changed since the sixel pictures were drawn
+let frameBlank = null; // (col, frameRow) -> whether the last frame's cell is blank
 let kittyView = null;
 let kittyImages = null; // the allocator kittyView was made with
 let kittyAttach = 0; // the attach kittyView uploaded to (a background session's: a new terminal each time)
@@ -216,6 +225,10 @@ export function setScreenRuntime(rt) {
     rt?.wantFrames?.(() => requestFrame?.());
   } catch {}
   rowHashes = null;
+  // a new session asks its terminal again whether it draws sixel
+  sixel = null;
+  sixelAsked = false;
+  dirty = true;
   top = 0;
   frameRows = null;
   floorRow = null;
@@ -319,6 +332,20 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
         Promise.race([Promise.resolve(asking), late]).then(answered, answered);
       }
     }
+    if (!sixelAsked && ctx.askDa1 && !attached?.on) {
+      const asking = ctx.askDa1();
+      if (asking !== undefined) {
+        sixelAsked = true;
+        Promise.resolve(asking).then(
+          (r) => {
+            sixel = Boolean(r?.params?.includes?.(4));
+            if (sixel) requestFrame?.();
+          },
+          () => { sixel = false; },
+        );
+      }
+    }
+    frameBlank = (x, y) => x >= 0 && y >= 0 && x < s.width && y < s.height && s.blank(x, y);
     const cell = cellOf(ctx.cell);
     if (cell && !holdCell && `${cell.w}x${cell.h}` !== told) {
       told = `${cell.w}x${cell.h}`;
@@ -329,6 +356,7 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
     frameRows = screen.height;
     const hashes = hashRows(screen);
     if (!sameRows(hashes, rowHashes) || top !== wasTop) {
+      dirty = true;
       // rows the content moved up the terminal: up the frame, and the frame up the terminal
       const scrolled = rowHashes ? scrollShift(rowHashes, hashes) + wasTop - top : 0;
       rowHashes = hashes;
@@ -351,7 +379,8 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
       const floor = floorRow < screen.height || !ctx.alt ? { floor: top + floorRow } : {};
       rt.setLedges({ ledges, keepOut, scrolled, ...(Number.isInteger(cursor?.x) ? { prompt: { col: cursor.x } } : {}), ...floor });
     }
-    if (kitty || !look) return;
+    // pictures, kitty's or sixel (catOutput picks sixel as soon as the terminal says it draws them)
+    if (kitty || (sixel && look?.palette && !attached?.on) || !look) return;
     const cat = cellCat(rt.render(), rt.grid());
     const style = { styleOf: (c) => styleFor(pool, c) };
     if (cat) written = paintCat(s, catCells(cat, look.sprite).map((c) => ({ ...c, y: c.y - top })), style);
@@ -378,11 +407,24 @@ export function catFrame(screen, pool, cellAt, setCell, ctx = {}) {
 export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting } = {}) {
   if (off || exiting) return clearPlaced();
   try {
-    const was = kitty;
+    const was = via;
     const attached = runtime?.attached?.() ?? null;
-    kitty = Boolean((graphics || attached?.kitty) && look?.palette && runtime);
-    if (kitty !== was) requestFrame?.();
+    const ready = Boolean(look?.palette && runtime);
+    via = !ready ? null : graphics || attached?.kitty ? "kitty" : sixel && !attached?.on ? "sixel" : null;
+    kitty = via !== null;
     let out = "";
+    if (via !== was) {
+      requestFrame?.();
+      // the other way's pictures go
+      if (was === "kitty" && placed) {
+        placed = false;
+        out += kittyView.clear();
+      }
+      if (was === "sixel" && sixelView) sixelPre += sixelView.clear();
+    }
+    // this frame's first row, now that its scrolled-out rows are known (catFrame only had the last frame's)
+    const rowOne = Number.isInteger(firstRow) ? firstRow : top;
+    if (via === "sixel") return out + sixelOutput(pos, rowOne);
     const attach = attached?.generation ?? 0;
     if (kitty && (kittyImages !== images || kittyAttach !== attach)) {
       // the old allocator's (or terminal's) placements go with its view
@@ -393,14 +435,9 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting
       kittyView.setPalette(look.palette);
       placed = false;
     }
-    // this frame's first row, now that its scrolled-out rows are known (catFrame only had the last frame's)
-    const rowOne = Number.isInteger(firstRow) ? firstRow : top;
     const cat = kitty ? runtime.render() : null;
     const grid = kitty ? runtime.grid() : null;
-    // the paws' 8 px stand on the floor the runtime was told: the prompt's rule, else the line under
-    // the frame's last row (this frame's, on the terminal)
-    const floor = grid && grid.y + Math.min(grid.rows, rowOne + (floorRow ?? frameRows ?? grid.rows)) * grid.cell.h;
-    const prints = grid ? printsNow(runtime, grid.cols).map((col) => ({ x: grid.x + col * grid.cell.w, y: floor - PAW_H })) : [];
+    const prints = grid ? printsAt(grid, rowOne) : [];
     if (cat || prints.length) {
       placed = true;
       return out + kittyView.draw({ cat, grid, pos: (col, row) => pos(col, row - rowOne), prints });
@@ -411,12 +448,52 @@ export function catOutput({ pos, images, kitty: graphics, top: firstRow, exiting
   } catch {
     off = true;
     kitty = false;
+    via = null;
     return clearPlaced();
   }
 }
 
-// the kitty cat's placements and images deleted, once
+// the paws' 8 px stand on the floor the runtime was told: the prompt's rule, else the line under
+// the frame's last row (this frame's, on the terminal)
+function printsAt(grid, rowOne) {
+  const floor = grid.y + Math.min(grid.rows, rowOne + (floorRow ?? frameRows ?? grid.rows)) * grid.cell.h;
+  return printsNow(runtime, grid.cols).map((col) => ({ x: grid.x + col * grid.cell.w, y: floor - PAW_H }));
+}
+
+// The sixel cat: drawn after the frame, with its last pictures erased ahead of it (catPrelude),
+// when it moved or the frame changed under it.
+function sixelOutput(pos, rowOne) {
+  if (!sixelView) {
+    sixelView = createSixelView();
+    sixelView.setPalette(look.palette);
+  }
+  const grid = runtime.grid();
+  const cat = runtime.render();
+  const { pre, post } = sixelView.draw({
+    cat,
+    grid,
+    prints: grid ? printsAt(grid, rowOne) : [],
+    pos: (col, row) => pos(col, row - rowOne),
+    blank: (col, row) => frameBlank?.(col, row - rowOne) ?? false,
+    force: dirty,
+  });
+  dirty = false;
+  sixelPre += pre;
+  return post;
+}
+
+// Called by the renderer right after catOutput (patch 71): what goes ahead of this frame's own
+// output, once: the sixel cat's erase of its last pictures. It was worked out from where the last
+// frame left the cursor, which is where this frame starts.
+export function catPrelude() {
+  const out = sixelPre;
+  sixelPre = "";
+  return out;
+}
+
+// the cat's pictures deleted, once: the kitty cat's at once, the sixel cat's ahead of the frame
 function clearPlaced() {
+  if (sixelView?.placed) sixelPre += sixelView.clear();
   if (!placed) return "";
   placed = false;
   try {
@@ -432,7 +509,7 @@ function clearPlaced() {
 // continues, so the cat isn't left where nobody draws it. The next frame after it resumes places
 // the cat again.
 export function catSuspend() {
-  const out = clearPlaced();
+  const out = clearPlaced() + catPrelude();
   try {
     runtime?.suspend?.();
   } catch {}
@@ -442,7 +519,7 @@ export function catSuspend() {
 // Whether the last frame has the text cat in it: the renderer must not scroll-copy those cells
 // (patch 71 ORs this into the frame's overlayActive, as upstream does for its selection highlight).
 export function catOverlay() {
-  return written.length > 0;
+  return written.length > 0 || Boolean(sixelView?.placed);
 }
 
 // whether the cat is in this window's room (a runtime without the question: it is)

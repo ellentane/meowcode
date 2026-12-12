@@ -7,7 +7,7 @@
 //     to ask for frames when the cat moves, the terminal's cell in pixels (cellPixels of the
 //     terminal info, through the imported getter the renderer reads the info's fields with:
 //     `<info>().cellPixels`, `<info>().tmuxPaneAnsweredAt`, `<info>().isTmuxPaneAsked`),
-//     askCell() asking the terminal for it (upstream's cell query, the function
+//     askDa1() asking the terminal's DA1 (its parameters say whether it draws sixel), askCell() asking the terminal for it (upstream's cell query, the function
 //     sending `createCellSizeQuery()`, through the renderer's querier: the terminal's
 //     (`this.terminal.querier`), or the app's where the app holds it (`this.appRef.current?.querier`),
 //     whichever the renderer reads: a background session never asks
@@ -17,7 +17,9 @@
 //   - the frame write: right before the frame's image uploads are drained (the drain after the
 //     `this.terminalImages.placeIterm(` call, whose output is put ahead of the frame's), the kitty
 //     cat's escapes from catOutput(...) are added after the frame's own, so this frame's uploads
-//     go before the cat's placements. They are placed with placeIterm's own positions: its third
+//     go before the cat's placements; the sixel cat's erase of its last pictures (catPrelude(),
+//     asked right after) is put ahead of the frame's own output, from where the last frame left the
+//     cursor. They are placed with placeIterm's own positions: its third
 //     argument, copied as text (its helpers are minified), and the frame's top row from this
 //     frame's own scrolled-out count (frameTop, as for catFrame but with the count that exists by
 //     now; where the frame loop hands the frame to the method holding the scrim, `this.<method>(
@@ -45,7 +47,7 @@ const MARK = "// meowcode: the cat";
 const SITES = 7;
 const SCRIM_RE = /^( *)scrimFrame\(([\w$]+)\.screen, this\.stylePool, ([\w$]+), [\w$]+\); \/\/ meowcode: dialog scrim\n/m;
 const WRITER_RE = /^function ([\w$]+)\(([\w$]+), [\w$]+, [\w$]+, [\w$]+\) \{\n(?:(?!\n\})[\s\S])*?\.setCell\(\2\.cells, /m;
-const importOf = (file) => `import { catFrame, catOutput, catPointer, catClick, catOverlay, catSuspend, frameTop } from "${specifier(file, "meow-pet/screen-view.js")}";`;
+const importOf = (file) => `import { catFrame, catOutput, catPrelude, catPointer, catClick, catOverlay, catSuspend, frameTop } from "${specifier(file, "meow-pet/screen-view.js")}";`;
 const PLACE = "this.terminalImages.placeIterm(";
 // the frame's uploads, put ahead of its operations: `let <x> = this.terminalImages.drain();
 // if (<x> !== "") { <operations>.unshift(`, or (2.1.337) through a helper that puts it first,
@@ -141,7 +143,7 @@ function outputSite(text, file, frame) {
   if (!new RegExp(`(?<![\\w$])${escapeRe(frame)}(?![\\w$])`).test(pos)) throw new AnchorMissing(`${file}: placeIterm's positions are not for the frame ${frame} the cat was drawn into`);
   const top = `this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(${frame}) ?? 0)`;
   if (!EXITING_RE.test(text)) throw new AnchorMissing(`${file}: the renderer's exiting flag (isExiting = false;)`);
-  const out = `${indent}{ const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${top}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX, exiting: this.isExiting }); if (catOut) ${ops}.push({ type: "stdout", content: catOut }); } ${MARK}\n`;
+  const out = `${indent}{ const catOut = catOutput({ alt: this.altScreenActive, pos: ${pos}, top: ${top}, images: this.terminalImages, kitty: ${caps}().now("kittyGraphics") && !${env}.TMUX, exiting: this.isExiting }); if (catOut) ${ops}.push({ type: "stdout", content: catOut }); const catPre = catPrelude(); if (catPre) ${ops}.unshift({ type: "stdout", content: catPre }); } ${MARK}\n`;
   return { at: at + drain.index, text: out, scrolledOut };
 }
 
@@ -184,7 +186,9 @@ function sites(text, file) {
   if (read.length !== 1) throw new AnchorMissing(`${file}: the renderer's querier (one of ${QUERIERS.join(", ")})`);
   const querier = read[0];
   const askCell = `() => { const q = ${querier}; return q ? ${ask}(q) : undefined; }`;
-  const ctx = `{ alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender, cell: ${info}().cellPixels, askCell: ${askCell}, top: this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(this.frontFrame) ?? 0) }`;
+  // DA1, for the sixel cat: the answer's parameters say whether the terminal draws sixel (4)
+  const askDa1 = `() => { const q = ${querier}; return q ? q.send({ request: "\\x1b[c", match: (r) => r.type === "da1" }) : undefined; }`;
+  const ctx = `{ alt: this.altScreenActive, cursor: ${frame}.cursor, schedule: this.scheduleRender, cell: ${info}().cellPixels, askCell: ${askCell}, askDa1: ${askDa1}, top: this.altScreenActive ? 0 : frameTop(${frame}, ${scrolledOut}(this.frontFrame) ?? 0) }`;
   const frameLine = `${indent}catFrame(${frame}.screen, this.stylePool, ${cellAt}, ${writer[1]}, ${ctx}); ${MARK}\n`;
   const out = [{ at: scrim.index, text: frameLine }, { at: output.at, text: output.text }];
   // a frame with the cat in it is not scroll-copied: the copy would shift the cat's cells with it
@@ -227,7 +231,7 @@ function sites(text, file) {
 
 export default {
   id: "cat-screen",
-  description: "the living cat roams the screen, drawn in the frame loop or as kitty images after it, and answers the mouse",
+  description: "the living cat roams the screen, drawn in the frame loop or as kitty or sixel images after it, and answers the mouse",
   async apply(tree) {
     const file = target(tree);
     let text = tree.read(file);
