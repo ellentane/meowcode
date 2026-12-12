@@ -57,7 +57,7 @@ Replies are scripted per face and taken in order. A reply can filter on a substr
 
 ## The screenshots are tests too, sort of
 
-Every screenshot in these docs was made by [`tools/screens/capture.js`](../tools/screens/capture.js) with the same two tools: the pty driver and the fake provider. Each shot is a scripted conversation, with the model's replies written into the script and the cat given a script of its own. [`tools/screens/lib.js`](../tools/screens/lib.js) turns the final screen's cells into an SVG in the theme's colours, drawing block and box characters as shapes so they line up in any font.
+Every screenshot in these docs was made by [`tools/screens/capture.js`](../tools/screens/capture.js) with the same two tools: the pty driver and the fake provider. Each shot is a scripted conversation, with the model's replies written into the script and the cat given a script of its own. [`tools/screens/lib.js`](../tools/screens/lib.js) turns the final screen's cells into an SVG in the theme's colours, drawing block and box characters as shapes so they line up in any font. The pty terminal says it can show kitty images and keeps the ones the cat places, so the SVG gets the image cat, and `text-terminal.svg` is the one shot taken without them.
 
 ```
 TMPDIR=$(mktemp -d) bun tools/screens/capture.js        # every shot
