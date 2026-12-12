@@ -16,6 +16,11 @@
 //   config        getFallbackModelConfig gives no fallback when either model is a registry id
 //                 (a 422 meets upstream's last-resort fallback whenever one is set)
 //   can-fallback  canFallbackToModel says no when either model is a registry id
+//   retry-hooks   the request's retry decision returns before its chain of retry hooks for a
+//                 marked error: a hook would otherwise take the provider's refusal for one of
+//                 upstream's own (the server classifier's probe sends a 422 on a request that
+//                 carried its beta once more without it, and turns the server check off for the
+//                 rest of the session)
 //   fold-timeout  the timeout upstream gives a request it sends without streaming (the function
 //                 the non-streaming fallback's first statement calls) is handed to the provider
 //                 fetch as the engine loads, so a folded reply gives up before upstream cuts it
@@ -23,7 +28,7 @@
 // Each is one inserted line ending `// meowcode: provider-errors <key>`, anchored by the shape of
 // the statement it goes before or after; every name in it is read from that shape. Every line
 // is inert for an id the registry does not own.
-import { AnchorMissing, ensureImport, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
+import { AnchorMissing, ensureImport, fileWith, functionContaining, parseModule, specifier } from "../../tools/fork/lib/patch.js";
 
 const ID = "provider-errors";
 const mark = (key) => `// meowcode: ${ID} ${key}`;
@@ -33,6 +38,9 @@ const STREAM_NEEDLE = "let isServerError = isOverloadedError(error)";
 const CHAIN_NEEDLE = "setConfiguredModels(filteredFallbackModels);";
 const CONFIG_NEEDLE = "if (getModelAccessFallbackState().configured.has(";
 const CAN_FALLBACK_NEEDLE = 'return isProviderBaseUrlDefault("vertex") && getVertexRegionForModel(model) === getVertexRegionForModel(fallbackModel);';
+// the request's retry decision: `for (let <hook> of <hooks>) { let <v> = await <hook>(<err>, <mode>);
+// if (<v>) { if (!<v>.startsWith("retry:")) ...`
+const RETRY_NEEDLE = '.startsWith("retry:")';
 const FOLD_NEEDLE = "Non-streaming fallback: parsed a JSON body served under a non-JSON content-type";
 
 const IMPORTS = {
@@ -42,6 +50,7 @@ const IMPORTS = {
   "chain-claude": [["foreignProviderOf", "meow-models.js"]],
   config: [["foreignProviderOf", "meow-models.js"]],
   "can-fallback": [["foreignProviderOf", "meow-models.js"]],
+  "retry-hooks": [["isMarkedProviderError", "meow-provider-seam.js"]],
   "fold-timeout": [["useUpstreamApiTimeout", "meow-provider-fetch.js"]],
 };
 
@@ -181,6 +190,27 @@ async function streamShape(tree) {
   return before("stream", fn, statement, `if (isMarkedProviderError(${err}) || isProviderOverflowError(${err})) { yield* ${yielded.callee.name}({ responseUnfinished: true }); throw ${err}; }`);
 }
 
+// The retry decision's hook loop: the one `for (let <hook> of <hooks>)` statement whose body holds
+// RETRY_NEEDLE, opening with `let <v> = await <hook>(<err>, ...);`. The line goes right before
+// the loop and returns, as a hook loop that finds no retry returns, for a marked <err>.
+async function retryHooksShape(tree) {
+  const file = fileWith(tree, RETRY_NEEDLE, "meowcode-engine.js");
+  const text = tree.read(file);
+  const where = `${file}: the retry hook loop (holding ${JSON.stringify(RETRY_NEEDLE)})`;
+  if (occurrences(text, RETRY_NEEDLE) !== 1) throw new AnchorMissing(`${where}: it occurs ${occurrences(text, RETRY_NEEDLE)} times, not once`);
+  const at = text.indexOf(RETRY_NEEDLE);
+  const ast = await parseModule(tree, file);
+  const path = pathTo(ast.program, at, at + RETRY_NEEDLE.length);
+  const loop = path.findLast((n) => n.type === "ForOfStatement");
+  const fn = path.findLast((n) => FUNCTIONS.has(n.type) && (!loop || n.start < loop.start));
+  const hook = loop?.left.type === "VariableDeclaration" && loop.left.declarations.length === 1 && id(loop.left.declarations[0].id) ? loop.left.declarations[0].id.name : null;
+  const [opening] = loop?.body.type === "BlockStatement" ? loop.body.body : [];
+  const call = opening?.type === "VariableDeclaration" && opening.declarations.length === 1 && opening.declarations[0].init?.type === "AwaitExpression" ? opening.declarations[0].init.argument : null;
+  const err = call?.type === "CallExpression" && id(call.callee, hook ?? undefined) && id(call.arguments[0]) ? call.arguments[0].name : null;
+  if (!fn || !hook || !err) throw new AnchorMissing(`${where}: no longer \`for (let <hook> of <hooks>) { let <v> = await <hook>(<err>, ...); ... }\` inside a function`);
+  return before("retry-hooks", { file, node: fn, text, where }, loop, `if (isMarkedProviderError(${err})) return;`);
+}
+
 // buildAvailabilityFallbackChain(primary, fallbacks): the chain line goes first; the chain-claude
 // line right after `let <f> = filterFallbackModels(...);`.
 async function chainShapes(tree) {
@@ -234,7 +264,7 @@ async function foldTimeoutShape(tree) {
 
 async function shapes(tree) {
   // grouped by file (patch.js keeps only the last few parses): engine, then cpc
-  return [await formatShape(tree), await streamShape(tree), await foldTimeoutShape(tree), await canFallbackShape(tree), ...(await chainShapes(tree)), await configShape(tree)];
+  return [await formatShape(tree), await streamShape(tree), await retryHooksShape(tree), await foldTimeoutShape(tree), await canFallbackShape(tree), ...(await chainShapes(tree)), await configShape(tree)];
 }
 
 const importsFor = (s) => IMPORTS[s.key].map(([name, module]) => `import { ${name} } from "${specifier(s.file, module)}";`);

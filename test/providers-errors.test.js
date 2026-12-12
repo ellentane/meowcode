@@ -135,6 +135,24 @@ suite("provider errors (patch 78)", () => {
   }, 60000);
 
   // Final review I1: the fold deadline reads upstream's own non-streaming timeout.
+  // A marked error never reaches upstream's retry hooks: one of them (the server classifier's
+  // probe) would send a 422 on a request carrying its beta once more, and turn the check off.
+  test("the retry decision returns before its hooks for a marked error", async () => {
+    const lines = read(ENGINE).split("\n");
+    const at = lines.findIndex((l) => l.endsWith("// meowcode: provider-errors retry-hooks"));
+    expect(at).toBeGreaterThan(-1);
+    const [, err] = /^\s*if \(isMarkedProviderError\(([\w$]+)\)\) return; \/\/ meowcode: provider-errors retry-hooks$/.exec(lines[at]) ?? [];
+    expect(err).toBeTruthy();
+    const [, hook] = /^\s*for \(let ([\w$]+) of [\w$]+\) \{$/.exec(lines[at + 1]) ?? [];
+    expect(hook).toBeTruthy();
+    expect(lines[at + 2].trim()).toMatch(new RegExp(`^let [\\w$]+ = await ${hook.replace(/\$/g, "\\$")}\\(${err.replace(/\$/g, "\\$")}, `));
+    const { APIError } = await import(path.join(SRC, "services/api/api-errors.js"));
+    const marked = new APIError(422, markedErrorBody("fake", { kind: "terminal", message: "no" }), "422 no", new Headers());
+    const run = (e) => new Function("isMarkedProviderError", err, `${lines[at]}\nreturn "hooks";`)(isMarkedProviderError, e);
+    expect(run(marked)).toBeUndefined();
+    expect(run(new APIError(422, { type: "error", error: { type: "invalid_request_error", message: "no" } }, "422 no", new Headers()))).toBe("hooks");
+  });
+
   test("the fold deadline is 90% of the timeout upstream's non-streaming fallback uses", async () => {
     const lines = read(ENGINE).split("\n").filter((l) => l.endsWith("// meowcode: provider-errors fold-timeout"));
     expect(lines.length).toBe(1);
