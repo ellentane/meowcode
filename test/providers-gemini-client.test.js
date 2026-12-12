@@ -55,7 +55,7 @@ describe.skipIf(!SRC)("google in the composition root", () => {
 
   test("google is registered on import, with the Gemini translator and Google's monitor", async () => {
     const reg = fetchMod.providerFor("google");
-    expect(reg.translator).toBe((await tree("meow-gemini-wire.js")).geminiTranslator);
+    expect(reg.translator.base).toBe((await tree("meow-gemini-wire.js")).geminiTranslator); // wrapped for native search
     expect(reg.monitor).toBe(monitor.geminiCacheMonitor);
     expect(Object.keys(reg.auth).sort()).toEqual(["refresh", "signedIn", "token", "wire"]);
   });

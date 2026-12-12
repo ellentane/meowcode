@@ -3,8 +3,9 @@
 // the provider fetch (meow-provider-fetch.js) is built on these. ASCII only.
 //
 // Cache discipline: nothing here adds per-request bytes ahead of the newest message. The
-// allow-list only removes fields and never inserts one, and the ids and the estimate never
-// reach the translated request.
+// allow-list only removes fields and never inserts one (but `web_search`, which only WebSearch's
+// inner request carries, and that request has no conversation prefix to keep), and the ids and
+// the estimate never reach the translated request.
 import { randomBytes } from "node:crypto";
 import { EFFORT_LEVELS, providerInfo } from "./meow-models.js";
 
@@ -111,6 +112,17 @@ function keepTools(tools, report) {
   return kept;
 }
 
+// The web search server tool of upstream's WebSearch inner request, as its domain rules
+// ({ allowed_domains, blocked_domains }, each a list), or null when the tools hold none. The tool
+// itself is dropped like any server tool; a translator wrapped for native search
+// (meow-provider-search.js) reads these rules as the request's `web_search`.
+export function webSearchOf(tools) {
+  const tool = (Array.isArray(tools) ? tools : []).find((t) => isObject(t) && typeof t.type === "string" && t.type.startsWith("web_search_"));
+  if (!tool) return null;
+  const list = (value) => (Array.isArray(value) ? value.filter((d) => typeof d === "string" && d !== "") : []);
+  return { allowed_domains: list(tool.allowed_domains), blocked_domains: list(tool.blocked_domains) };
+}
+
 function keepOutputConfig(config, report) {
   const out = {};
   if (!isObject(config)) return out;
@@ -142,6 +154,8 @@ export function sanitizeInbound(body) {
         ({ role: message.role, content: keepContent(message.content, report, false) }));
     } else if (key === "tools") {
       request.tools = keepTools(value, report);
+      const search = webSearchOf(value);
+      if (search) request.web_search = search;
     } else if (key === "output_config") {
       const config = keepOutputConfig(value, report);
       if (Object.keys(config).length) request.output_config = config;

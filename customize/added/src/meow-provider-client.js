@@ -36,6 +36,7 @@ import { MODEL_LIST_MAX_AGE_S, fetchModelList, readModelCache, writeModelCache }
 import { openaiTranslator } from "./meow-openai-wire.js";
 import { providerCacheKey } from "./meow-provider-cache-key.js";
 import { createProviderFetch, registerProvider } from "./meow-provider-fetch.js";
+import { searchStreamKey, withNativeSearch } from "./meow-provider-search.js";
 import { recordOpenAIReply } from "./meow-usage-providers.js";
 import { fakeAuth, fakeBaseUrl, fakeTranslator } from "./meow-fake-wire.js";
 import { readSubagentSettings } from "./meow-subagent-settings.js";
@@ -75,8 +76,10 @@ export const openaiAuth = createOpenAIAuth({
   exiting: isCleanupDraining,
 });
 
-if (fakeBaseUrl()) registerProvider("fake", { translator: fakeTranslator, auth: fakeAuth });
-registerProvider("openai", { translator: openaiTranslator, auth: openaiAuth, monitor: cacheMonitor, observe: (reply) => recordOpenAIReply(reply, { log }) });
+// Each translator is wrapped for WebSearch's inner request (meow-provider-search.js): the
+// provider's own search, or a refusal where it has none (the fake provider).
+if (fakeBaseUrl()) registerProvider("fake", { translator: withNativeSearch("fake", fakeTranslator), auth: fakeAuth });
+registerProvider("openai", { translator: withNativeSearch("openai", openaiTranslator), auth: openaiAuth, monitor: cacheMonitor, observe: (reply) => recordOpenAIReply(reply, { log }) });
 setForeignSettingsReader(() => readSubagentSettings());
 setSubagentSettingsReader(() => readSubagentSettings());
 setForeignLog(log);
@@ -125,7 +128,7 @@ export function registerGoogle({ auth = geminiAuth, refreshList = refreshGoogleL
     wire: () => auth.wire?.() ?? {},
     signedIn: () => (typeof auth.signedIn === "function" ? auth.signedIn() : true),
   };
-  registerProvider("google", { translator: geminiTranslator, auth: delegating, monitor: geminiCacheMonitor });
+  registerProvider("google", { translator: withNativeSearch("google", geminiTranslator), auth: delegating, monitor: geminiCacheMonitor });
 }
 
 setGeminiTransport(tokenTransport);
@@ -145,7 +148,8 @@ const nonEmpty = (value) => typeof value === "string" && value !== "";
 // (meow-provider-cache-key.js), never the id the first-party API also receives, and it is the
 // only key that leaves the process. streamKey, the agent's own id (the session's own for the
 // main loop), stays in the process: it keeps a fork that shares its parent's cacheKey, and a
-// forked session that shares its origin's, apart for the cache monitor. The client's timeout goes
+// forked session that shares its origin's, apart for the cache monitor, and WebSearch's inner
+// request is a stream of its own there (searchStreamKey). The client's timeout goes
 // to the fetch too: a fold reply gives up before it (and before upstream's own cut).
 export function foreignFetchContext(provider, { model, querySource, agentContext }) {
   return {
@@ -153,7 +157,7 @@ export function foreignFetchContext(provider, { model, querySource, agentContext
     model: registryEntry(model).id,
     querySource,
     cacheKey: providerCacheKey(cacheKeyOf(agentContext), log),
-    streamKey: streamKeyOf(agentContext),
+    streamKey: searchStreamKey(querySource, streamKeyOf(agentContext)),
     timeoutMs: timeoutMs(),
   };
 }

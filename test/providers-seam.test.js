@@ -25,7 +25,8 @@ test("allow-list: keys by table, unknown reported once, billing header gone", ()
     output_config: { effort: "high", format: { type: "json" } },
     messages: [{ role: "user", content: "hi", clear_at: 3 }, { role: "assistant", content: [{ type: "text", text: "a", citations: [] }, { type: "server_tool_use", id: "s" }, { type: "tool_reference", tool_name: "x" }] }],
     tools: [{ name: "Read", description: "r", input_schema: { type: "object" }, defer_loading: true, cache_control: {} }, { type: "web_search_20250305", name: "web_search" }] });
-  expect(Object.keys(request).sort()).toEqual(["messages", "model", "output_config", "stream", "system", "tools"]);
+  expect(Object.keys(request).sort()).toEqual(["messages", "model", "output_config", "stream", "system", "tools", "web_search"]);
+  expect(request.web_search).toEqual({ allowed_domains: [], blocked_domains: [] }); // the server tool's rules, for native search
   expect(request.system).toEqual([{ type: "text", text: "You are" }]);
   expect(request.output_config).toEqual({ effort: "high" });
   expect(request.messages).toEqual([{ role: "user", content: [{ type: "text", text: "hi" }] }, { role: "assistant", content: [{ type: "text", text: "a" }] }]);

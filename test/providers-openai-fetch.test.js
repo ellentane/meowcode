@@ -304,6 +304,8 @@ describe.skipIf(!SRC)("composition root", () => {
     // a fork sharing its parent's key keeps its own stream for the monitor; only the derived key is sent (ruling 40)
     expect(foreignFetchContext("openai", { model: "gpt-6.2-sol", agentContext: { agentId: "fork-1", meowCacheKey: "s-9" } })).toMatchObject({ cacheKey: providerCacheKey("s-9"), streamKey: "fork-1" });
     expect(providerCacheKey("s-9")).not.toBe("s-9");
+    // WebSearch's inner request keeps the key and is a stream of its own for the monitor
+    expect(foreignFetchContext("openai", { model: "gpt-6.2-sol", querySource: "web_search_tool", agentContext: { agentId: "fork-1", meowCacheKey: "s-9" } })).toMatchObject({ cacheKey: providerCacheKey("s-9"), streamKey: "fork-1:web_search" });
   });
   test("upstream's own client for gpt-6.2-sol reaches the fake OpenAI with no Anthropic credentials", async () => {
     const { name, file } = await factoryOf(openTree(SRC));
