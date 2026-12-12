@@ -14,7 +14,7 @@ test("the tables name every key and block type of the brief", () => {
   expect(Object.keys(REQUEST_KEYS).filter((k) => REQUEST_KEYS[k] === "dropped").sort()).toEqual(
     ["betas", "context_management", "diagnostics", "max_tokens", "metadata", "safeguards", "speed", "temperature", "thinking", "thread", "top_p"]);
   expect(OUTPUT_CONFIG_KEYS).toEqual({ effort: "mapped", format: "dropped" });
-  expect(Object.keys(BLOCK_TYPES).filter((k) => BLOCK_TYPES[k] === "mapped")).toHaveLength(6);
+  expect(Object.keys(BLOCK_TYPES).filter((k) => BLOCK_TYPES[k] === "mapped")).toHaveLength(7);
   expect(Object.keys(BLOCK_TYPES).filter((k) => BLOCK_TYPES[k] === "dropped")).toHaveLength(17);
   expect(BILLING_PREFIX).toBe("x-anthropic-billing-header:");
 });

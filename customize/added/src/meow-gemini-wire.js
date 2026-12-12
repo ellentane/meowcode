@@ -23,7 +23,8 @@
 import { randomBytes } from "node:crypto";
 import { geminiBaseUrl, geminiHeaders } from "./meow-gemini-api.js";
 import { registryEntry } from "./meow-models.js";
-import { BILLING_PREFIX, resolveEffort } from "./meow-provider-seam.js";
+import { BILLING_PREFIX, estimateTokens, resolveEffort } from "./meow-provider-seam.js";
+import { MEDIA_ACK, REQUEST_MEDIA_BUDGET, isMediaBlock, mediaBlockBytes, mediaBlockTokens, mediaLeftOut } from "./meow-gemini-media.js";
 
 export const SYSTEM_OPEN = "<system_instructions>\n";
 export const SYSTEM_CLOSE = "\n</system_instructions>";
@@ -206,6 +207,28 @@ function mediaPart(block, entry, report) {
   return { inlineData: { mimeType, data: source.data } };
 }
 
+// Audio and video a Read returned (meow-gemini-media.js). gemini-cli sends read_file's audio and
+// video on this route as a user turn of their own after the function responses, never inside one,
+// and so does this: each one sent adds a label and its inlineData to `injected`, the turn that
+// follows the results (toContents). One that is not sent leaves a note among the results instead:
+// the model does not take its kind (carryMedia has normally turned it to text already), or newer
+// media filled the request's budget (`sent`, from buildGeminiRequest).
+function avParts(blocks, { entry, report, sent }, notes, injected) {
+  for (const block of blocks.filter(isMediaBlock)) {
+    const source = base64Of(block);
+    if (!source || !isString(source.media_type)) { reportDropped(report, "meow_media:no-source"); continue; }
+    if (!(block.kind === "video" ? entry.videoInput : block.kind === "audio" && entry.audioInput)) {
+      reportDropped(report, "meow_media:flag-off");
+      notes.push({ text: mediaLeftOut(block, "model") });
+    } else if (!sent?.has(block)) {
+      reportDropped(report, "meow_media:budget");
+      notes.push({ text: mediaLeftOut(block, "budget") });
+    } else {
+      injected.push({ text: `${block.kind === "video" ? "Video" : "Audio"} file ${block.path}:` }, { inlineData: { mimeType: source.media_type, data: source.data } });
+    }
+  }
+}
+
 // A tool result's text: its text parts joined with "\n".
 const resultText = (block) => (isString(block.content) ? block.content : blocksOf(block.content).filter((b) => b.type === "text").map(textOf).join("\n"));
 
@@ -257,7 +280,7 @@ const responsePart = (call, response) => {
 // between responses, so a run of several messages keeps that shape too. A call no message
 // answers gets the fixed error in its place among the responses: before the first response to a
 // later call.
-function userRunParts(messages, calls, { entry, report }) {
+function userRunParts(messages, calls, { entry, report, sent, injected = [] }) {
   const at = new Map();
   calls.forEach((call, i) => { if (!at.has(call.useId)) at.set(call.useId, i); });
   const answered = new Set();
@@ -284,8 +307,11 @@ function userRunParts(messages, calls, { entry, report }) {
           after.push({ text: `Tool result (${block.tool_use_id}): ${text}` });
         }
         after.push(...media);
+        avParts(blocksOf(block.content), { entry, report, sent }, after, injected);
       } else if (block.type === "text") {
         if (textOf(block)) own.push({ text: textOf(block) });
+      } else if (isMediaBlock(block)) {
+        avParts([block], { entry, report, sent }, own, injected);
       } else if (block.type === "image" || block.type === "document") {
         const part = mediaPart(block, entry, report);
         if (part) own.push(part);
@@ -310,7 +336,7 @@ const continueNote = (message) => ({
 
 // messages -> contents: roles user and model, consecutive same-role messages in one turn,
 // contents ending on a user turn, every call answered.
-function toContents(messages, { entry, replay, report, nameOf }) {
+function toContents(messages, { entry, replay, report, nameOf, sent }) {
   const list = messages.filter((m) => m.role === "user" || m.role === "assistant");
   if (list.length && list.at(-1).role === "assistant") list.push(continueNote(list.pop()));
   const runs = [];
@@ -323,12 +349,23 @@ function toContents(messages, { entry, replay, report, nameOf }) {
   let calls = [], lastModel = []; // the assistant messages of the last model turn
   for (const run of runs) {
     let parts;
+    const injected = [];
     if (run.role === "model") {
       calls = [];
       parts = run.messages.flatMap((m) => modelParts(m.content, { replay, nameOf, calls }));
     } else {
-      parts = userRunParts(run.messages, calls, { entry, report });
+      parts = userRunParts(run.messages, calls, { entry, report, sent, injected });
       calls = [];
+    }
+    // Media a Read returned: the results' turn, a fixed model turn, then a user turn of the media.
+    if (injected.length) {
+      const user = (more) => (contents.at(-1)?.role === "user" ? contents.at(-1).parts.push(...more) : contents.push({ role: "user", parts: more }));
+      if (parts.length) {
+        user(parts);
+        contents.push({ role: "model", parts: [{ text: MEDIA_ACK }] });
+      }
+      user(injected);
+      continue;
     }
     if (!parts.length) continue;
     // A run that gave no parts leaves its neighbours side by side: they make one turn.
@@ -371,7 +408,8 @@ export function buildGeminiRequest(request, ctx) {
   nameMaps.set(c, fromGoogle);
   const nameOf = (name) => toGoogle.get(String(name ?? ""));
 
-  const contents = toContents(messages, { entry, replay: c.replay, report: c.report, nameOf });
+  const sent = sendableMedia(messages, entry);
+  const contents = toContents(messages, { entry, replay: c.replay, report: c.report, nameOf, sent });
 
   // The system text goes first in the first user turn (owner decision, spec 7); the billing line
   // never goes, even if one got past the seam. With no system text, a history that starts on an
@@ -412,11 +450,36 @@ export function buildGeminiRequest(request, ctx) {
   generationConfig.thinkingConfig = thinkingLevel ? { includeThoughts: true, thinkingLevel } : { includeThoughts: true };
   out.generationConfig = generationConfig;
 
-  return {
-    url: geminiBaseUrl() + GENERATE_PATH,
-    headers: geminiHeaders(c.token ?? ""),
-    body: JSON.stringify({ project, model, request: out }),
-  };
+  const body = JSON.stringify({ project, model, request: out });
+  const built = { url: geminiBaseUrl() + GENERATE_PATH, headers: geminiHeaders(c.token ?? ""), body };
+  // With media, the provider fetch's estimate counts each at its tokens, not its base64's length.
+  if (sent.size) {
+    const media = [...sent];
+    built.estimate = estimateTokens(body.slice(0, Math.max(0, body.length - media.reduce((n, b) => n + b.source.data.length, 0)))) + media.reduce((n, b) => n + mediaBlockTokens(b), 0);
+  }
+  return built;
+}
+
+// The media blocks this request sends: the newest first, while their bytes stay within
+// REQUEST_MEDIA_BUDGET (one that alone is over it is still sent when it is the newest). A fixed
+// function of the messages, so the same history always sends the same media.
+function sendableMedia(messages, entry) {
+  const all = [];
+  for (const message of messages) {
+    for (const block of blocksOf(message.content)) {
+      if (isMediaBlock(block)) all.push(block);
+      else if (block.type === "tool_result") all.push(...blocksOf(block.content).filter(isMediaBlock));
+    }
+  }
+  const sent = new Set();
+  let bytes = 0;
+  for (const block of all.reverse()) {
+    if (!base64Of(block) || !(block.kind === "video" ? entry.videoInput : block.kind === "audio" && entry.audioInput)) continue;
+    bytes += mediaBlockBytes(block);
+    if (sent.size && bytes > REQUEST_MEDIA_BUDGET) break;
+    sent.add(block);
+  }
+  return sent;
 }
 
 // =============================================================================================

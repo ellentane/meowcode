@@ -24,6 +24,7 @@ export const OUTPUT_CONFIG_KEYS = { effort: "mapped", format: "dropped" };
 
 export const BLOCK_TYPES = {
   text: "mapped", image: "mapped", document: "mapped", tool_use: "mapped", tool_result: "mapped", thinking: "mapped",
+  meow_media: "mapped", // audio or video a Read returned for a Gemini model (meow-gemini-media.js)
   redacted_thinking: "dropped", tool_reference: "dropped", server_tool_use: "dropped", advisor_tool_result: "dropped",
   search_result: "dropped", web_search_tool_result: "dropped", web_fetch_tool_result: "dropped",
   code_execution_tool_result: "dropped", bash_code_execution_tool_result: "dropped",
@@ -53,6 +54,10 @@ function keepBlock(block, report, inToolResult) {
   switch (block.type) {
     case "text": return { type: "text", text: block.text };
     case "image": case "document": return keepSource(block, report);
+    case "meow_media": {
+      const kept = keepSource(block, report);
+      return kept && { ...kept, kind: block.kind, path: block.path, bytes: block.bytes, tokens: block.tokens };
+    }
     case "thinking": return { type: "thinking", thinking: block.thinking, signature: block.signature };
     case "tool_use": return { type: "tool_use", id: block.id, name: block.name, input: block.input ?? {} };
     case "tool_result": {
@@ -65,12 +70,12 @@ function keepBlock(block, report, inToolResult) {
   return null;
 }
 
-// Inside a tool_result only text and base64 images are parts.
+// Inside a tool_result only text, base64 images and media blocks are parts.
 function keepContent(content, report, inToolResult) {
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
   const kept = [];
   for (const block of blocks) {
-    if (inToolResult && isObject(block) && block.type !== "text" && block.type !== "image") {
+    if (inToolResult && isObject(block) && block.type !== "text" && block.type !== "image" && block.type !== "meow_media") {
       if (typeof block.type === "string") {
         report.blocks.add(block.type);
         if (!has(BLOCK_TYPES, block.type)) report.unknown.add(block.type); else report.dropped.add(block.type);

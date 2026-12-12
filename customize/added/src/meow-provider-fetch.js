@@ -191,6 +191,9 @@ function checkEvents(events) {
 }
 
 const bodyText = (body) => (typeof body === "string" ? body : JSON.stringify(body ?? ""));
+// A translated request's local token estimate: the translator's own when it gives one (a Gemini
+// request that carries audio or video counts those at their tokens), else its body's length.
+const builtEstimate = (built) => (Number.isFinite(built.estimate) ? built.estimate : estimateTokens(bodyText(built.body)));
 
 function timeScaleOf(deps) {
   if (deps.timeScale !== undefined) return deps.timeScale;
@@ -549,7 +552,7 @@ export function createProviderFetch(ctx, deps = {}) {
     try {
       const built = guard("translator_error", "translator failed to build the request", () => {
         const out = checkBuilt(translator.buildRequest(request, tctx));
-        estimate = estimateTokens(bodyText(out.body));
+        estimate = builtEstimate(out);
         return out;
       });
       logReport(log, provider, tctx.report); // what the translator itself left out
@@ -1020,6 +1023,6 @@ export function createProviderFetch(ctx, deps = {}) {
       return refuse(ids.requestId, faultFailure(err));
     }
     logReport(log, provider, report);
-    return jsonResponse(200, { input_tokens: estimateTokens(bodyText(built.body)) }, ids.requestId);
+    return jsonResponse(200, { input_tokens: builtEstimate(built) }, ids.requestId);
   }
 }
