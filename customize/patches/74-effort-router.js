@@ -82,7 +82,7 @@
 // it returns the router to its initial state (onReset).
 // /route (meow-router-stats.js, commands/route-command.js) is registered the way patch 40
 // registers /update, right after it in the command list and the interactive set, never hidden.
-// Patches 65, 67 and 70, applied earlier, take /route as optional after /update.
+// Patches 67 and 70, applied earlier, take /route as optional after /update.
 // Every local the inserted code uses is captured from its own function's text; module-level names
 // are checked to be bound at module level. The assert runs the effort code (patch 54's slice) with
 // a stand-in router, and the wait, the usage, the loop's blocks, the turn's start and end, the
