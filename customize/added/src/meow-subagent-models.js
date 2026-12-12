@@ -5,7 +5,7 @@
 // (meow-subagent-guide.js) adds the hand-kept scores and comparisons (meow-subagent-measured.js).
 
 // a hash of what these were made from: an update that would make the same skips regenerating
-export const MODEL_DOCS_INPUTS = "0820992b6f3c3c0d";
+export const MODEL_DOCS_INPUTS = "b01b4d66dd7f14e2";
 
 export const MODEL_DOCS = [
   {
@@ -47,10 +47,10 @@ export const MODEL_DOCS = [
     "page": "https://platform.claude.com/docs/en/models/opus-5-5/overview",
     "prompting": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5",
     "advice": {
-      "useFor": "multistep agentic coding in a real repository carried through until tests pass, code review, long unattended audits and migrations, knowledge work such as financial models, spreadsheets and documents, and reading dense charts, diagrams and screenshots.",
-      "notFor": "high-volume classification, extraction or routing, which goes to haiku; the most demanding reasoning and long-horizon work, or tasks where opus at higher effort still falls short, which go to fable.",
-      "failureModes": "it may stop after a progress report or an announced next step, so state the completion condition and tell it to continue unless blocked; it starts acting quickly, so on loose multi-source tasks tell it to explore relevant sources first.",
-      "effort": "low for simple lookups and many routine coding tasks, medium for most coding and knowledge work, high for harder multistep or dense visual work, xhigh only where a measured quality gain justifies longer, costlier turns."
+      "useFor": "multistep coding in a real repository carried through until tests pass, code review, long unattended audits and migrations, and knowledge work such as financial models, documents and checking details in charts, diagrams or screenshots.",
+      "notFor": "high-volume classification, extraction or routing, which suits haiku; demanding reasoning or long-horizon agentic work where opus at higher effort still falls short, which suits fable.",
+      "failureModes": "it may end with a progress summary that announces the next step without taking it, so state the completion condition and say to stop only when blocked. It starts quickly, so tell it which sources to check before acting.",
+      "effort": "low for lookups and simpler coding, where it comes close to medium; medium, its default, for most coding and knowledge work; high or xhigh only for hard tasks where more thinking clearly helps, since each level means longer, costlier turns."
     }
   },
   {
@@ -62,10 +62,10 @@ export const MODEL_DOCS = [
     "page": "https://platform.claude.com/docs/en/models/fable-5-2/overview",
     "prompting": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2",
     "advice": {
-      "useFor": "demanding reasoning, hard coding and research, long-horizon agentic work and long unattended runs, planning and orchestrating other models, and tasks where opus at higher effort still falls short.",
-      "notFor": "most everyday coding and knowledge work, where opus is the recommended starting point at half the price. Give high-volume classification, extraction and routing to haiku, and work that needs speed with good intelligence to sonnet.",
-      "failureModes": "stops early, mostly at low or medium effort, by listing what remains or offering to continue, so tell it to finish and work through ordinary errors. It adds to existing code rather than restructuring unless told it owns the design.",
-      "effort": "low for well-specified tasks and fast, high-volume subagent work, medium for interactive coding and everyday knowledge work, high for hard coding, research and long unattended runs, and xhigh only for the hardest long-running coding where it measurably helps."
+      "useFor": "demanding reasoning, long-horizon agentic work, hard coding and research, and long unattended runs, plus planning work for other models. Also good for tasks where opus at higher effort still fell short.",
+      "notFor": "most everyday coding and knowledge work, which should go to opus, and quick lookups, extraction, classification or high-volume well-specified jobs, which should go to haiku or sonnet at lower cost.",
+      "failureModes": "it may end a turn early by listing the remaining work, more often at low or medium effort, so tell it to finish the whole task and work through ordinary errors. It also extends existing code rather than consolidating it unless the brief says it owns the code, and it treats \"never\" rules as absolute.",
+      "effort": "low for well-specified tasks and fast subagents, medium for interactive coding and everyday knowledge work, high for hard coding, research and long unattended runs, and xhigh only for the hardest long-running coding where it has shown a gain."
     }
   }
 ];
