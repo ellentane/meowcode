@@ -154,7 +154,7 @@ test("tool_use blocks reach upstream whole", async () => {
   const res = await send({ stream: true }), reader = res.body.getReader(), seen = [];
   const t0 = performance.now();
   for (let r; !(r = await reader.read()).done;) seen.push([performance.now() - t0, new TextDecoder().decode(r.value)]);
-  expect(seen.find(([, s]) => s.includes("toolu_fk_9"))[0]).toBeGreaterThanOrEqual(300);
+  expect(seen.find(([, s]) => s.includes("toolu_fk_9"))[0]).toBeGreaterThanOrEqual(290); // timers fire up to a few ms early
 });
 test("count_tokens is local: ceil(translated body chars / 4)", async () => {
   const body = { model: "fake-sol", messages: [user("hello there")] };
