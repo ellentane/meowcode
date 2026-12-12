@@ -18,7 +18,7 @@ export function sh(cmd, args, opts = {}) {
     cwd: opts.cwd ?? REPO, env: { ...process.env, NODE_PATH, ...opts.env }, input: opts.input,
     timeout: opts.timeout, maxBuffer: 1 << 30, stdio: opts.inherit ? "inherit" : ["pipe", "pipe", "pipe"],
   });
-  const out = { status: r.status ?? (r.signal ? 128 : 1), stdout: r.stdout?.toString() ?? "", stderr: r.stderr?.toString() ?? "" };
+  const out = { status: r.status ?? (r.signal ? 128 : 1), signal: r.signal ?? null, stdout: r.stdout?.toString() ?? "", stderr: r.stderr?.toString() ?? "" };
   if (out.status !== 0 && !opts.allowFail) {
     const tail = (out.stderr || out.stdout).trim().split("\n").slice(-8).join("\n");
     throw new Error(`${path.basename(cmd)} ${args.slice(0, 3).map((a) => path.basename(String(a))).join(" ")} failed (${out.status})${tail ? `:\n${tail}` : ""}`);

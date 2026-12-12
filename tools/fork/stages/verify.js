@@ -134,6 +134,9 @@ const STARTUP_MS = 300;
 // under $HOME as `~/...`, and the yolo gate guards a /var/tmp that holds the session's cwd).
 const TEST_WORKERS = 2;
 const TEST_MEMORY = "10G";
+// The whole suite took 5 min 40 s on its two workers at the end of 2026; a run is stopped at
+// twice the time it needs, and says that it was stopped rather than which tests it hadn't finished.
+const TEST_TIMEOUT_MS = 12 * 60_000;
 function testCommand() {
   const bun = ["bun", "test", `--parallel=${TEST_WORKERS}`, `--timings=${at("test-timings.json")}`, "--update-timings", "test/"];
   const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", `MemoryMax=${TEST_MEMORY}`, "-p", "MemorySwapMax=0"];
@@ -208,7 +211,8 @@ export function verify(bin, { version, buildId, tree }) {
         const [cmd, args] = testCommand();
         const env = suiteEnv(process.env, { NODE_PATH, TMPDIR: tmp, MEOWCODE_SRC: tree, MEOWCODE_BIN: bin, MEOWCODE_REWIND_BIN: bin, MEOWCODE_REWIND_PYTHON: python() });
         config = env.CLAUDE_CONFIG_DIR;
-        const r = sh("env", ["-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), cmd, ...args], { allowFail: true, cwd: REPO, timeout: 5 * 60_000 });
+        const r = sh("env", ["-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), cmd, ...args], { allowFail: true, cwd: REPO, timeout: TEST_TIMEOUT_MS });
+        if (r.signal) return [false, `the suite was stopped by ${r.signal} after ${TEST_TIMEOUT_MS / 60_000} minutes or at the memory cap, before it finished`];
         const report = testsReport(`${r.stdout ?? ""}\n${r.stderr ?? ""}`);
         if (r.status !== 0) {
           for (const name of report.failing) log(`verify tests: (fail) ${name}`);
