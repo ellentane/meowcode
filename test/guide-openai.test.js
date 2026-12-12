@@ -1,7 +1,7 @@
 // guide-openai: the OpenAI side of the subagent guide. The pages are recorded in
 // test/fixtures/guide-docs/openai (never the network).
-import { userInfo } from "node:os";
 import "./support/provider-env.js";
+import { userInfo } from "node:os";
 import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
