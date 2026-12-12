@@ -1,5 +1,6 @@
 // What the guide tests share: the model step's stand-in, scratch directories and repositories, and
 // a fetch that serves the recorded docs pages of all three vendors (never the network).
+import { userInfo } from "node:os";
 import { afterAll, expect } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -80,7 +81,7 @@ export function bothFetch() {
   const fetched = [];
   const impl = async (url, opts) => {
     fetched.push(url);
-    expect(opts.headers["user-agent"]).not.toMatch(/meow|alice/i);
+    expect(opts.headers["user-agent"]).not.toMatch(new RegExp(`meow|${userInfo().username}`, "i"));
     const file = fileFor(url);
     if (!file || !fs.existsSync(path.join(FIXTURES, file))) return new Response("not found", { status: 404 });
     return new Response(fs.readFileSync(path.join(FIXTURES, file), "utf8"));

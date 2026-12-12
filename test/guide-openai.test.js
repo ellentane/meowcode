@@ -1,5 +1,6 @@
 // guide-openai: the OpenAI side of the subagent guide. The pages are recorded in
 // test/fixtures/guide-docs/openai (never the network).
+import { userInfo } from "node:os";
 import "./support/provider-env.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
@@ -121,7 +122,7 @@ describe("getDoc", () => {
   test("sends the generic headers and returns the text", async () => {
     let seen;
     const text = await getDoc("https://x/y.md", async (url, opts) => { seen = { url, opts }; return new Response("body"); });
-    expect(text).toBe("body"); expect(seen.opts.headers).toEqual(DOC_HEADERS); expect(DOC_HEADERS["user-agent"]).not.toMatch(/meow|alice/i);
+    expect(text).toBe("body"); expect(seen.opts.headers).toEqual(DOC_HEADERS); expect(DOC_HEADERS["user-agent"]).not.toMatch(new RegExp(`meow|${userInfo().username}`, "i"));
     expect(seen.opts.signal).toBeInstanceOf(AbortSignal);                // the 20 s timeout
   });
   test("a non-2xx answer throws with the url and status", async () => {

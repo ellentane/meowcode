@@ -1,5 +1,6 @@
 // guide: the subagent guide's model entries, generated from Anthropic's docs. The docs are pages
 // recorded in test/fixtures/guide-docs (never the network), the model step a stand-in.
+import { userInfo } from "node:os";
 import "./support/provider-env.js";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -22,7 +23,7 @@ function docsFetch() {
   const fetched = [];
   const impl = async (url, opts) => {
     fetched.push(url);
-    expect(opts.headers["user-agent"]).not.toMatch(/meow|alice/i);
+    expect(opts.headers["user-agent"]).not.toMatch(new RegExp(`meow|${userInfo().username}`, "i"));
     let m;
     const file = url === LLMS_URL ? "llms.txt"
       : url === OVERVIEW_URL ? "models-overview.md"
