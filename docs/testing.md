@@ -65,6 +65,8 @@ TMPDIR=$(mktemp -d) bun tools/screens/capture.js yolo   # one
 bun tools/screens/sprite.js                             # the cat strip
 ```
 
+The GIF of the cat comes from [`tools/screens/kitty-gif.js`](../tools/screens/kitty-gif.js). A screen of cells can't show kitty's images, so this one opens a real kitty window on Hyprland, runs a scripted session in it against the fake provider and records the window with `wf-recorder`. The cat isn't scripted there: it reacts to the session's own searches and reads.
+
 The sessions' throwaway homes go under `TMPDIR`, so remove that directory afterwards.
 
 It needs a built binary (the installed one by default, or `MEOWCODE_BIN`) and Python with `pyte`. It runs with a throwaway home and config, so it never needs an account.

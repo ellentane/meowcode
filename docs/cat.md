@@ -8,7 +8,7 @@ The art is the 1990 neko sprite: Masayuki Koba's xneko, as carried on in Tatsuya
 
 ## Two ways to draw a cat
 
-<!-- GIF slot: a short recording of the cat in kitty goes here, as docs/assets/cat-kitty.gif. See the main README's notes. -->
+<p align="center"><img src="assets/cat-kitty.gif" alt="The cat in a kitty window, pacing while the model works" width="760"></p>
 
 **In kitty**, or any terminal that answers the kitty graphics probe, the cat is a real image placed over the text at pixel precision ([`kitty-view.js`](../customize/added/src/meow-pet/kitty-view.js)). It can stand on top of a block of text or the prompt box and walk across it, so a full screen doesn't hide it.
 

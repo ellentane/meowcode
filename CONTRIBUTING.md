@@ -61,4 +61,4 @@ No upstream code in any form: no extracted trees, no release binaries, no snippe
 
 ## Screenshots
 
-The screens in `docs/assets/` come from `tools/screens/`. They run a built binary under a pty against the fake provider, so they need no account, and they draw the screen as SVG. If a change alters what a screen shows, run `TMPDIR=$(mktemp -d) bun tools/screens/capture.js <name>` and commit the new SVG.
+The screens in `docs/assets/` come from `tools/screens/`. They run a built binary under a pty against the fake provider, so they need no account, and they draw the screen as SVG. If a change alters what a screen shows, run `TMPDIR=$(mktemp -d) bun tools/screens/capture.js <name>` and commit the new SVG. The one moving picture, `docs/assets/cat-kitty.gif`, is a real kitty window recorded on Hyprland by `bun tools/screens/kitty-gif.js`, with the same fake provider and a throwaway home; it needs `wf-recorder`, `ffmpeg` and `gifski`.
