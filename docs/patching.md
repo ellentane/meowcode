@@ -33,7 +33,7 @@ Customize runs the patches in filename order after the rebrand, and every patch 
 | Numbers | Area |
 |---|---|
 | 01 | a prompt-cache fix: upstream marked a system block for global caching after the tool definitions, and the API answered 400 |
-| 10 to 16 | the mascot, the welcome scene, the pastel theme and syntax colours, the cooking cat in the mods guide |
+| 10, 11, 13 to 16 | the mascot, the welcome scene, the pastel theme and syntax colours, the cooking cat in the mods guide |
 | 12, 34, 35 | running on stock Bun: a pure-JS `CellSegmenter`, ripgrep from `PATH`, embedded native addons |
 | 30 to 33 | small fixes and looks: duplicate slash-command rows, the spinner glyphs, auto mode in pink |
 | 40 to 48 | `/update`, upstream's docs links out of the UI, the build id in `--version`, no upstream updater, `/restart`, the dialog scrim, yolo mode |
