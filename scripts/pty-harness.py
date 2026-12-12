@@ -37,7 +37,7 @@ ST = b"\x1b\\"
 # (pattern, reply). `reply` may be a callable(match, harness) -> bytes.
 QUERIES = [
     (re.compile(rb"\x1b\[>0?q"), b"\x1bP>|pty-harness 1.0" + ST),  # XTVERSION
-    (re.compile(rb"\x1b\[0?c"), b"\x1b[?62;4;22c"),  # primary DA
+    (re.compile(rb"\x1b\[0?c"), b"\x1b[?62;22c"),  # primary DA: no 4, pyte draws no sixel
     (re.compile(rb"\x1b\[>0?c"), b"\x1b[>41;380;0c"),  # secondary DA
     (re.compile(rb"\x1b\[\?u"), b"\x1b[?0u"),  # kitty keyboard flags
     (re.compile(rb"\x1b_G([^\x1b]*?)\x1b\\"),  # kitty graphics
