@@ -45,7 +45,8 @@ describe.skipIf(!present)("patch 90 on the built tree", () => {
     seedGoogle(configDir);
     await freshCatalog();
     try {
-      const readDoc = await linked("Reads a file from the local filesystem. You can access any file directly by using this tool.");
+      // the edit-reminder constant is a template over two lines, which the linker cannot lift
+      const readDoc = await linked("Reads a file from the local filesystem. You can access any file directly by using this tool.", { FILE_READ_REMINDER: "" });
       const gemini = readDoc("gemini-4-neon", "- hint", false);
       expect(gemini).toContain("\n- This tool can read audio files (wav, mp3,");
       expect(gemini.split("This tool can read audio files").length - 1).toBe(1);
@@ -109,7 +110,10 @@ describe.skipIf(!PYTE)("media through the built binary", () => {
     await session(["--model", "gemini-4-neon"], { ...BASE(), ...env }, async (tui) => {
       await tui.type("listen to tone.wav and watch clip.mp4");
       await tui.waitFor((s) => s.includes("HEARD_AND_SEEN"), "the answer", 60000);
-      const screen = await tui.screen();
+      // the two parallel reads fold into "Read 2 files"; the transcript (ctrl+o) shows each result
+      expect(await tui.screen()).toContain("Read 2 files");
+      tui.send("\x0f");
+      const screen = await tui.waitFor((s) => s.includes("Read video"), "the transcript", 10000);
       expect(screen).toMatch(/Read audio \(3\.9 KB\)/);
       expect(screen).toMatch(/Read video \(3\.3 KB\)/);
     });
@@ -119,27 +123,32 @@ describe.skipIf(!PYTE)("media through the built binary", () => {
     expect(readDescription(decl, "Read")).toContain("This tool can read audio files (wav, mp3,");
     // the results, the fixed model turn, then the media as inlineData with their mime types
     const contents = q2.body.request.contents;
+    // the reads run in parallel, so their results come in either order; the media follow that order
     const inline = contents.flatMap((c) => c.parts.filter((p) => p.inlineData).map((p) => ({ role: c.role, ...p.inlineData })));
-    expect(inline).toEqual([
+    expect([...inline].sort((a, b) => a.mimeType.localeCompare(b.mimeType))).toEqual([
       { role: "user", mimeType: "audio/wav", data: WAV.toString("base64") },
       { role: "user", mimeType: "video/mp4", data: MP4.toString("base64") },
     ]);
     const responses = contents.flatMap((c) => c.parts.filter((p) => p.functionResponse)).map((p) => p.functionResponse.response.output);
-    expect(responses).toEqual([
+    expect([...responses].sort()).toEqual([
       `Audio file read: ${wav} (3.9 KB, audio/wav). The audio itself follows.`,
       `Video file read: ${mp4} (3.3 KB, video/mp4). The video itself follows.`,
     ]);
+    const order = responses.map((r) => (r.startsWith("Audio") ? [`Audio file ${wav}:`, "audio/wav"] : [`Video file ${mp4}:`, "video/mp4"]));
     const at = contents.findIndex((c) => c.role === "model" && c.parts.length === 1 && c.parts[0].text === MEDIA_ACK);
     expect(at).toBeGreaterThan(0);
-    expect(contents[at + 1].parts.map((p) => p.text ?? p.inlineData.mimeType)).toEqual([`Audio file ${wav}:`, "audio/wav", `Video file ${mp4}:`, "video/mp4"]);
+    expect(contents[at + 1].parts.map((p) => p.text ?? p.inlineData.mimeType)).toEqual(order.flat());
     // nothing of it went to the first-party face
     expect(JSON.stringify(fake.requests("anthropic"))).not.toContain("meow_media");
   }, 120000);
 
   test("a session on one of upstream's models reads the wav as today: the binary-file refusal", async () => {
     seedGoogle(home.configDir);   // signed in to Google too: the acting model decides, not the sign-in
-    fake.script("anthropic", { ...claudeReply({ tool: { id: "toolu_m1", name: "Read", input: { file_path: wav } } }), match: "listen to tone.wav", model: "opus" });
-    fake.script("anthropic", { ...claudeReply({ text: "REFUSED_AS_TODAY" }), model: "opus" });
+    // the session title is asked of the same model with the prompt inside it, so it gets its own
+    // reply first: the main loop's prompt never holds "Write the title"
+    fake.script("anthropic", claudeReply({ text: "Tone" }), { match: "Write the title" });
+    fake.script("anthropic", claudeReply({ tool: { id: "toolu_m1", name: "Read", input: { file_path: wav } } }), { match: "listen to tone.wav", model: "opus" });
+    fake.script("anthropic", claudeReply({ text: "REFUSED_AS_TODAY" }), { model: "opus" });
     await session(["--model", "claude-opus-5-5"], BASE(), async (tui) => {
       await tui.type("listen to tone.wav");
       await tui.waitFor((s) => s.includes("REFUSED_AS_TODAY"), "the answer", 60000);
