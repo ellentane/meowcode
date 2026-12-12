@@ -2,7 +2,7 @@
 // DOCS_FACTS: each model's facts as its page states them (absent fields left out; modalities is the list of input
 // kinds). FOREIGN_DOCS: the subagent guide's entries, advice condensed from the vendor's prompting guide (null when it
 // has none).
-export const FOREIGN_DOCS_INPUTS = {"openai":"efce2f1d9b735b39","google":"17c1e1ecec8363dc"};
+export const FOREIGN_DOCS_INPUTS = {"openai":"7d614b0f51955c91","google":"72b83cb4d1f9025e"};
 export const DOCS_FACTS = {
   "gpt-6.2-sol": {
     "provider": "openai",
@@ -206,13 +206,13 @@ export const FOREIGN_DOCS = [
     "id": "gpt-6.2-astra",
     "name": "GPT-6.2 Astra",
     "plan": "ChatGPT plan",
-    "description": "Our most capable model for your hardest projects, from start to finish.",
+    "description": "A reasoning model for coding, computer use, and document editing.",
     "page": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
     "advice": {
-      "useFor": "the most demanding subagent work, such as hard multi-step engineering or research projects that need to be carried from start to finish.",
-      "notFor": "focused, high-volume work like classification, extraction or routing (use haiku), or complex work where lower cost matters more than peak capability (use sonnet or opus).",
-      "failureModes": "it can keep stopping to ask for approval before it proceeds. Tell it in the brief to act on its own and carry the task through to completion without waiting for confirmation.",
-      "effort": "low is its lightest setting, so use it for well-scoped steps. Use medium or high for typical hard tasks, and xhigh for the most demanding long-horizon problems."
+      "useFor": "the most demanding coding, computer use and document editing tasks, where the extra reasoning is worth the cost.",
+      "notFor": "focused, high-volume tasks like classification, extraction or routing, which go to haiku, and complex work that should cost less, which goes to sonnet.",
+      "failureModes": "it can keep stopping to ask for approval before it acts. Tell it in the brief to carry the task through to the end on its own and to report back only when it is done or truly blocked.",
+      "effort": "low is its lowest level, so use it for simpler steps and compare the results on typical tasks. Raise the effort to high or xhigh as the work gets more demanding."
     }
   },
   {
@@ -296,13 +296,13 @@ export const FOREIGN_DOCS = [
     "id": "gemini-4-neon",
     "name": "Gemini 4 Neon",
     "plan": "Antigravity plan",
-    "description": "Frontier-level intelligence with fast end-to-end task completion across complex software engineering, knowledge work",
+    "description": "Frontier-level intelligence with fast end-to-end task completion across complex software engineering and knowledge work",
     "page": "https://aistudio.google.com/docs/models/gemini-4-neon",
     "advice": {
-      "useFor": "complex coding, agentic execution with tool calls, and multimodal knowledge work; it also handles interactive coding, live UI prototyping and high-throughput processing at lower effort.",
-      "notFor": "simple fact lookups, classification and text or JSON extraction at volume, which go to haiku because they are cheaper there and deep thinking on them can overthink.",
-      "failureModes": "at xhigh it can overthink simple prompts or run out of output before answering, so keep xhigh for hard problems. When the subagent must write long output, tell it in the brief to think briefly.",
-      "effort": "low for fast, high-throughput processing, medium for interactive coding, UI prototyping and quick tool calls, high for most complex coding and agentic work, and xhigh only for hard multi-step problems where high falls short."
+      "useFor": "complex coding, agentic execution with many tool calls, and multimodal knowledge work; also fast, high-throughput passes at low effort, where it stays capable on agentic tasks.",
+      "notFor": "high-volume classification, extraction and routing, which go to haiku, since this model has no near-off thinking setting and spends more reasoning on them than they need.",
+      "failureModes": "at xhigh it overthinks simple prompts such as text or JSON extraction and can run out of output before it answers. Pick high for those, and for long outputs tell it in the brief to think briefly.",
+      "effort": "low for fast lookups and bulk processing, medium for interactive coding, quick prototypes and latency-sensitive tool calls, high (its default) for most complex coding and agentic work, xhigh only for hard multi-step problems where high falls short."
     }
   },
   {
