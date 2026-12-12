@@ -82,24 +82,25 @@ suite("encoding", () => {
 });
 
 suite("fitting", () => {
+  // made in the tests: a skipped suite still runs its body, where the tree isn't loaded
   const img = solid(20, 30, [[5, 5, [9, 9, 9]], [14, 24, [9, 9, 9]]]);
-  const box = opaqueBox(img);
+  const box = () => opaqueBox(img);
   const all = () => true;
   test("the opaque box is cut out of the picture", () => {
-    expect(box).toEqual({ x: 5, y: 5, w: 10, h: 20 });
+    expect(box()).toEqual({ x: 5, y: 5, w: 10, h: 20 });
   });
   test("the offset inside the first cell, and the cells its sixel bands cover", () => {
-    const spot = fitSixel(23, 30, img, box, grid, all);
+    const spot = fitSixel(23, 30, img, box(), grid, all);
     // opaque part at (28, 35): column 2 offset 8, row 1 offset 15; 15 + 20 = 35 px, 36 in bands: 2 rows
     expect(spot).toEqual({ col: 2, row: 1, X: 8, Y: 15, src: { x: 5, y: 5, w: 10, h: 20 }, cols: 2, rows: 2 });
   });
   test("rows it may not use are cut off, above and below", () => {
-    const top = fitSixel(23, 30, img, box, grid, (r) => r >= 2);
+    const top = fitSixel(23, 30, img, box(), grid, (r) => r >= 2);
     expect(top).toMatchObject({ row: 2, Y: 0, src: { y: 10, h: 15 } });
-    const bottom = fitSixel(23, 30, img, box, grid, (r) => r <= 1);
+    const bottom = fitSixel(23, 30, img, box(), grid, (r) => r <= 1);
     expect(bottom.rows).toBe(1);
     expect(bottom.Y + bottom.src.h).toBeLessThanOrEqual(18);
-    expect(fitSixel(23, 30, img, box, grid, () => false)).toBeNull();
+    expect(fitSixel(23, 30, img, box(), grid, () => false)).toBeNull();
   });
 });
 
