@@ -37,15 +37,15 @@ None of this was necessary, and the cat is bigger than the effort router. [cat.m
 
 ## November: settling in
 
-`/rewind last` arrived on the 13th. The effort router took most of the 23rd. Before it was allowed to change anything, an offline replay of 400 recorded steps against a stronger model's labels picked its defaults. It ships off, with a shadow mode for watching it decide without letting it act.
+`/rewind last` arrived on the 13th, and the effort router on the 23rd. Before it was allowed to change anything, an offline replay of 400 recorded steps against a stronger model's labels picked its defaults. It ships off, with a shadow mode for watching it decide without letting it act.
 
 On the 24th the subagent guide stopped being hand-written. Its model entries are now generated from Anthropic's public docs, and only the benchmark scores are kept by hand, each tagged with the exact model it was measured on.
 
 ## December 1–12: other providers, and the end of the road
 
-In the first week of December, GPT and Gemini models joined as main models, behind a seam that makes them look like the Messages API to upstream. Most of the effort went into keeping the prompt cache intact, since a translation that changes one byte of an old message makes every request pay full price. [providers/README.md](providers/README.md).
+In the first two weeks of December, GPT and then Gemini models joined as main models, behind a seam that makes them look like the Messages API to upstream. Most of the effort went into keeping the prompt cache intact, since a translation that changes one byte of an old message makes every request pay full price. [providers/README.md](providers/README.md).
 
-On December 9, the newest release made the pipeline do something silly. Upstream had started building with Bun's `--aot` flag, so the binary's JavaScript records were empty. Extract happily wrote 0-byte modules, names named nothing, customize failed every patch, and the pipeline started a paid repair agent to fix patches against empty files. Extract now checks for that first and stops.
+On December 9, the newest release made the pipeline do something silly. Upstream had started building with Bun's `--aot` flag, so the binary's JavaScript records were empty. Extract happily wrote empty modules, names named nothing, customize failed, and the pipeline started a paid repair agent to fix patches against empty files. Extract now checks for that first and stops.
 
 There is no JavaScript left to patch in those releases, so Meowcode is pinned to 2.1.337, the last release that has it. [The investigation](experiments/2026-12-09-aot-upstream-options.md) covers what an AOT binary still exposes and what could come next.
 
