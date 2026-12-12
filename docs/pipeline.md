@@ -29,7 +29,7 @@ The 2.1.337 linux-x64 binary is 428 MB. If stock Claude Code has already downloa
 
 A Bun standalone executable keeps its program in an ELF section called `.bun`: a payload, an offsets struct and a trailer that reads `---- Bun! ----`. [`stages/extract.py`](../tools/fork/stages/extract.py) reads the section with `objcopy`, walks the 52-byte module records and writes each module's name and source. For 2.1.337 that is 4,486 files: 4,235 JavaScript modules plus the assets, skills and native addons the binary embeds.
 
-This is also where the pipeline stops for a release it can't use. A release compiled with `bun --aot` has empty JavaScript records and a `BUNAOT01` image ahead of them, and extract exits with that reason before anything else runs. See [Why 2.1.337](#why-2137).
+This is also where the pipeline stops for a release it can't use. A release compiled with `bun --aot` has empty JavaScript records and a `BUNAOT01` image ahead of them, and extract exits with that reason before anything else runs. See [Why 2.1.337](#why-21337).
 
 ## un-minify and normalize
 
