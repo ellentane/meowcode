@@ -75,7 +75,7 @@ Keep the version in the update command. With no version it goes for the newest r
 
 <p align="center"><img src="docs/assets/cat-kitty.gif" alt="The cat pacing in a kitty window while the model searches, reads and answers" width="760"></p>
 
-The cat is the 1990 neko sprite (Masayuki Koba's xneko, as carried on in Tatsuya Kato's public-domain oneko), painted in your theme's colours. In kitty it is a real image that walks over the text. Elsewhere it is drawn in block characters. It paces while the model works, pounces when a shell command starts, reads along during a file read, and sits by the prompt with a `?` when the session needs you. There is one cat per machine, shared by every window, and on Hyprland it walks from one window to the next.
+The cat is the 1990 neko sprite (Masayuki Koba's xneko, as carried on in Tatsuya Kato's public-domain oneko), painted in your theme's colours. In kitty, Ghostty and WezTerm it is a real image that walks over the text, and in sixel terminals (foot, xterm, Windows Terminal, iTerm2) the same picture sits on the blank space. Terminals with neither get a smaller cat drawn in block characters. It paces while the model works, pounces when a shell command starts, reads along during a file read, and sits by the prompt with a `?` when the session needs you. There is one cat per machine, shared by every window, and on Hyprland it walks from one window to the next.
 
 <p align="center">
   <img src="docs/assets/cat-command.svg" alt="The /cat command: naming the cat Miso, petting it, rolling it a yarn ball, and asking how it is" width="680">

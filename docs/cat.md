@@ -6,13 +6,15 @@ Meowcode has a cat. It lives in your terminal and reacts to what the model is do
 
 The art is the 1990 neko sprite: Masayuki Koba's xneko, as carried on in Tatsuya Kato's oneko, which is public domain. [`tools/neko/neko-sheet.py`](../tools/neko/neko-sheet.py) turns the original frames into grids of roles, such as outline, fill and eye, and adds a collar and a bell on the way. At runtime [`neko.js`](../customize/added/src/meow-pet/neko.js) paints those roles in your theme's colours at a whole-number scale, so the cat stays as crisp as the original 32×32 art. The strip above was painted by the same code, through [`tools/screens/sprite.js`](../tools/screens/sprite.js).
 
-## Two ways to draw a cat
+## Three ways to draw a cat
 
 <p align="center"><img src="assets/cat-kitty.gif" alt="The cat in a kitty window, pacing while the model works" width="760"></p>
 
-**In kitty**, or any terminal that answers the kitty graphics probe, the cat is a real image placed over the text at pixel precision ([`kitty-view.js`](../customize/added/src/meow-pet/kitty-view.js)). It can stand on top of a block of text or the prompt box and walk across it, so a full screen doesn't hide it.
+**In kitty**, Ghostty, WezTerm, Konsole or any terminal that answers the kitty graphics probe, the cat is a real image placed over the text at pixel precision ([`kitty-view.js`](../customize/added/src/meow-pet/kitty-view.js)). It can stand on top of a block of text or the prompt box and walk across it, so a full screen doesn't hide it.
 
-**Everywhere else**, including tmux, it is the same cat in block characters ([`cell-view.js`](../customize/added/src/meow-pet/cell-view.js)), drawn only on blank cells so it never covers anything you need to read.
+**With sixel graphics**, in foot, xterm, Windows Terminal, iTerm2, mlterm, VS Code's terminal and tmux 3.4 or later, it is the same picture drawn as a sixel image ([`sixel-view.js`](../customize/added/src/meow-pet/sixel-view.js)). The terminal says so in its answer to DA1, a query the renderer sends anyway. A sixel image lives in the cells it covers: text written there wipes it and a scroll carries it along. So this cat only stands on blank cells, and before the next frame moves it or changes what is under it, its old picture is erased with ECH. The frame is then written, scrolling if it has to, with no cat in it to leave behind, and the cat is drawn again after it.
+
+**Everywhere else**, such as Alacritty, GNOME Terminal and the Linux console, it is the same cat in block characters ([`cell-view.js`](../customize/added/src/meow-pet/cell-view.js)), drawn only on blank cells so it never covers anything you need to read. The neko art needs its full 32 pixels to read as a cat, which in text cells would be fifteen columns by fourteen rows, so the text cat is the mascot's smaller drawing instead.
 
 <p align="center"><img src="assets/text-terminal.svg" alt="The Meowcode welcome screen with the cat drawn in block characters, asleep above the prompt, a small z floating over it" width="700"><br><sub>The welcome screen in a terminal without kitty or sixel images.</sub></p>
 
