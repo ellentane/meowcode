@@ -1,8 +1,7 @@
 # Effort router replay
 
 A dev tool, not shipped. It replays steps recorded in your own transcripts through the effort
-router's candidate models and scores them against a reference judge, as spec §6
-(`docs/superpowers/specs/2026-11-23-effort-router-design.md`) describes.
+router's candidate models and scores them against a reference judge, as the effort router's design describes.
 
 ```sh
 bun tools/router-eval/replay.js sample   # draw ~400 steps as whole turns

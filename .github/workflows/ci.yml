@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: oven-sh/setup-bun@v2.0.2
+        with:
+          bun-version: 1.4.5
+      # the names map replays only on the babel the lockfile pins, so install exactly that
+      - name: install the babel toolchain
+        run: bun install --frozen-lockfile
+        working-directory: tools/deminify
+      - name: brand rules
+        run: bun test test/rebrand.test.js
+      # Without an upstream tree (MEOWCODE_SRC) or a binary (MEOWCODE_BIN), the tests that need
+      # one skip themselves.
+      - name: unit tests
+        run: bun test --parallel=3 ./test/*.test.js
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

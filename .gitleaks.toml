@@ -1,0 +1,14 @@
+# gitleaks settings for CI. Everything else uses the default rules.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Generated maps and one fake key, checked by hand"
+paths = [
+  # random bundle chunk names (chunk-05csty2h.js) next to paths that say "auth" or "key"
+  '''tools/deminify/chunk-map\.json''',
+  # the names map: chunk names next to identifiers like keyBag
+  '''tools/fork/names-maps/.*\.json''',
+]
+# the made-up key the router log's redaction test feeds in
+regexes = ['''sk_live_abcdefghijklmnopqrstuv''']
