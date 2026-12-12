@@ -72,10 +72,20 @@ export function frame(name, { blink = false, shades = false, tail = 0, ear = fal
     const ys = eyes.map(([, y]) => y), bottom = Math.max(...ys), top = Math.min(...ys);
     for (const [x, y] of eyes) g[y][x] = blink && y === bottom ? INK : FILL;
     if (shades) {
-      const xs = eyes.map(([x]) => x), x0 = Math.min(...xs) - 1, x1 = Math.max(...xs) + 1;
-      for (let x = x0; x <= x1; x++) for (const y of [top, top + 1]) if (g[y][x] !== CLEAR) g[y][x] = SHADES;
-      if (g[top][x0 + 1] === SHADES) g[top][x0 + 1] = SHINE;
-      if (g[top][x1 - 2] === SHADES) g[top][x1 - 2] = SHINE;
+      // a lens over each eye, a pixel wider on each side and as tall, its lower corners cut; a
+      // bridge between them and an arm out to the outline along the top row; a glint in each lens
+      const mid = (Math.min(...eyes.map(([x]) => x)) + Math.max(...eyes.map(([x]) => x))) / 2;
+      const lenses = [eyes.filter(([x]) => x < mid), eyes.filter(([x]) => x > mid)].filter((e) => e.length).map((e) => {
+        const xs = e.map(([x]) => x);
+        return { x0: Math.min(...xs) - 1, x1: Math.max(...xs) + 1 };
+      });
+      const put = (x, y, v) => { if (g[y]?.[x] !== undefined && g[y][x] !== CLEAR && g[y][x] !== INK) g[y][x] = v; };
+      for (const { x0, x1 } of lenses) for (let y = top; y <= bottom; y++) for (let x = x0; x <= x1; x++) if (y < bottom || (x > x0 && x < x1)) put(x, y, SHADES);
+      const left = lenses[0].x0, right = lenses[lenses.length - 1].x1;
+      for (let x = left - 1; g[top][x] !== undefined && g[top][x] !== INK && g[top][x] !== CLEAR; x--) put(x, top, SHADES);
+      for (let x = right + 1; g[top][x] !== undefined && g[top][x] !== INK && g[top][x] !== CLEAR; x++) put(x, top, SHADES);
+      for (let x = left; x <= right; x++) put(x, top, SHADES);
+      for (const { x0 } of lenses) put(x0 + 1, top + 1, SHINE);
     }
   }
   return g;
