@@ -6,7 +6,7 @@
 // The cache file, <config dir>/providers/models-google.json:
 //   { version: 1, fetchedAt: <epoch ms>, rows: [GoogleListedRow], dropped?: [GoogleListedRow] }
 // GoogleListedRow = { id, displayName, contextWindow?, maxOutput?, effortLevels, defaultEffort,
-//                     imageInput, pdfInput }
+//                     imageInput, pdfInput, videoInput?, audioInput? }
 // `dropped` holds the rows an earlier list had and a later one left out, as they last were: the
 // registry still owns those ids, unlisted, so a restart never hands one to another route.
 import crypto from "node:crypto";
@@ -58,7 +58,20 @@ function groupRow(id, group, models, sorted) {
   row.imageInput = imageInput;
   // PDF input rides on image input (controller ruling 9)
   row.pdfInput = imageInput || rows.every((r) => isObject(r.supportedMimeTypes) && r.supportedMimeTypes["application/pdf"] === true);
+  // Video and audio input only where the list states it (supportsVideo, or a mime type of the
+  // kind); a row that states nothing leaves it to the docs facts (meow-models.js).
+  const videoInput = mediaStated(rows, "supportsVideo", "video/"), audioInput = mediaStated(rows, "supportsAudio", "audio/");
+  if (videoInput !== undefined) row.videoInput = videoInput;
+  if (audioInput !== undefined) row.audioInput = audioInput;
   return row;
+}
+
+// What every one of a group's rows states about a media kind: its boolean `flag` when all have one,
+// else true when all list a mime type starting `prefix`, else undefined (not stated).
+function mediaStated(rows, flag, prefix) {
+  if (rows.every((r) => typeof r[flag] === "boolean")) return rows.every((r) => r[flag] === true);
+  const listsKind = (r) => isObject(r.supportedMimeTypes) && Object.keys(r.supportedMimeTypes).some((type) => type.startsWith(prefix) && r.supportedMimeTypes[type] === true);
+  return rows.every(listsKind) ? true : undefined;
 }
 
 // A fetchAvailableModels body as the registry's rows: in agy's order (the first appearance of one
@@ -107,6 +120,8 @@ function cleanRow(raw) {
   row.defaultEffort = levels.includes(raw.defaultEffort) ? raw.defaultEffort : fallbackDefault(levels);
   row.imageInput = raw.imageInput === true;
   row.pdfInput = raw.pdfInput === true;
+  if (typeof raw.videoInput === "boolean") row.videoInput = raw.videoInput;
+  if (typeof raw.audioInput === "boolean") row.audioInput = raw.audioInput;
   return row;
 }
 

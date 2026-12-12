@@ -35,7 +35,7 @@ test("googleListedRows: Google groups only, in agy's order, with the list's limi
   const rows = googleListedRows(LIST);
   expect(rows.map(r => r.id)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]);
   expect(rows[0]).toEqual({ id: "gemini-4-neon", displayName: "Gemini 4 Neon", contextWindow: 1048576, maxOutput: 262144,
-    effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "high", imageInput: true, pdfInput: true });
+    effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "high", imageInput: true, pdfInput: true, videoInput: true });
   expect(rows[1]).toMatchObject({ displayName: "Gemini 4 Carbon", effortLevels: ["low", "medium", "high"], defaultEffort: "medium" });
   expect(rows[2]).toMatchObject({ displayName: "Gemini 4 Hydrogen", effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "high" });
   for (const junk of [null, {}, { groupedModels: 3 }]) expect(googleListedRows(junk)).toEqual([]);
@@ -260,7 +260,7 @@ test("the registry takes Google's listed rows; forced tool choice and effortPerR
   expect(openai.get("gpt-x").maxOutput).toBe(64000);
 });
 test("the conservative Google facts and its provider copy", () => {
-  expect(CONSERVATIVE.google).toEqual({ contextWindow: 128000, maxOutput: 32000, imageInput: false, pdfInput: false, imageLimits: null, effortPerRequest: false,
+  expect(CONSERVATIVE.google).toEqual({ contextWindow: 128000, maxOutput: 32000, imageInput: false, pdfInput: false, audioInput: false, videoInput: false, imageLimits: null, effortPerRequest: false,
     forcedToolChoice: false, parallelToolCalls: true, effortLevels: ["low", "medium", "high"], defaultEffort: "high", effortForm: "suffix+thinkingLevel" });
   expect(PROVIDERS.google).toMatchObject({ planLine: "Using Antigravity plan", manageUsageUrl: null, modelsCommand: "/gemini models" });
   expect([PROVIDERS.openai.modelsCommand, PROVIDERS.fake.modelsCommand]).toEqual(["/openai models", null]);

@@ -76,6 +76,10 @@ function fromSources(id, provider, facts, listedRow, hand, listed = !!listedRow)
     imageInput: listedRow?.imageInput ?? (modalities ? modalities.includes("image") : base.imageInput),
     // a provider's PDF input rides on its image input (OpenAI's does), so either kind gives it
     pdfInput: listedRow?.pdfInput ?? (modalities ? modalities.includes("pdf") || modalities.includes("image") : base.pdfInput),
+    // audio and video Read returns to a Gemini model (meow-gemini-media.js): the list's word where
+    // it states one (Antigravity's states video, not audio), else the docs page's input kinds
+    audioInput: listedRow?.audioInput ?? (modalities ? modalities.includes("audio") : base.audioInput),
+    videoInput: listedRow?.videoInput ?? (modalities ? modalities.includes("video") : base.videoInput),
     imageLimits: base.imageLimits,
     knowledgeCutoff: f?.knowledgeCutoff ?? hand?.knowledgeCutoff ?? null,
     forcedToolChoice: base.forcedToolChoice,
