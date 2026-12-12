@@ -154,7 +154,7 @@ describe.skipIf(!PYTE)("/usage with the other providers", () => {
     await start("sonnet", gemini.env);
     const full = usageTab(await openUsage((t) => /% used/.test(section(t, "Gemini") ?? ""), "the tab with both sections"));
     expect(full).toMatch(/ChatGPT/);
-    const norm = (t) => t.split("\n").map((l) => l.trimEnd()).join("\n").replace(/\$[\d.]+/g, "$N").trimEnd();
+    const norm = (t) => t.split("\n").map((l) => l.trimEnd()).join("\n").replace(/\$[\d.]+/g, "$N").replace(/\b\d+(?:\.\d+)?(ms|s|m)\b/g, "N$1").trimEnd(); // durations differ by the clock
     expect(norm(withoutSections(full))).toBe(norm(bare));
   }, 120000);
 });
