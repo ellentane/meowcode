@@ -16,6 +16,7 @@ fs.mkdirSync(path.join(PROJECT, ".git"), { recursive: true });
 fs.mkdirSync(path.join(PROJECT, "src"), { recursive: true });
 const IN_PROJECT = path.join(PROJECT, "src");
 // a repository outside the temp directories (everything under the fake home is in one)
+fs.mkdirSync(path.join(realHome, ".cache"), { recursive: true }); // a fresh CI runner has none
 const OTHER_REPO = fs.mkdtempSync(path.join(realHome, ".cache", "yolo-test-repo-"));
 fs.mkdirSync(path.join(OTHER_REPO, ".git"), { recursive: true });
 
