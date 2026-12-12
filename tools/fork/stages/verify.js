@@ -124,7 +124,8 @@ const STARTUP_MS = 300;
 // 16-thread machine at load ~10, peak RSS of the whole tree of processes: one process 76 s at
 // 2.3 GB, three 31-36 s at 2.5-3.3 GB, four 24-27 s at 3.6-4.1 GB. Since the provider work
 // several files peak at 2.7-3.8 GB each on their own, and three of them running at once went past
-// the cap, so two workers: slower, but two of the heaviest still fit under it.
+// the cap, so two workers: slower, but two of the heaviest still fit under it. With the Gemini
+// media round trip (3.3 GB on its own) two of them together came to 6.6-8 GB, so the cap is 10G.
 // The run is held to TEST_MEMORY in a systemd scope with no swap, so a test that runs away fails
 // verify with an out-of-memory kill of its own instead of drawing the system's OOM handling onto
 // the build; without a systemd user session it runs uncapped. Temp files go to a directory of
@@ -132,7 +133,7 @@ const STARTUP_MS = 300;
 // scope. It stays under the system's temp directory, as the tests expect (they print a path
 // under $HOME as `~/...`, and the yolo gate guards a /var/tmp that holds the session's cwd).
 const TEST_WORKERS = 2;
-const TEST_MEMORY = "8G";
+const TEST_MEMORY = "10G";
 function testCommand() {
   const bun = ["bun", "test", `--parallel=${TEST_WORKERS}`, `--timings=${at("test-timings.json")}`, "--update-timings", "test/"];
   const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", `MemoryMax=${TEST_MEMORY}`, "-p", "MemorySwapMax=0"];
