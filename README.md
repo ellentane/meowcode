@@ -17,7 +17,7 @@
 Meowcode is a fork of Claude Code, Anthropic's terminal coding agent. It has a new name, a pastel theme, a pixel cat that lives in the terminal and reacts to what the model does, and its own rules for subagents, effort and permissions, plus GPT and Gemini models from your own plans. It is an independent project, not affiliated with or endorsed by Anthropic.
 
 <p align="center">
-  <img src="docs/assets/welcome.svg" alt="Meowcode's welcome screen: the pink mascot, the version 2.1.337, and the text cat asleep above the prompt" width="760">
+  <img src="docs/assets/welcome.svg" alt="Meowcode's welcome screen: the pink mascot, the version 2.1.337, and the pixel cat asleep above the prompt" width="760">
 </p>
 
 ## There is no Claude Code in this repo

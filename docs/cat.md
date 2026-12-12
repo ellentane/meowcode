@@ -12,9 +12,9 @@ The art is the 1990 neko sprite: Masayuki Koba's xneko, as carried on in Tatsuya
 
 **In kitty**, or any terminal that answers the kitty graphics probe, the cat is a real image placed over the text at pixel precision ([`kitty-view.js`](../customize/added/src/meow-pet/kitty-view.js)). It can stand on top of a block of text or the prompt box and walk across it, so a full screen doesn't hide it.
 
-**Everywhere else**, including tmux, it is the same cat in block characters ([`cell-view.js`](../customize/added/src/meow-pet/cell-view.js)), drawn only on blank cells so it never covers anything you need to read. All the screenshots in these docs show this cat.
+**Everywhere else**, including tmux, it is the same cat in block characters ([`cell-view.js`](../customize/added/src/meow-pet/cell-view.js)), drawn only on blank cells so it never covers anything you need to read.
 
-<p align="center"><img src="assets/welcome.svg" alt="The Meowcode welcome screen with the text cat asleep above the prompt, a small z floating over it" width="700"></p>
+<p align="center"><img src="assets/text-terminal.svg" alt="The Meowcode welcome screen with the cat drawn in block characters, asleep above the prompt, a small z floating over it" width="700"><br><sub>The welcome screen in a terminal without kitty or sixel images.</sub></p>
 
 ## What it does tells you something
 
