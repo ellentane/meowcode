@@ -6,6 +6,8 @@ The TUI blocks at startup until the terminal answers XTVERSION, primary DA,
 the kitty keyboard query, the kitty graphics query, DECRQM 2026/1016 and
 `CSI 16 t`; this harness answers them the way a plain xterm-compatible
 terminal would, feeds everything else through pyte, and prints the screen.
+A Harness made with `kitty` set also shows kitty graphics (KittyGraphics),
+for test/support/pty-tui.js's screen captures.
 
     python3 scripts/pty-harness.py --cols 100 --rows 30 --seconds 8 \
         --keys '3:hello\\r' -- bun src/cli
@@ -40,9 +42,9 @@ QUERIES = [
     (re.compile(rb"\x1b\[0?c"), b"\x1b[?62;22c"),  # primary DA: no 4, pyte draws no sixel
     (re.compile(rb"\x1b\[>0?c"), b"\x1b[>41;380;0c"),  # secondary DA
     (re.compile(rb"\x1b\[\?u"), b"\x1b[?0u"),  # kitty keyboard flags
-    (re.compile(rb"\x1b_G([^\x1b]*?)\x1b\\"),  # kitty graphics
+    (re.compile(rb"\x1b_G([^\x1b]*?)\x1b\\"),  # kitty graphics: OK when the harness shows them
      lambda m, h: (b"\x1b_Gi=" + (re.search(rb"i=(\d+)", m.group(1)) or [None, b"0"])[1]
-                   + b";ENOTSUPPORTED" + ST) if b"a=q" in m.group(1) else b""),
+                   + (b";OK" if h.kitty else b";ENOTSUPPORTED") + ST) if b"a=q" in m.group(1) else b""),
     (re.compile(rb"\x1b\[\?(\d+)\$p"),  # DECRQM
      lambda m, h: b"\x1b[?" + m.group(1) + (b";2$y" if m.group(1) in (b"2026", b"1016", b"2004", b"1049") else b";0$y")),
     (re.compile(rb"\x1b\[16t"), lambda m, h: b"\x1b[6;%d;%dt" % (h.cell_h, h.cell_w)),
@@ -72,6 +74,126 @@ INCOMPLETE_RE = re.compile(
 )
 
 
+KITTY_RE = re.compile(rb"\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\")
+
+
+class KittyGraphics:
+    """What a kitty terminal would show of the graphics protocol: the images uploaded (a=t, a=T,
+    in chunks with m=1 .. m=0), the placements made (a=p, a=T) at the cursor's cell, and the
+    deletes (a=d). Placements move with the text when the screen scrolls and go when it is
+    cleared. Images are kept as the TUI sent them (format, compression, base64 data); a reader
+    of the screen decodes them."""
+
+    def __init__(self):
+        self.images = {}  # id -> {"f", "o", "s", "v", "data"}
+        self.placements = {}  # (id, pid) -> placement
+        self.loading = None  # the upload whose chunks are still coming: [keys, [data, ...]]
+
+    @staticmethod
+    def keys(control):
+        out = {}
+        for kv in control.decode("ascii", "replace").split(","):
+            k, _, v = kv.partition("=")
+            if k:
+                out[k] = v
+        return out
+
+    def apc(self, control, payload, cursor):
+        if self.loading is not None:
+            # a continuation chunk carries only m= (and q=)
+            keys, parts = self.loading
+            parts.append(payload)
+            if self.keys(control).get("m", "0") != "1":
+                self.loading = None
+                self.finish(keys, b"".join(parts), cursor)
+            return
+        keys = self.keys(control)
+        action = keys.get("a", "t")
+        if action in ("t", "T"):
+            if keys.get("m") == "1":
+                self.loading = (keys, [payload])
+            else:
+                self.finish(keys, payload, cursor)
+        elif action == "p":
+            self.place(keys, cursor)
+        elif action == "d":
+            self.delete(keys)
+
+    def finish(self, keys, data, cursor):
+        if keys.get("t", "d") != "d":
+            return  # files and shared memory: nothing the screen needs
+        iid = int(keys.get("i", "0"))
+        self.images[iid] = {"f": int(keys.get("f", "32")), "o": keys.get("o", ""),
+                            "s": int(keys.get("s", "0")), "v": int(keys.get("v", "0")),
+                            "data": data.decode("ascii")}
+        if keys.get("a") == "T":
+            self.place(keys, cursor)
+
+    def place(self, keys, cursor):
+        iid, pid = int(keys.get("i", "0")), int(keys.get("p", "0"))
+        if iid not in self.images:
+            return
+        num = lambda k: int(keys.get(k, "0"))
+        self.placements[(iid, pid)] = {
+            "id": iid, "pid": pid, "row": cursor.y, "col": cursor.x, "X": num("X"), "Y": num("Y"),
+            "x": num("x"), "y": num("y"), "w": num("w"), "h": num("h"),
+            "c": num("c"), "r": num("r"), "z": num("z"),
+        }
+
+    def delete(self, keys):
+        what = keys.get("d", "a")
+        if what in ("a", "A"):
+            self.placements.clear()
+            if what == "A":
+                self.images.clear()
+        elif what in ("i", "I"):
+            iid, pid = int(keys.get("i", "0")), int(keys.get("p", "0"))
+            for key in [k for k in self.placements if k[0] == iid and (not pid or k[1] == pid)]:
+                del self.placements[key]
+            if what == "I":
+                self.images.pop(iid, None)
+
+    def scroll(self, top, bottom, by):
+        """The lines top..bottom moved by `by` rows (-1: up, as on an index at the bottom)."""
+        for p in self.placements.values():
+            if top <= p["row"] <= bottom:
+                p["row"] += by
+
+    def state(self, cell):
+        """The live placements and the images they show, for the screen request."""
+        placed = sorted(self.placements.values(), key=lambda p: (p["z"], p["id"], p["pid"]))
+        return {"cell": list(cell), "placements": placed,
+                "images": {str(i): self.images[i] for i in {p["id"] for p in placed}}}
+
+
+def kitty_screen(kitty, *args):
+    """A pyte screen whose scrolls and clears move or delete kitty's placements, as in kitty."""
+
+    class Screen(pyte.Screen):
+        def index(self):
+            top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+            if self.cursor.y == bottom:
+                kitty.scroll(top, bottom, -1)
+            super().index()
+
+        def reverse_index(self):
+            top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+            if self.cursor.y == top:
+                kitty.scroll(top, bottom, 1)
+            super().reverse_index()
+
+        def erase_in_display(self, how=0, *a, **kw):
+            if how in (2, 3):
+                kitty.placements.clear()
+            super().erase_in_display(how, *a, **kw)
+
+        def reset(self):
+            kitty.placements.clear()
+            super().reset()
+
+    return Screen(*args)
+
+
 def parse_keys(spec):
     """'2.5:hello\\r' -> (2.5, b'hello\\r')"""
     delay, _, text = spec.partition(":")
@@ -81,8 +203,11 @@ def parse_keys(spec):
 class Harness:
     def __init__(self, args):
         self.cols, self.rows = args.cols, args.rows
-        self.cell_w, self.cell_h = 8, 16
-        self.screen = pyte.Screen(self.cols, self.rows)
+        self.cell_w, self.cell_h = getattr(args, "cell_w", 8), getattr(args, "cell_h", 16)
+        # with `kitty` set the terminal shows kitty graphics: it answers the graphics query with OK
+        # and keeps the images and placements (KittyGraphics) instead of dropping them
+        self.kitty = KittyGraphics() if getattr(args, "kitty", False) else None
+        self.screen = kitty_screen(self.kitty, self.cols, self.rows) if self.kitty else pyte.Screen(self.cols, self.rows)
         self.stream = pyte.ByteStream(self.screen)
         self.raw = bytearray()
         self.replies = []
@@ -112,13 +237,21 @@ class Harness:
         if not chunk:
             return
         self.fed += len(chunk)
-        kept = []
 
         def repl(mm):
             s = mm.group(0)
             return s if KEEP_PRIVATE_RE.match(s) else b""
 
-        self.stream.feed(FILTER_RE.sub(repl, chunk))
+        if not self.kitty:
+            self.stream.feed(FILTER_RE.sub(repl, chunk))
+            return
+        # the text up to each graphics command first, so a placement lands at the cursor's cell
+        at = 0
+        for m in KITTY_RE.finditer(chunk):
+            self.stream.feed(FILTER_RE.sub(repl, chunk[at:m.start()]))
+            self.kitty.apc(m.group(1), m.group(2) or b"", self.screen.cursor)
+            at = m.end()
+        self.stream.feed(FILTER_RE.sub(repl, chunk[at:]))
 
     def dump(self):
         lines = []

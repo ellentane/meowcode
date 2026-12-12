@@ -15,22 +15,24 @@ const PTY_PYTHON = [process.env.MEOWCODE_PTY_PYTHON, path.join(os.homedir(), ".l
   .filter(Boolean).find((py) => py === "python3" || fs.existsSync(py));
 // Whether the pty cases can run: a binary, and a python with pyte.
 export const PYTE = Boolean(BIN) && Bun.spawnSync([PTY_PYTHON, "-c", "import pyte"]).exitCode === 0;
-// A screen request with `styles` also gets each row's cells as [char, fg, bg, bold, reverse].
+// A screen request with `styles` also gets each row's cells as [char, fg, bg, bold, reverse], and
+// one with `kitty` the kitty graphics on screen (the harness's KittyGraphics.state()).
 const DRIVER = String.raw`
 import importlib.util, json, os, pty, select, signal, struct, sys, fcntl, termios
-harness_path, cols, rows = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-cmd = sys.argv[4:]
+harness_path, cols, rows, opts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), json.loads(sys.argv[4])
+cmd = sys.argv[5:]
 spec = importlib.util.spec_from_file_location("pty_harness", harness_path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 class Size: pass
 size = Size(); size.cols = cols; size.rows = rows
+size.cell_w, size.cell_h = opts["cell"]; size.kitty = opts["kitty"]
 h = mod.Harness(size)
 pid, fd = pty.fork()
 if pid == 0:
     os.environ.update({"TERM": "xterm-256color", "COLORTERM": "truecolor", "LINES": str(rows), "COLUMNS": str(cols)})
     os.execvp(cmd[0], cmd)
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 8, rows * 16))
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * h.cell_w, rows * h.cell_h))
 def emit(o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 def styles():
@@ -67,6 +69,8 @@ try:
                     o = {"screen": c["screen"], "text": "\n".join(h.screen.display)}
                     if c.get("styles"):
                         o["styles"] = styles()
+                    if c.get("kitty") and h.kitty:
+                        o["kitty"] = h.kitty.state((h.cell_w, h.cell_h))
                     emit(o)
 finally:
     if alive:
@@ -77,14 +81,16 @@ finally:
 `;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Starts BIN with `args` on a `cols` x `rows` terminal. The environment is baseEnv(configDir) plus
-// `env`.
-export function startTui({ args, env = {}, cwd, configDir, cols = 140, rows = 45 }) {
-  const proc = Bun.spawn([PTY_PYTHON, "-c", DRIVER, HARNESS, String(cols), String(rows), BIN, ...args], {
-    cwd, env: { ...baseEnv(configDir), ...env }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+// Starts BIN with `args` on a `cols` x `rows` terminal of `cell` pixel cells. The environment is
+// baseEnv(configDir) plus `env`. With `kitty` the terminal shows kitty graphics: the build is told
+// so (CLAUDE_CODE_FORCE_TERMINAL_IMAGES), and the screen keeps the images it places.
+export function startTui({ args, env = {}, cwd, configDir, cols = 140, rows = 45, cell = { w: 8, h: 16 }, kitty = false }) {
+  const opts = JSON.stringify({ cell: [cell.w, cell.h], kitty });
+  const proc = Bun.spawn([PTY_PYTHON, "-c", DRIVER, HARNESS, String(cols), String(rows), opts, BIN, ...args], {
+    cwd, env: { ...baseEnv(configDir), ...(kitty && { CLAUDE_CODE_FORCE_TERMINAL_IMAGES: "1" }), ...env }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
   const waiting = new Map();
-  let serial = 0, exited = false, last = "", lastStyled = { text: "", styles: [] };
+  let serial = 0, exited = false, last = "", lastStyled = { text: "", styles: [] }, lastKitty = null;
   (async () => {
     const decoder = new TextDecoder();
     let pending = "";
@@ -110,17 +116,21 @@ export function startTui({ args, env = {}, cwd, configDir, cols = 140, rows = 45
       waiting.delete(id);
       if (msg) {
         last = msg.text;
-        if (styles) lastStyled = { text: msg.text, styles: msg.styles };
+        if (msg.kitty) lastKitty = msg.kitty;
+        if (styles) lastStyled = { text: msg.text, styles: msg.styles, ...(kitty && { kitty: lastKitty }) };
       }
       resolve(styles ? lastStyled : last);
     });
-    command({ screen: id, ...(styles && { styles: true }) });
+    command({ screen: id, ...(styles && { styles: true }), ...(kitty && { kitty: true }) });
   });
   const tui = {
     send: (keys) => command({ send: keys }),
     screen: () => (exited ? Promise.resolve(last) : request(false)),
-    // The screen's text and, per row, its cells as [char, fg, bg, bold, reverse].
+    // The screen's text and, per row, its cells as [char, fg, bg, bold, reverse]; with `kitty`,
+    // also `kitty`: { cell: [w, h], placements, images } (the harness's KittyGraphics.state()).
     styled: () => (exited ? Promise.resolve(lastStyled) : request(true)),
+    // With `kitty`: the kitty graphics as of the last screen read ({ cell, placements, images }).
+    kitty: () => lastKitty,
     // Waits until `ready(screen)` holds, checking every 150 ms.
     async waitFor(ready, what, ms = 20000) {
       const until = Date.now() + ms;
