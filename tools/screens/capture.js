@@ -6,6 +6,7 @@
 // Every session runs in a throwaway home (lib.js) and talks to the test suite's fake provider
 // (test/support/fake-provider.js): the model's replies are scripted, the GPT and Gemini sign-ins
 // are the e2e tests' fake ones, and nothing reaches a network. MEOWCODE_BIN picks another build.
+// The terminal shows kitty graphics, so the cat is the image cat, except in text-terminal.svg.
 // Needs python with pyte, as the pty tests do.
 import { startFakeProvider } from "../../test/support/fake-provider.js";
 import { seedOpenAI } from "../../test/support/openai-env.js";
@@ -53,19 +54,27 @@ const fake = await startFakeProvider();
 const apiEnv = { ANTHROPIC_BASE_URL: fake.anthropicUrl, ANTHROPIC_API_KEY: KEY, ...NET_OFF };
 const prompt = (s) => /\/effort|shift\+tab to cycle/.test(s);
 
+// The first screen: the banner's mascot, and the living cat asleep on the prompt box. In a
+// terminal with kitty graphics the napping cat is an image with a z above it (an effect, placement
+// 2); without, it is the text cat, eyes shut (‿ ω ‿) below the banner, whose mascot blinks too.
+async function welcome({ kitty, name, title }) {
+  const home = makeHome({ config: approved });
+  const tui = session(home, { env: apiEnv, cols: 92, rows: 14, kitty, cat: [{ at: 2500, event: { type: "interact", action: "nap" } }] });
+  const napping = (s) => (kitty ? tui.kitty()?.placements.some((p) => p.pid === 2) : s.split("\n").slice(4).some((l) => /‿ ω ‿/.test(l)));
+  try {
+    await tui.waitFor((s) => prompt(s) && napping(s), "the napping cat", 30000);
+    await sleep(600);
+    const styled = await tui.styled();
+    console.log(textOf(styled));
+    save(name, toSvg(styled, { title }));
+  } finally { await tui.close(); home.cleanup(); }
+}
+
 const SHOTS = {
-  // The first screen: the banner's mascot, and the living cat asleep on the prompt box.
-  async welcome() {
-    const home = makeHome({ config: approved });
-    const tui = session(home, { env: apiEnv, cols: 92, rows: 14, cat: [{ at: 2500, event: { type: "interact", action: "nap" } }] });
-    try {
-      await tui.waitFor((s) => prompt(s) && /‿ ω ‿/.test(s), "the napping cat", 30000);
-      await sleep(600);
-      const styled = await tui.styled();
-      console.log(textOf(styled));
-      save("welcome", toSvg(styled, { title: "meowcode — ~/projects/cafe" }));
-    } finally { await tui.close(); home.cleanup(); }
-  },
+  welcome: () => welcome({ kitty: true, name: "welcome", title: "meowcode — ~/projects/cafe" }),
+
+  // The same screen in a terminal without kitty graphics: the cat in block characters.
+  text: () => welcome({ kitty: false, name: "text-terminal", title: "meowcode — a terminal without image support" }),
 
   // /cat: a name, a pet, the yarn ball, and how the cat is.
   async cat() {
@@ -148,17 +157,28 @@ const SHOTS = {
   },
 
   // /model with ChatGPT and Gemini signed in (the e2e tests' fake sign-ins and model lists): a tab
-  // per provider, opened on the tab of the session's model.
+  // per provider, opened on the tab of the session's model. The cat is sent to the right edge
+  // (twice: one chase gives up after six seconds), and the screen is taken once it stands still
+  // there, clear of the picker's text.
   async picker() {
     const home = makeHome({ config: approved });
     seedOpenAI(home.configDir);
     seedGoogle(home.configDir);
-    const tui = session(home, { args: ["--model", "gpt-6.2-sol"], env: apiEnv, cols: 100, rows: 30 });
+    const cat = [2500, 8000].map((at) => ({ at, event: { type: "interact", action: "spot", x: 990 } }));
+    const tui = session(home, { args: ["--model", "gpt-6.2-sol"], env: apiEnv, cols: 100, rows: 30, cat });
+    let was = "";
+    const aside = () => {
+      const p = tui.kitty()?.placements.find((q) => q.pid === 1);
+      const at = p ? `${p.row} ${p.col} ${p.X} ${p.Y}` : "";
+      const still = at === was;
+      was = at;
+      return p?.col >= 91 && still;
+    };
     try {
       await tui.waitFor(prompt, "prompt", 30000);
       await tui.type("/model");
       await tui.waitFor((s) => s.includes("Select model") && /Esc to cancel/.test(s), "the picker", 15000);
-      await sleep(800);
+      await tui.waitFor(aside, "the cat by the right edge", 20000);
       const styled = await tui.styled();
       console.log(textOf(styled));
       save("model-picker", toSvg(styled, { title: "meowcode — /model", rows: rowsBetween(styled, /▔▔▔/, /Esc to cancel/) }));

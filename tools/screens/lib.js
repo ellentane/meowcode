@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { inflateSync, deflateSync } from "node:zlib";
 
 export const REPO = path.resolve(import.meta.dirname, "../..");
 export const OUT = path.join(REPO, "docs/assets");
@@ -54,12 +55,14 @@ function catScript(home, moments) {
   return file;
 }
 
-// Starts the build in `home` on a cols x rows terminal. `cat` is the cat's script (the session's
-// own events never reach a scripted cat).
-export function session(home, { args = [], env = {}, cols = 100, rows = 30, cat = [] } = {}) {
+// Starts the build in `home` on a cols x rows terminal, its cells the SVG's (CELL_W x CELL_H
+// pixels). `cat` is the cat's script (the session's own events never reach a scripted cat). The
+// terminal shows kitty graphics, so the cat is the image cat, unless `kitty` is false: then it is
+// the text cat of a terminal without images.
+export function session(home, { args = [], env = {}, cols = 100, rows = 30, cat = [], kitty = true } = {}) {
   if (!PYTE) throw new Error(`no python with pyte, or no build at ${BIN}`);
   return startTui({
-    args, cols, rows, cwd: home.cwd, configDir: home.configDir,
+    args, cols, rows, cwd: home.cwd, configDir: home.configDir, cell: { w: CELL_W, h: CELL_H }, kitty,
     env: {
       HOME: home.home, XDG_RUNTIME_DIR: home.run, HYPRLAND_INSTANCE_SIGNATURE: "",
       DISABLE_AUTOUPDATER: "1", MEOWCODE_CAT: "on", MEOWCODE_CAT_SCRIPT: catScript(home, cat), ...env,
@@ -78,7 +81,9 @@ const TERM = {
     brightblack: "#6f6378", brightred: "#ff9cb5", brightgreen: "#a8e8bd", brightbrown: "#f5d59a", brightblue: "#a9c8ff", brightmagenta: "#f09ae6", brightcyan: "#a0e6e6", brightwhite: "#ffffff",
   },
 };
-const CELL_W = 9.6, CELL_H = 20, FONT = 15.6, PAD = 18, BAR = 34;
+// A cell is CELL_W x CELL_H pixels both in the SVG and in the terminal the build is told of, so a
+// kitty image's pixels are the SVG's.
+const CELL_W = 10, CELL_H = 20, FONT = 16.25, PAD = 18, BAR = 34;
 const colour = (c, fallback) => (!c || c === "default" ? fallback : /^[0-9a-f]{6}$/i.test(c) ? `#${c.toLowerCase()}` : TERM.named[c] ?? fallback);
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -148,13 +153,100 @@ function shapes(ch, x, y, fill) {
   return null;
 }
 
-// `styled` is the driver's { text, styles }: per row, cells of [char, fg, bg, bold, reverse].
-// `rows` picks the rows to draw ([from, to), default: the first through the last that holds
-// anything); `title` goes on the window's bar.
+// ---- kitty images as PNG ----------------------------------------------------------------------
+
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC[(c ^ b) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const len = Buffer.alloc(4), crc = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+// RGBA pixels -> a PNG file
+function png(w, h, rgba) {
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) rgba.copy(raw, y * (w * 4 + 1) + 1, y * w * 4, (y + 1) * w * 4);
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head[8] = 8; // bits per channel
+  head[9] = 6; // RGBA
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", head), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);
+}
+// An image as the harness kept it ({ f, o, s, v, data }: kitty's format, compression, size and
+// base64 payload) -> { w, h, png }, decoded once
+const decoded = new WeakMap();
+function decodeImage(src) {
+  if (!decoded.has(src)) decoded.set(src, decodeOnce(src));
+  return decoded.get(src);
+}
+function decodeOnce({ f, o, s, v, data }) {
+  let bytes = Buffer.from(data, "base64");
+  if (o === "z") bytes = inflateSync(bytes);
+  if (f === 100) return { w: bytes.readUInt32BE(16), h: bytes.readUInt32BE(20), png: bytes };
+  if (f === 24) {
+    const rgba = Buffer.alloc(s * v * 4, 255);
+    for (let i = 0; i < s * v; i++) bytes.copy(rgba, i * 4, i * 3, i * 3 + 3);
+    bytes = rgba;
+  }
+  return { w: s, h: v, png: png(s, v, bytes) };
+}
+
+// The kitty placements as SVG, from the screen's `kitty` ({ cell, placements, images }), for the
+// rows [from, to) drawn at the top of the screen area. Each image is a <defs> entry, each
+// placement a viewport onto it at its cell plus its pixel offset, cut to its source rectangle and
+// scaled from the terminal's cell to the SVG's. Returns { defs, below, above } (z < 0 goes under
+// the text) and the last row any placement reaches.
+function kittySvg(kitty, from, to) {
+  if (!kitty?.placements?.length) return { defs: "", below: "", above: "", lastRow: -1 };
+  const [cw, ch] = kitty.cell;
+  const kx = CELL_W / cw, ky = CELL_H / ch;
+  const images = new Map();
+  const defs = [], below = [], above = [];
+  let lastRow = -1;
+  for (const p of kitty.placements) {
+    const src = kitty.images[String(p.id)];
+    if (!src) continue;
+    if (!images.has(p.id)) {
+      const img = decodeImage(src);
+      images.set(p.id, img);
+      defs.push(`<image id="kitty${p.id}" width="${img.w}" height="${img.h}" style="image-rendering:pixelated" href="data:image/png;base64,${img.png.toString("base64")}"/>`);
+    }
+    const img = images.get(p.id);
+    const sx = p.x, sy = p.y, sw = p.w || img.w - sx, sh = p.h || img.h - sy;
+    if (sw <= 0 || sh <= 0) continue;
+    // the size on the terminal: the source's own, or c columns and r rows (one of them keeps the ratio)
+    let dw = sw, dh = sh;
+    if (p.c && p.r) [dw, dh] = [p.c * cw, p.r * ch];
+    else if (p.c) [dw, dh] = [p.c * cw, (p.c * cw * sh) / sw];
+    else if (p.r) [dw, dh] = [(p.r * ch * sw) / sh, p.r * ch];
+    lastRow = Math.max(lastRow, p.row + Math.ceil((p.Y + dh) / ch) - 1);
+    const x = PAD + p.col * CELL_W + p.X * kx, y = BAR + PAD + (p.row - from) * CELL_H + p.Y * ky;
+    const el = `<svg x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(dw * kx).toFixed(2)}" height="${(dh * ky).toFixed(2)}" viewBox="${sx} ${sy} ${sw} ${sh}" preserveAspectRatio="none"><use href="#kitty${p.id}"/></svg>`;
+    (p.z < 0 ? below : above).push(el);
+  }
+  return { defs: defs.join(""), below: below.join(""), above: above.join(""), lastRow };
+}
+
+// `styled` is the driver's { text, styles, kitty? }: per row, cells of [char, fg, bg, bold,
+// reverse], and the kitty images on screen. `rows` picks the rows to draw ([from, to), default:
+// the first through the last that holds anything); `title` goes on the window's bar.
 export function toSvg(styled, { title = "meowcode", rows, cols } = {}) {
   const grid = styled.styles;
   const used = grid.map((row) => row.some(([ch, , bg]) => (ch && ch.trim()) || (bg && bg !== "default")));
-  const [from, to] = rows ?? [0, used.lastIndexOf(true) + 1];
+  const lastImageRow = Math.min(grid.length - 1, kittySvg(styled.kitty, 0, 0).lastRow);
+  const [from, to] = rows ?? [0, Math.max(used.lastIndexOf(true), lastImageRow) + 1];
+  const images = kittySvg(styled.kitty, from, to);
   const width = cols ?? grid[0].length;
   const W = Math.round(width * CELL_W + PAD * 2), H = Math.round((to - from) * CELL_H + PAD * 2 + BAR);
   const back = [], fore = [], text = [];
@@ -197,13 +289,13 @@ export function toSvg(styled, { title = "meowcode", rows, cols } = {}) {
   }
   const dots = ["#f07a9a", "#e8c07a", "#8fd6a8"].map((f, i) => `<circle cx="${PAD + 6 + i * 20}" cy="${BAR / 2 + 3}" r="6" fill="${f}" opacity="0.85"/>`).join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">
-<rect width="${W}" height="${H}" rx="12" fill="${TERM.bg}"/>
+${images.defs ? `<defs><clipPath id="screen"><rect x="${PAD}" y="${BAR + PAD}" width="${(width * CELL_W).toFixed(2)}" height="${(to - from) * CELL_H}"/></clipPath>${images.defs}</defs>\n` : ""}<rect width="${W}" height="${H}" rx="12" fill="${TERM.bg}"/>
 <rect width="${W}" height="${BAR}" rx="12" fill="${TERM.chrome}"/><rect y="${BAR - 12}" width="${W}" height="12" fill="${TERM.chrome}"/>
 ${dots}<text x="${W / 2}" y="${BAR / 2 + 8}" fill="${TERM.dim}" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13">${esc(title)}</text>
 <g shape-rendering="crispEdges">${back.join("")}${fore.filter((s) => s.startsWith("<rect")).join("")}</g>
 ${fore.filter((s) => s.startsWith("<path")).join("")}
-<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace" font-size="${FONT}" xml:space="preserve">${text.join("")}</g>
-</svg>
+${images.below ? `<g clip-path="url(#screen)">${images.below}</g>\n` : ""}<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace" font-size="${FONT}" xml:space="preserve">${text.join("")}</g>
+${images.above ? `<g clip-path="url(#screen)">${images.above}</g>\n` : ""}</svg>
 `;
 }
 
