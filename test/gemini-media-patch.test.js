@@ -11,7 +11,7 @@ import "./support/gemini-env.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import patch from "../customize/patches/90-gemini-media.js";
+import patch from "../customize/patches/91-gemini-media.js";
 import { MEDIA_ACK } from "../customize/added/src/meow-gemini-media.js";
 import { claudeReply, startFakeProvider } from "./support/fake-provider.js";
 import { configDir, geminiHome, geminiReply, isGenerate, seedGoogle } from "./support/gemini-env.js";

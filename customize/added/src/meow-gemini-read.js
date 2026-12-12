@@ -1,4 +1,4 @@
-// Read's side of audio and video for Gemini (patch 90-gemini-media.js; meow-gemini-media.js holds
+// Read's side of audio and video for Gemini (patch 91-gemini-media.js; meow-gemini-media.js holds
 // the formats, the block and the rules the translator shares): whether a Read call reads a file
 // as media, the read itself, the tool_result it maps to, and how the transcript stores and shows
 // it. `model` is the model making the call: the patch passes actingModelStrict of the call's

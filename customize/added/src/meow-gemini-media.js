@@ -1,4 +1,4 @@
-// Audio and video for Gemini (patch 90-gemini-media.js): when the model making a Read call is a
+// Audio and video for Gemini (patch 91-gemini-media.js): when the model making a Read call is a
 // Gemini model whose registry entry takes audio or video, Read returns the media file itself
 // (meow-gemini-read.js), and the Gemini translator (meow-gemini-wire.js) sends it as inlineData.
 // This module holds what both share and imports nothing of upstream's. ASCII only.
